@@ -1,0 +1,27 @@
+/**
+ * Public type surface of the harness.
+ *
+ * Contract: consumers import every shared type from here, never from the
+ * individual files, so internal file layout can change without breaking
+ * downstream code.
+ */
+
+export type {
+  ImageUrlPart,
+  Message,
+  MessageContent,
+  MessagePart,
+  MessageRole,
+  TextPart,
+  TokenUsage,
+  ToolCall,
+  ToolCallArguments,
+  ToolCallPart,
+  ToolResultPart,
+} from './message.js';
+
+export type { JSONSchema, Tool, ToolContext, ToolResult } from './tool.js';
+
+export type { ChatOptions, ChatResponse, LLMProvider, StreamChunk } from './llm.js';
+
+export type { ContextConfig } from './context.js';

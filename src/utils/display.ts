@@ -1,0 +1,21 @@
+/**
+ * 终端显示宽度工具。
+ * 终端里中文/全角字符占 2 列，但 JS 的 .length 只算 1，计算列宽必须用可视列数。
+ */
+
+function isWide(char: string): boolean {
+  return /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/.test(char);
+}
+
+/** 可视宽度：先剥离 ANSI 序列，再把全角字符计 2 列。 */
+export function displayWidth(text: string): number {
+  const plain = text.replace(/\u001b\[[0-9;]*m/g, '');
+  let width = 0;
+  for (const char of plain) width += isWide(char) ? 2 : 1;
+  return width;
+}
+
+/** 在末尾补空格，使可视宽度达到 target（中文混排对齐用）。 */
+export function padDisplay(text: string, target: number): string {
+  return `${text}${' '.repeat(Math.max(0, target - displayWidth(text)))}`;
+}

@@ -1,0 +1,91 @@
+# 术语表（glossary）
+
+按类别收录本项目用到的技术概念。每条只解释「它是什么」，不展开「怎么用」。
+
+## 一、TypeScript 语言
+
+- **静态类型**：类型在编译期确定并检查，与「运行期才确定类型」的动态类型相对。
+- **类型标注（type annotation）**：显式写出类型，如 `let n: number = 1;`。
+- **类型推断（type inference）**：不写标注时由编译器从初始值推出类型。
+- **类型擦除（type erasure）**：TS 编译后类型信息消失，产物是纯 JS。
+- **字面量类型（literal type）**：把某个具体值当类型，如 `'system'`、`1`。
+- **联合类型（union）**：`A | B` 表示「要么 A 要么 B」。
+- **可辨识联合（discriminated union）**：每分支带共同判别字段（`type`、`ok`），据此收窄。
+- **类型收窄（narrowing）**：由控制流把宽类型缩小为窄类型。
+- **interface**：声明对象「形状」的命名结构。
+- **type 别名**：给类型起名；可组合对象、联合、交叉等任意类型。
+- **泛型（generics）**：把类型当参数，写出「对任意类型都成立」的逻辑。
+- **泛型约束（constraint）**：`<T extends string>` 限定类型参数范围。
+- **readonly**：只读；编译期阻止字段重赋值、数组阻止 push/pop。
+- **可选属性 `?`**：`field?: T` 可缺省；读取得 `T | undefined`。
+- **可选链 `?.`**：`a?.b` 当 a 为 null/undefined 时短路返回 undefined。
+- **空值合并 `??`**：`a ?? b` 仅当 a 为 null/undefined 取 b；空串/0/false 不算缺失。
+- **非空断言 `!`**：`a!.b` 跳过检查；本项目刻意避免，改用收窄。
+- **as const**：把字面量断言为「只读且最窄」的常量类型。
+- **unknown / any / never**：unknown 须先收窄；any 关闭检查；never 表示不可能出现。
+- **条件展开**：`...(x !== undefined ? { x } : {})` 只在有值时才放字段，配合 exactOptionalPropertyTypes。
+
+## 二、异步与生成器
+
+- **Promise**：代表「未来才完成的值」，pending / resolved / rejected 三态。
+- **async / await**：async 返回 Promise；await 挂起直到完成，写法像同步。
+- **回调（callback）**：把函数当参数传入，供稍后调用（如 `onText`）。
+- **闭包（closure）**：函数连同捕获的外层变量一起保存。
+- **生成器（generator）**：`function*` + `yield`，一次吐一个值、可暂停恢复。
+- **异步生成器（async generator）**：`async function*`，用 `for await ... of` 消费。
+- **事件循环（event loop）**：JS 单线程调度模型；异步任务完成后回到队列执行。
+
+## 三、工程与模块
+
+- **ESM**：`import/export` 规范模块体系；`"type": "module"` 声明所有 `.js` 按 ESM 解释。
+- **import type**：只引入类型、编译后擦除；`verbatimModuleSyntax` 强制如此。
+- **strict 模式**：一组严格编译开关（noImplicitAny、noUncheckedIndexedAccess、exactOptionalPropertyTypes 等）。
+- **noUncheckedIndexedAccess**：下标访问返回 `T | undefined`，强制判空。
+- **exactOptionalPropertyTypes**：可选属性不得显式赋 `undefined`；用条件展开控制字段出现。
+- **tsc**：TS 官方编译器；`--noEmit` 只检查不产出。
+- **tsx**：直接运行 TS 源码的启动器（开发期免编译）。
+- **vitest**：面向 Vite 生态的测试框架。
+- **bin**：package.json 声明可执行命令，安装后才有同名 shell 命令。
+- **import.meta.url**：当前模块的 file URL；常配合 `fileURLToPath` 定位自身位置（本项目据此推导项目根）。
+
+## 四、架构设计
+
+- **依赖倒置**：上层只依赖接口，具体实现由外部注入。
+- **依赖注入**：依赖经构造函数或参数传入，而非内部 new。
+- **单一事实来源**：真历史只在 Trace；Session 是窗口（内存投影），continue 时由 replayHistory 从 trace 重建。
+- **事件溯源日志**：只追加、不可改的历史序列，可据此重建任意时刻状态。
+- **注册即副作用 / disposer**：`register()` 是副作用入口，返回注销函数可逆撤销；mount/unmount 对称。
+- **能力三元组（capability seam）**：服务定义 / 服务提供 / 消费者三个角色成组出现。
+- **边界校验**：只在进程边界（模型参数、网络 JSON、配置文件）用 Zod 校验，内部信任类型。
+- **wire format（线路格式）**：发往厂商 API 的字段命名（`tool_calls`、`top_p`），与领域（`toolCalls`、`topP`）不同。
+- **preset / profile 术语映射**：preset 是代码层机制（`src/preset/`），profile 是数据层文件（`profiles/*.json`）。
+- **fail-at-use（用到才校验）**：可选凭据延迟到「真正选用该后端」才校验，而非读取时一刀切。
+- **provider 顺序尝试（failover）**：多 LLM 后端按数组顺序尝试，当前失败自动切下一个，全失败才报错
+  （落地为 `LLMProviderRouter`；流式已产出增量即不切换，防重复输出）。
+- **mock / replay**：脚本驱动的假后端（`ScriptedLLMProvider`）；mock 手写脚本，replay 读 trace 提取序列。
+- **配置覆盖优先级**：命令行覆盖 > 配置文件（config 全必填，无代码默认值）；profile 只覆盖 defaults。
+- **上下文窗口**：单次发给模型的上下文（历史/系统指令/工具声明）中「当前可见」部分，即 Session。
+- **上下文压缩**：历史超阈值时把更早消息总结成摘要、改写窗口；摘要不进 Trace，continue 时由
+  compact 事件重建（落地为 `compactSession` + `Session.compact`）。
+- **回放（replay）**：按已记录的事件/消息按序重演流程，不依赖真实模型与网络
+  （落地为 `replayHistory`：run 追加、compact 替换）。
+
+## 五、网络与安全
+
+- **JSON Schema**：描述 JSON 数据形状的声明式文档；本项目由 Zod 派生给模型做函数声明。
+- **SSE（Server-Sent Events）**：HTTP 长连接，服务器逐条推送 `data:`，以 `[DONE]` 结束。
+- **JSONL**：每行一个 JSON 对象的行式格式，适合追加与逐行读。
+- **SSRF（服务端请求伪造）**：以「协议白名单 + 地址判定（`isPrivateTarget`）」限制 fetch 目标。
+- **DNS rebinding**：域名先解析到合法地址、请求时再解析到内网 IP 的攻击；当前只「解析后判一次」，
+  不防二次解析调包（见 architecture §7 技术债）。
+- **路径穿越**：用 `..` 或绝对路径越出允许目录；file 工具用 `path-safety` 两道护栏拦截。
+- **AbortSignal**：取消信号；`AbortSignal.timeout(ms)` 生成超时信号传给 fetch。
+- **isTTY / ANSI**：isTTY 判断流是否连终端；ANSI 是终端控制序列（颜色、清行、光标）。
+
+## 六、运行时与校验 API
+
+- **Zod / safeParse**：运行时 schema 校验库；`safeParse` 返回 `{success,data}` 或 `{success,error}`，不抛错。
+- **JSONC / jsonc-parser**：允许 `//` 注释与尾逗号的 JSON 方言；本项目的 config.json 与 profiles 用它解析。
+- **TextDecoder**：把字节流解码为字符串（SSE 解析用）。
+- **crypto.randomUUID**：生成 UUID。
+- **process.stdout / process.stderr**：标准输出流 / 标准错误流。

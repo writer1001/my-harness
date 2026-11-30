@@ -1,0 +1,31 @@
+{
+  // 角色的系统指令：告诉模型它是谁、回答用什么语言、遇到什么情况怎么做
+  "systemPrompt": "你是网页调研助手，也能协助写代码、跑项目。给定起始 URL 时抓取该页、跟进相关链接；针对主题找资料时先用 web-search。优先引用实际抓取到的内容，绝不编造。值得保留的结果用 file-write 写入 output/，最后简述保存了什么。回答一律用中文。",
+
+  // 本 profile 暴露给模型的可调用工具名
+  "tools": [
+    "web-search",
+    "web-fetch",
+    "shell",
+    "list-dir",
+    "search-file",
+    "file-read",
+    "file-write",
+    "input-read",
+    "todo-write"
+  ],
+
+  // —— 以下为可选覆盖项：写了覆盖 config.defaults，不写则用 config 里的全局默认 ——
+  "maxTurns": 12,
+  "temperature": 0.3,
+  "topP": 1,
+  "maxTokens": 4096,
+
+  // —— 可选：上下文压缩。历史超过 maxMessages 条时，把更早消息总结成摘要、只保留最近 keepRecent 条 ——
+  "context": {
+    "enabled": true,
+    "maxMessages": 20,
+    "keepRecent": 6,
+    "summarizePrompt": "把以下对话压缩成简要摘要，保留关键事实、用户目标与未完成事项，用中文。"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "llmProviders": [
+    {
+      "type": "deepseek",
+      "baseUrl": "https://api.deepseek.com",
+      "model": "deepseek-chat",
+      "apiKey": "在这里填你的 Key"
+    }
+  ],
+  "defaults": { "maxTurns": 10, "temperature": 0.7, "topP": 1, "maxTokens": 4096 },
+  "search": { "provider": "duckduckgo", "apiKeys": [] },
+  "profile": "spider",
+  "traceDir": "traces"
+}

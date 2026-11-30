@@ -1,0 +1,31 @@
+#!/usr/bin/env sh
+# my-harness 启动包装脚本。
+#
+# 目标：
+# 1. 使用项目内的 tsx，直接运行 TS 源码（node 取 PATH）；
+# 2. 不改变调用者的当前工作目录（相对路径仍按调用处解析）；
+# 3. 无需先 build；
+# 4. 项目根由 src/utils/project-root.ts 经 import.meta.url 推导，不依赖 cwd。
+set -eu
+
+SELF="$0"
+while [ -h "$SELF" ]; do
+  LINK_DIR=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)
+  LINK_TARGET=$(readlink "$SELF")
+  case "$LINK_TARGET" in
+    /*) SELF="$LINK_TARGET" ;;
+    *)  SELF="$LINK_DIR/$LINK_TARGET" ;;
+  esac
+done
+PROJECT_ROOT=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)
+
+TSX="$PROJECT_ROOT/node_modules/.bin/tsx"
+ENTRY="$PROJECT_ROOT/src/main.ts"
+
+if [ ! -e "$TSX" ]; then
+  echo "错误：未找到 tsx（$TSX）。请先在项目根目录执行 pnpm install。" >&2
+  exit 1
+fi
+
+exec "$TSX" "$ENTRY" "$@"
+

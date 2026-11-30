@@ -1,0 +1,337 @@
+/**
+ * openai-compatible.ts —— OpenAI 兼容后端的公共实现
+ *
+ * DeepSeek 与 ModelScope 都走 OpenAI 风格 /chat/completions 端点，wire 翻译、
+ * SSE 解析、响应校验完全一致，差异只在默认 baseUrl / model。
+ * 本基类承载全部通用逻辑；具体后端只提供默认值，经工厂返回实例。
+ */
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import { parseToolArguments } from '../../utils/arguments.js';
+import type {
+  ChatOptions,
+  ChatResponse,
+  LLMProvider,
+  Message,
+  StreamChunk,
+  Tool,
+  ToolCall,
+  TokenUsage,
+} from '../../types/index.js';
+
+/** 阻塞式响应的 Zod schema（一次拿全结果）。 */
+const completionsResponseSchema = z.object({
+  choices: z.array(
+    z.object({
+      message: z.object({
+        content: z.string().nullable().optional(),   // 调工具时正文常为 null
+        tool_calls: z.array(
+          z.object({
+            id: z.string(),
+            function: z.object({ name: z.string(), arguments: z.string() }),
+          }),
+        ).nullable().optional(),
+      }),
+      finish_reason: z.string().nullable().optional(),
+    }),
+  ),
+  usage: z
+    .object({ prompt_tokens: z.number(), completion_tokens: z.number(), total_tokens: z.number() })
+    .optional(),
+});
+
+/**
+ * 流式响应的「单个 data 行」schema。
+ * 与阻塞式的区别：一行只是增量（delta），且 usage 早期可能是 null。
+ */
+const streamChunkSchema = z.object({
+  choices: z.array(
+    z.object({
+      delta: z.object({
+        content: z.string().nullable().optional(),
+        tool_calls: z.array(
+          z.object({
+            index: z.number(),        // 多个工具调用靠它归属
+            id: z.string().optional(),
+            function: z.object({
+              name: z.string().optional(),
+              arguments: z.string().optional(),
+            }).optional(),
+          }),
+        ).optional(),
+      }).optional(),
+      finish_reason: z.string().nullable().optional(),
+    }),
+  ),
+  usage: z
+    .object({ prompt_tokens: z.number(), completion_tokens: z.number(), total_tokens: z.number() })
+    .nullable()
+    .optional(),
+});
+
+export interface OpenAICompatibleOptions {
+  readonly name: string;           // 后端标识，用于错误消息
+  readonly apiKey: string;
+  readonly model: string;
+  readonly baseUrl: string;
+  readonly fetchImpl?: typeof fetch; // 测试可注入 mock
+}
+
+export class OpenAICompatibleProvider implements LLMProvider {
+  readonly name: string;
+  readonly model: string;
+  private readonly apiKey: string;
+  private readonly baseUrl: string;
+  private readonly doFetch: typeof fetch;
+
+  constructor(options: OpenAICompatibleOptions) {
+    this.name = options.name;
+    this.apiKey = options.apiKey;
+    this.model = options.model;
+    this.baseUrl = options.baseUrl.replace(/\/$/, ''); // 去尾斜杠防双斜杠
+    this.doFetch = options.fetchImpl ?? fetch;
+  }
+
+  async chat(history: readonly Message[], options: ChatOptions = {}): Promise<ChatResponse> {
+    const body = JSON.stringify({
+      model: this.model,
+      messages: toWireMessages(history),
+      stream: false,
+      ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
+      ...(options.topP !== undefined ? { top_p: options.topP } : {}),
+      ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
+      ...(options.tools !== undefined && options.tools.length > 0 ? { tools: options.tools.map(toWireTool) } : {}),
+    });
+
+    const raw = await this.post('/chat/completions', body, options.signal);
+    const parsed = completionsResponseSchema.safeParse(raw);
+
+    if (!parsed.success) {
+      throw new Error(`${this.name}: 意外的响应形状: ${parsed.error.message}`);
+    }
+    const choice = parsed.data.choices[0];
+    if (choice === undefined) {
+      throw new Error(`${this.name}: 响应中不包含 choices`);
+    }
+
+    return {
+      message: fromWireMessage(choice.message),
+      ...(parsed.data.usage !== undefined ? { usage: toUsage(parsed.data.usage) } : {}),
+      ...(choice.finish_reason !== null && choice.finish_reason !== undefined
+        ? { finishReason: choice.finish_reason }
+        : {}),
+    };
+  }
+
+  async *chatStream(
+    history: readonly Message[],
+    options: ChatOptions = {},
+  ): AsyncGenerator<StreamChunk, void, undefined> {
+    const body = JSON.stringify({
+      model: this.model,
+      messages: toWireMessages(history),
+      stream: true,
+      ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
+      ...(options.topP !== undefined ? { top_p: options.topP } : {}),
+      ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
+      ...(options.tools !== undefined && options.tools.length > 0
+        ? { tools: options.tools.map(toWireTool) }
+        : {}),
+    });
+
+    const response = await this.doFetch(`${this.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.apiKey}`,
+      },
+      body,
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
+    });
+
+    if (!response.ok) {
+      const detail = await response.text();
+      throw new Error(`${this.name} API 错误 ${response.status} ${response.statusText}: ${detail}`);
+    }
+    if (response.body === null) {
+      throw new Error(`${this.name}.chatStream: 响应体为空`);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = ''; // 放「上一块没结束的行」
+
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (value === undefined) {
+        continue;
+      }
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) {
+          continue;
+        }
+        const payload = trimmed.slice('data:'.length).trim();
+
+        if (payload === '[DONE]') {
+          yield { type: 'end' };
+          return;
+        }
+
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(payload);
+        } catch {
+          continue;
+        }
+
+        for (const event of chunksFromSseData(parsed)) {
+          yield event;
+        }
+      }
+    }
+
+    yield { type: 'end' };
+  }
+
+  private async post(path: string, body: string, signal?: AbortSignal): Promise<unknown> {
+    const response = await this.doFetch(`${this.baseUrl}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.apiKey}`,
+      },
+      body,
+      ...(signal !== undefined ? { signal } : {}),
+    });
+
+    if (!response.ok) {
+      const detail = await response.text();
+      throw new Error(`${this.name} API 错误 ${response.status} ${response.statusText}: ${detail}`);
+    }
+    return response.json();
+  }
+}
+
+// ── 模块级纯函数：领域类型 ↔ wire 格式的双向翻译 ──
+
+type WireMessage = {
+  role: Message['role'];
+  content: string;
+  tool_calls?: readonly {
+    readonly id: string;
+    readonly type: 'function';
+    readonly function: { readonly name: string; readonly arguments: string };
+  }[];
+  tool_call_id?: string;
+};
+
+function toWireMessages(history: readonly Message[]): WireMessage[] {
+  return history.map((message) => {
+    const wire: WireMessage = { role: message.role, content: textOf(message) };
+
+    if (message.toolCalls !== undefined && message.toolCalls.length > 0) {
+      return {
+        ...wire,
+        tool_calls: message.toolCalls.map((call) => ({
+          id: call.id,
+          type: 'function' as const,
+          function: { name: call.name, arguments: JSON.stringify(call.arguments) },
+        })),
+      };
+    }
+
+    return message.toolCallId !== undefined ? { ...wire, tool_call_id: message.toolCallId } : wire;
+  });
+}
+
+function textOf(message: Message): string {
+  return message.content
+    .map((part) => {
+      if (part.type === 'text') {
+        return part.text;
+      }
+      if (part.type === 'tool_result') {
+        return part.content;
+      }
+      return '';
+    })
+    .join('');
+}
+
+function toWireTool(tool: Tool): { type: 'function'; function: { name: string; description: string; parameters: unknown } } {
+  return {
+    type: 'function',
+    function: { name: tool.name, description: tool.description, parameters: tool.parameters },
+  };
+}
+
+function fromWireMessage(wire: z.infer<typeof completionsResponseSchema>['choices'][number]['message']): Message {
+  const toolCalls: ToolCall[] | undefined =
+    wire.tool_calls !== undefined && wire.tool_calls !== null && wire.tool_calls.length > 0
+      ? wire.tool_calls.map((call) => ({
+          id: call.id,
+          name: call.function.name,
+          arguments: parseToolArguments(call.function.arguments),
+        }))
+      : undefined;
+
+  return {
+    id: randomUUID(),
+    role: 'assistant',
+    content: [{ type: 'text', text: wire.content ?? '' }],
+    createdAt: Date.now(),
+    ...(toolCalls !== undefined ? { toolCalls } : {}),
+  };
+}
+
+function toUsage(wire: { prompt_tokens: number; completion_tokens: number; total_tokens: number }): TokenUsage {
+  return { promptTokens: wire.prompt_tokens, completionTokens: wire.completion_tokens, totalTokens: wire.total_tokens };
+}
+
+function chunksFromSseData(parsed: unknown): StreamChunk[] {
+  const result = streamChunkSchema.safeParse(parsed);
+  if (!result.success) {
+    return [];
+  }
+
+  const data = result.data;
+  const events: StreamChunk[] = [];
+  const choice = data.choices[0];
+
+  if (choice !== undefined) {
+    const delta = choice.delta;
+
+    if (delta?.content !== undefined && delta.content !== null && delta.content !== '') {
+      events.push({ type: 'text-delta', delta: delta.content });
+    }
+
+    for (const tc of delta?.tool_calls ?? []) {
+      events.push({
+        type: 'tool-call-delta',
+        index: tc.index,
+        ...(tc.id !== undefined ? { id: tc.id } : {}),
+        ...(tc.function?.name !== undefined ? { name: tc.function.name } : {}),
+        argumentsDelta: tc.function?.arguments ?? '',
+      });
+    }
+
+    if (choice.finish_reason !== undefined && choice.finish_reason !== null) {
+      events.push({ type: 'end', finishReason: choice.finish_reason });
+    }
+  }
+
+  if (data.usage !== undefined && data.usage !== null) {
+    events.push({ type: 'usage', usage: toUsage(data.usage) });
+  }
+
+  return events;
+}

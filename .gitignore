@@ -1,0 +1,14 @@
+.env
+.tmp
+.DS_Store
+*.log
+config.json
+
+node_modules/
+dist/
+.cache/
+tmp/
+test/
+output/
+input/
+traces/
