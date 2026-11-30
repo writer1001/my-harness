@@ -15,11 +15,11 @@ interface TavilyApiResult {
   title: string;
   url: string;
   content: string;
-  published_date?: string;
+  published_date?: string | null;
 }
 interface TavilyApiResponse {
   results: TavilyApiResult[];
-  answer?: string;
+  answer?: string | null;
 }
 
 export interface TavilySearchProviderOptions {
@@ -74,16 +74,22 @@ export class TavilySearchProvider implements SearchProvider {
 
     const data = (await response.json()) as TavilyApiResponse;
 
+    // answer / published_date 均可能为 null，归一化为 undefined 再放入，避免下游把 null 当 string 用。
+    const answer = data.answer ?? undefined;
+
     // 把 Tavily 结果映射成规范化 SearchResultItem（published_date → publishedDate）。
     return {
       query,
-      results: data.results.map((item): SearchResultItem => ({
-        title: item.title,
-        url: item.url,
-        snippet: item.content,
-        ...(item.published_date !== undefined ? { publishedDate: item.published_date } : {}),
-      })),
-      ...(data.answer !== undefined ? { answer: data.answer } : {}),
+      results: data.results.map((item): SearchResultItem => {
+        const publishedDate = item.published_date ?? undefined;
+        return {
+          title: item.title,
+          url: item.url,
+          snippet: item.content,
+          ...(publishedDate !== undefined ? { publishedDate } : {}),
+        };
+      }),
+      ...(answer !== undefined ? { answer } : {}),
     };
   }
 }

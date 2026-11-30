@@ -113,12 +113,11 @@ export function startSpinner(message: string): void {
   }, 128);
 }
 
-/** 停止 spinner 并清行（幂等）。 */
+/** 停止 spinner 并清行（幂等：未在运行时不清行，避免抹掉已写出的正文）。 */
 export function stopSpinner(): void {
-  if (spinnerTimer !== undefined) {
-    clearInterval(spinnerTimer);
-    spinnerTimer = undefined;
-  }
+  if (spinnerTimer === undefined) {return;}
+  clearInterval(spinnerTimer);
+  spinnerTimer = undefined;
   if (stderrIsTTY) {
     process.stderr.write(CLEAR_LINE);
   }
