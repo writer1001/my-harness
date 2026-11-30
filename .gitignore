@@ -2,12 +2,12 @@
 .tmp
 .DS_Store
 *.log
-.*
 config.json
 
 node_modules/
 dist/
 .cache/
+.idea/
 tmp/
 test/
 output/
