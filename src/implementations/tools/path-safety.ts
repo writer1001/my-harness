@@ -28,3 +28,13 @@ export function resolveWithin(baseDir: string, filename: string): string | undef
   const target = resolve(baseDir, filename);
   return target.startsWith(`${baseDir}${sep}`) ? target : undefined;
 }
+
+/**
+ * 目录参数的解析：同 resolveWithin，但允许"指向目录本身"的写法（. / ./ / 空）。
+ * 文件类工具（write/read/input-read）不得用它：`.` 作为文件名是非法目标。
+ */
+export function resolveDirWithin(baseDir: string, dir: string | undefined): string | undefined {
+  if (dir === undefined || dir === '') {return baseDir;}
+  if (resolve(baseDir, dir) === baseDir) {return baseDir;} // 归约后等于根："."、"src/.." 等
+  return resolveWithin(baseDir, dir);
+}

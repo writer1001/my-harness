@@ -1,13 +1,17 @@
 import { readFile, stat } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { userConfigSchema, type UserConfig } from './schema.js';
 import { parseJsonc } from '../utils/jsonc.js';
+import { projectRoot } from '../utils/project-root.js';
 import type { RobotsPolicyMode } from '../implementations/tools/robots.js';
+import type { CacheConfig } from '../implementations/cache/response-cache.js';
 
 export interface ResolvedLLMProvider {
   readonly type: string;
   readonly baseUrl: string;
   readonly model: string;
   readonly apiKey: string;    // 空串 = 未配，fail-at-use
+  readonly supportsVision: boolean;  // 缺省 false（当作文本模型）
 }
 
 export interface ResolvedDefaults {
@@ -25,6 +29,7 @@ export interface ResolvedConfig {
   readonly traceDir: string;
   readonly crawlRobots: RobotsPolicyMode;   // 缺省 respect（crawl 块省略时）
   readonly crawlCookiesPath?: string;       // 省略 = 不注入登录态
+  readonly cache: CacheConfig;              // 已解析为绝对目录与毫秒/字节单位
 }
 
 export interface LoadConfigOverrides {
@@ -49,7 +54,17 @@ export async function loadConfig(
     baseUrl: provider.baseUrl,
     model: provider.model,
     apiKey: provider.apiKey ?? '',
+    supportsVision: provider.supportsVision ?? false,
   }));
+
+  // 缓存默认开启（省略整块即如此）：同一会话里反复抓同页很常见，命中即省时间也省额度。
+  const cache = {
+    enabled: fromFile.cache?.enabled ?? true,
+    ttlMs: Math.round((fromFile.cache?.ttlHours ?? 6) * 3_600_000),
+    maxEntries: fromFile.cache?.maxEntries ?? 500,
+    maxBytes: (fromFile.cache?.maxMb ?? 64) * 1024 * 1024,
+    dir: resolve(projectRoot(), fromFile.cache?.dir ?? '.cache/web'),
+  };
 
   return {
     llmProviders,
@@ -64,6 +79,7 @@ export async function loadConfig(
     traceDir: overrides.traceDir ?? fromFile.traceDir,
     crawlRobots: fromFile.crawl?.robots ?? 'respect',
     ...(fromFile.crawl?.cookiesPath !== undefined ? { crawlCookiesPath: fromFile.crawl.cookiesPath } : {}),
+    cache,
   };
 }
 

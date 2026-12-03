@@ -8,6 +8,7 @@ export interface DeepSeekProviderOptions {
   readonly apiKey: string;
   readonly model: string;      // 必填（由 config 写全）
   readonly baseUrl: string;    // 必填（由 config 写全）
+  readonly supportsVision?: boolean;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -18,6 +19,7 @@ export default class DeepSeekProvider extends OpenAICompatibleProvider {
       apiKey: options.apiKey,
       model: options.model,
       baseUrl: options.baseUrl,
+      ...(options.supportsVision !== undefined ? { supportsVision: options.supportsVision } : {}),
       ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
     });
   }

@@ -7,12 +7,12 @@ import { z } from 'zod';
 import type { JSONSchema, Tool, ToolContext, ToolResult } from '../../../types/index.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { projectRoot } from '../../../utils/project-root.js';
-import { resolveWithin } from '../path-safety.js';
+import { resolveDirWithin } from '../path-safety.js';
 import type { CommandExecutor, CommandResult } from './executor.js';
 
 export const shellToolParameters = z.object({
   command: z.string().min(1).describe('要执行的 shell 命令'),
-  cwd: z.string().optional().describe('工作目录（相对项目根），缺省为项目根'),
+  cwd: z.string().optional().describe('工作目录（相对项目根，"." 或省略 = 项目根）'),
   timeout_ms: z.number().int().min(1000).max(300_000).default(30_000).optional().describe('超时（毫秒），默认 30000'),
 });
 
@@ -48,10 +48,8 @@ export class ShellTool implements Tool {
     }
     const { command, cwd, timeout_ms = 30_000 } = parsed.data;
 
-    // 工作目录必须落在项目根内（与 file 工具同一条规则）。
-    const workDir = cwd === undefined || cwd === ''
-      ? this.defaultCwd
-      : resolveWithin(this.defaultCwd, cwd);
+    // 工作目录必须在项目根内；目录参数允许 "."。
+    const workDir = resolveDirWithin(this.defaultCwd, cwd);
     if (workDir === undefined) {
       return { ok: false, error: `Invalid arguments: "${cwd}" 越出了项目根目录` };
     }

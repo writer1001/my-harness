@@ -7,14 +7,21 @@ export interface LLMProviderConfig {
   readonly baseUrl: string;
   readonly model: string;
   readonly apiKey: string;
+  readonly supportsVision?: boolean;   // 缺省 false：不声明就当只能处理文字
 }
 
 export function createLLMProvider(config: LLMProviderConfig): LLMProvider {
+  const shared = {
+    apiKey: config.apiKey,
+    model: config.model,
+    baseUrl: config.baseUrl,
+    ...(config.supportsVision !== undefined ? { supportsVision: config.supportsVision } : {}),
+  };
   if (config.type === 'deepseek') {
-    return new DeepSeekProvider({ apiKey: config.apiKey, model: config.model, baseUrl: config.baseUrl });
+    return new DeepSeekProvider(shared);
   }
   if (config.type === 'modelscope') {
-    return new ModelScopeProvider({ apiKey: config.apiKey, model: config.model, baseUrl: config.baseUrl });
+    return new ModelScopeProvider(shared);
   }
   throw new Error(`尚未支持的 LLM provider 类型 "${config.type}"`);
 }

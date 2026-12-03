@@ -4,22 +4,30 @@
  * 与 web-fetch 的分工：web-fetch 把响应读成文本（二进制会成乱码），本工具把响应体
  * 流式写盘，支撑大文件。护栏：safeFetch（逐跳 SSRF）+ path-safety（落盘限项目根内）
  * + 大小上限（超限中断并清理半成品）+ HTML 拒绝（网页请走 web-fetch）。
+ * 产物归位：未显式指定文件名时按 output-layout 规则落位（output/<类型>/ 或
+ * output/jobs/<作业>/<类型>/），并写 output/manifest.jsonl 记账；同 URL 已下过则直接复用。
  */
-import { mkdir, open, rm } from 'node:fs/promises';
+import { mkdir, open, rm, stat } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { z } from 'zod';
 import type { JSONSchema, Tool, ToolContext, ToolResult } from '../../types/index.js';
 import { zodSchemaToToolParameters } from '../../utils/zod-to-schema.js';
 import { projectRoot } from '../../utils/project-root.js';
+import { findExistingDownload, appendManifest } from './manifest.js';
+import { classifyKind, planOutputPath } from './output-layout.js';
 import { resolveWithin, safeRelativeFilename } from './path-safety.js';
 import { FetchPolicyError, safeFetch } from './safe-fetch.js';
 
 export const fileDownloadToolParameters = z.object({
   url: z.string().describe('待下载的绝对 http(s) 直链 URL（如 .mp3/.mp4/.pdf/.zip 的资源地址）'),
-  filename: safeRelativeFilename('保存路径（相对项目根，建议 output/ 前缀），如 "output/media/song.mp3"；缺省用 URL 原名存到 output/ 下')
+  filename: safeRelativeFilename('显式指定保存路径（相对项目根）；省略则按类型自动归位到 output/<类型>/')
     .optional(),
+  job: z.string().min(1).optional()
+    .describe('批量任务名：同批产物聚到 output/jobs/<任务>/<类型>/，与零散产物分开'),
   max_mb: z.number().min(1).max(2048).default(200).optional()
     .describe('文件大小上限（MB），超限中断下载并删除半成品，默认 200'),
+  overwrite: z.boolean().default(false).optional()
+    .describe('该 URL 已下载过时是否重下，默认 false（复用已有文件）'),
 });
 
 export type FileDownloadToolArgs = z.infer<typeof fileDownloadToolParameters>;
@@ -33,8 +41,8 @@ export interface FileDownloadToolOptions {
 export class FileDownloadTool implements Tool {
   readonly name = 'file-download';
   readonly description =
-    '下载直链文件（音频/视频/文档/压缩包等）保存到项目内，默认 output/ 下。'
-    + '带大小上限；HTML 页面会被拒绝（网页正文请走 web-fetch）。';
+    '下载直链文件（音频/视频/文档/压缩包等），按类型自动归入 output/<类型>/；批量任务传 job '
+    + '聚到 output/jobs/<任务>/<类型>/。带大小上限；同一 URL 重复下载会被复用；HTML 会被拒绝。';
   readonly parameters: JSONSchema = zodSchemaToToolParameters(fileDownloadToolParameters);
   readonly timeoutMs: number;
 
@@ -52,12 +60,20 @@ export class FileDownloadTool implements Tool {
     if (!parsed.success) {
       return { ok: false, error: `Invalid arguments: ${parsed.error.message}` };
     }
-    const { url, filename, max_mb = 200 } = parsed.data;
+    const { url, filename, job, max_mb = 200, overwrite = false } = parsed.data;
 
-    const relPath = filename ?? defaultFilename(url);
-    const target = resolveWithin(this.root, relPath);
-    if (target === undefined) {
-      return { ok: false, error: `Invalid arguments: "${relPath}" 越出了项目根目录` };
+    // 显式文件名先校验（越界就别浪费一次下载）；未给则在拿到 content-type 后再规划。
+    if (filename !== undefined && resolveWithin(this.root, filename) === undefined) {
+      return { ok: false, error: `Invalid arguments: "${filename}" 越出了项目根目录` };
+    }
+
+    // 去重：清单里有同 URL 且文件仍在，直接复用，不重下（除非 overwrite）。
+    if (filename === undefined && !overwrite) {
+      const existing = await findExistingDownload(this.root, url);
+      if (existing !== undefined) {
+        const bytes = (await stat(resolve(this.root, existing.path)).catch(() => undefined))?.size ?? 0;
+        return { ok: true, data: `已下过，复用现有文件 → ${existing.path}（${formatSize(bytes)}；如需重下传 overwrite=true）` };
+      }
     }
 
     const maxBytes = max_mb * 1024 * 1024;
@@ -84,11 +100,17 @@ export class FileDownloadTool implements Tool {
       return {
         ok: false,
         error: 'URL 返回的是 HTML 页面而非文件直链。网页正文用 web-fetch；'
-             + '媒体资源需从页面/接口中找到真实直链（或以 shell 调 yt-dlp 解析）再下载。',
+             + '媒体资源需从页面/接口中找到真实直链（或用 media-download）再下载。',
       };
     }
     if (response.body === null) {
       return { ok: false, error: '响应体为空，无可下载内容' };
+    }
+
+    const relPath = filename ?? planOutputPath({ filename: baseFromUrl(url), contentType, ...(job !== undefined ? { job } : {}) });
+    const target = resolveWithin(this.root, relPath);
+    if (target === undefined) {
+      return { ok: false, error: `Invalid arguments: "${relPath}" 越出了项目根目录` };
     }
 
     // 流式写盘：逐块落文件并计数，超限中断——绝不把整份文件读进内存。
@@ -114,6 +136,16 @@ export class FileDownloadTool implements Tool {
       }
       await handle.close();
       handle = undefined;
+      await appendManifest(this.root, {
+        at: new Date().toISOString(),
+        via: 'file-download',
+        url,
+        path: relPath,
+        bytes: written,
+        kind: classifyKind(basename(relPath), contentType),
+        ...(job !== undefined ? { job } : {}),
+        ...(contentType !== '' ? { contentType } : {}),
+      });
       return { ok: true, data: `已下载 ${formatSize(written)}（${contentType || '未知类型'}）→ ${relPath}` };
     } catch (error: unknown) {
       if (handle !== undefined) {
@@ -126,15 +158,15 @@ export class FileDownloadTool implements Tool {
   }
 }
 
-/** 从 URL 推导默认保存名；名字不合安全规则时退回时间戳名。 */
-function defaultFilename(url: string): string {
+/** 从 URL 取裸文件名；拿不到就用时间戳名（归位由 planOutputPath 负责）。 */
+function baseFromUrl(url: string): string {
   let base = '';
   try {
     base = basename(decodeURIComponent(new URL(url).pathname));
   } catch {
     base = '';
   }
-  return /^[A-Za-z0-9._-]+$/.test(base) ? `output/${base}` : `output/download-${Date.now()}`;
+  return base === '' ? `download-${Date.now()}` : base;
 }
 
 function formatSize(bytes: number): string {

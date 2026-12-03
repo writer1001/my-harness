@@ -9,10 +9,10 @@ import { z } from 'zod';
 import type { JSONSchema, Tool, ToolContext, ToolResult } from '../../types/index.js';
 import { zodSchemaToToolParameters } from '../../utils/zod-to-schema.js';
 import { projectRoot } from '../../utils/project-root.js';
-import { resolveWithin } from './path-safety.js';
+import { resolveDirWithin } from './path-safety.js';
 
 export const listDirToolParameters = z.object({
-  path: z.string().optional().describe('要列的目录（相对项目根），缺省为项目根'),
+  path: z.string().optional().describe('要列的目录（相对项目根，"." 或省略 = 项目根）'),
 });
 
 export type ListDirToolArgs = z.infer<typeof listDirToolParameters>;
@@ -37,10 +37,8 @@ export class ListDirTool implements Tool {
     if (!parsed.success) {
       return { ok: false, error: `Invalid arguments: ${parsed.error.message}` };
     }
-    // 第二道护栏：目录路径必须落在项目根内（与 file 工具同一条规则）。
-    const target = parsed.data.path === undefined || parsed.data.path === ''
-      ? this.root
-      : resolveWithin(this.root, parsed.data.path);
+    // 第二道护栏：目录路径必须落在项目根内；"." 是根目录的合法写法（与文件工具不同）。
+    const target = resolveDirWithin(this.root, parsed.data.path);
     if (target === undefined) {
       return { ok: false, error: `Invalid arguments: "${parsed.data.path}" 越出了项目根目录` };
     }

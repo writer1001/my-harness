@@ -41,7 +41,7 @@ parseArgs → CliParseResult（可辨识联合，6 分支）
 |---|---|---|---|
 | 契约层 | `types/` | 纯类型（含 ContextConfig），无运行时逻辑 | 无 |
 | 纯函数层 | `utils/` | 纯函数 + 输出纪律 + SSRF/JSONC/项目根判定 | 仅 Node 内建 / Zod |
-| 领域落地 | `implementations/session、llm、tools` | 窗口、模型后端（基类+工厂+路由+脚本驱动）、工具动作 | types、utils |
+| 领域落地 | `implementations/session、llm、tools、cache` | 窗口、模型后端（基类+工厂+路由+脚本驱动）、工具动作、响应缓存 | types、utils |
 | 编排层 | `core/agent-loop/` | 只依赖接口编排；压缩为独立纯函数 | 仅 types 接口、session 接口 |
 | 装配层 | `preset/`、`config/` | 能力与配置组合成可运行 Agent | types、utils、tools |
 | 进程边界 | `cli/`、`trace/`、`main.ts` | 命令行、落盘（trace+todo）、装配派发 | 各层 |
@@ -61,6 +61,8 @@ parseArgs → CliParseResult（可辨识联合，6 分支）
 7. **安全护栏集中**：碰路径的工具共用 `path-safety`；SSRF 判定集中 `utils/private-ip`，
    跟随重定向的 fetch/download 统一经 `tools/safe-fetch` 逐跳校验；robots 策略集中在
    `tools/robots`（解析+缓存），是否启用由 config `crawl.robots` 决定（用户开关，模型不可翻转）。
+8. **产物有布局**：写文件的工具不各自发明目录，统一走 `tools/output-layout`
+   （零散=output/<类型>/，批量=output/jobs/<任务>/<类型>/）并记 `output/manifest.jsonl`。
 
 ## 5. 关键概念
 
@@ -74,6 +76,11 @@ parseArgs → CliParseResult（可辨识联合，6 分支）
 - **LLMProviderRouter（故障转移）**：多后端按数组顺序尝试；流式已产出增量则不切换。
 - **ScriptedLLMProvider（mock/replay）**：脚本驱动、不连 API，供离线测试。
 - **compactSession（压缩）**：超阈值把更早消息总结成摘要、改写窗口；摘要不进 Trace，continue 时由 compact 事件重建。
+- **产出清单（manifest）**：`output/manifest.jsonl`，每个成功产物一行（URL/路径/字节/类型/作业），
+  用于去重（同 URL 已下过即复用）与盘点；写失败只降级为诊断，绝不打断下载。
+- **响应缓存（ResponseCache）**：文本类 GET/2xx 响应落盘（`.cache/web/<hash>.json`），TTL +
+  条目/字节上限淘汰；命中不发网络，回喂首行标 `[本地缓存命中]`。配置 `cache` 控制。
+- **多模态门控（supportsVision）**：模型声明能否看图；不支持时图片片段降级为文字占位。
 - **preset / profile**：preset 是代码层机制，profile 是数据层文件。
 
 ## 6. 生命周期
@@ -98,7 +105,7 @@ Tool / LLMProvider 为长生命周期、不持每次调用状态；LLMProviderRo
 
 | 层 | 定位 | 放什么 |
 |---|---|---|
-| `config.json` | 服务与全局环境，**字段全必填**（crawl 块可省略） | `llmProviders[]`、`defaults`（maxTurns/temperature/topP/maxTokens）、`search`（apiKey）、`crawl`（robots 开关 + 可选 cookiesPath）、`profile`、`traceDir` |
+| `config.json` | 服务与全局环境，**字段全必填**（crawl/cache 块可省略） | `llmProviders[]`（可带 supportsVision）、`defaults`（maxTurns/temperature/topP/maxTokens）、`search`（apiKey）、`crawl`（robots 开关 + 可选 cookiesPath）、`cache`（开关/TTL/上限/目录）、`profile`、`traceDir` |
 | `profiles/` | 角色与行为 | `systemPrompt`、`tools` + 可选覆盖项（maxTurns/temperature/topP/maxTokens）+ `context`（压缩） |
 
 覆盖优先级：**命令行 > profile > config**。config.json 与 profiles 均可用 JSONC（`//` 注释）。

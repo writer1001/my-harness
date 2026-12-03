@@ -74,6 +74,7 @@ export interface OpenAICompatibleOptions {
   readonly apiKey: string;
   readonly model: string;
   readonly baseUrl: string;
+  readonly supportsVision?: boolean; // 该模型能否看图；false 时图片降级为文字占位，避免被 400 拒绘
   readonly fetchImpl?: typeof fetch; // 测试可注入 mock
 }
 
@@ -82,6 +83,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
   readonly model: string;
   private readonly apiKey: string;
   private readonly baseUrl: string;
+  private readonly supportsVision: boolean;
   private readonly doFetch: typeof fetch;
 
   constructor(options: OpenAICompatibleOptions) {
@@ -89,13 +91,14 @@ export class OpenAICompatibleProvider implements LLMProvider {
     this.apiKey = options.apiKey;
     this.model = options.model;
     this.baseUrl = options.baseUrl.replace(/\/$/, ''); // 去尾斜杠防双斜杠
+    this.supportsVision = options.supportsVision ?? false;
     this.doFetch = options.fetchImpl ?? fetch;
   }
 
   async chat(history: readonly Message[], options: ChatOptions = {}): Promise<ChatResponse> {
     const body = JSON.stringify({
       model: this.model,
-      messages: toWireMessages(history),
+      messages: toWireMessages(history, this.supportsVision),
       stream: false,
       ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
       ...(options.topP !== undefined ? { top_p: options.topP } : {}),
@@ -129,7 +132,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
   ): AsyncGenerator<StreamChunk, void, undefined> {
     const body = JSON.stringify({
       model: this.model,
-      messages: toWireMessages(history),
+      messages: toWireMessages(history, this.supportsVision),
       stream: true,
       ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
       ...(options.topP !== undefined ? { top_p: options.topP } : {}),
@@ -223,9 +226,13 @@ export class OpenAICompatibleProvider implements LLMProvider {
 
 // ── 模块级纯函数：领域类型 ↔ wire 格式的双向翻译 ──
 
+type WirePart =
+  | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'image_url'; readonly image_url: { readonly url: string; readonly detail?: string } };
+
 type WireMessage = {
   role: Message['role'];
-  content: string;
+  content: string | readonly WirePart[];
   tool_calls?: readonly {
     readonly id: string;
     readonly type: 'function';
@@ -234,9 +241,9 @@ type WireMessage = {
   tool_call_id?: string;
 };
 
-function toWireMessages(history: readonly Message[]): WireMessage[] {
+function toWireMessages(history: readonly Message[], supportsVision: boolean): WireMessage[] {
   return history.map((message) => {
-    const wire: WireMessage = { role: message.role, content: textOf(message) };
+    const wire: WireMessage = { role: message.role, content: toWireContent(message, supportsVision) };
 
     if (message.toolCalls !== undefined && message.toolCalls.length > 0) {
       return {
@@ -253,7 +260,36 @@ function toWireMessages(history: readonly Message[]): WireMessage[] {
   });
 }
 
-function textOf(message: Message): string {
+/**
+ * content 序列化：含图片且模型支持时走 OpenAI 的多模态数组形式；
+ * 不支持时图片降为 `[图片: <url>]` 文字占位——呌模型知道“这里有张图我看不到”，
+ * 而不是静默丢弃（静默丢会让模型以为自己已经看过）。
+ */
+function toWireContent(message: Message, supportsVision: boolean): string | readonly WirePart[] {
+  const hasImage = message.content.some((part) => part.type === 'image_url');
+  if (!hasImage) {return textOf(message, supportsVision);}
+  if (!supportsVision) {return textOf(message, false);}
+
+  const parts: WirePart[] = [];
+  for (const part of message.content) {
+    if (part.type === 'text') {
+      if (part.text !== '') {parts.push({ type: 'text', text: part.text });}
+    } else if (part.type === 'image_url') {
+      parts.push({
+        type: 'image_url',
+        image_url: {
+          url: part.imageUrl.url,
+          ...(part.imageUrl.detail !== undefined ? { detail: part.imageUrl.detail } : {}),
+        },
+      });
+    } else if (part.type === 'tool_result') {
+      parts.push({ type: 'text', text: part.content });
+    }
+  }
+  return parts;
+}
+
+function textOf(message: Message, supportsVision: boolean): string {
   return message.content
     .map((part) => {
       if (part.type === 'text') {
@@ -261,6 +297,11 @@ function textOf(message: Message): string {
       }
       if (part.type === 'tool_result') {
         return part.content;
+      }
+      if (part.type === 'image_url') {
+        // 图片不可用时给占位（supportsVision=true 的分支不会走到这里）；
+        // ToolCallPart 无文字表示，落为空串。
+        return supportsVision ? '' : `[图片: ${part.imageUrl.url.slice(0, 200)}]`;
       }
       return '';
     })

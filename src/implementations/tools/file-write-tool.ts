@@ -26,7 +26,8 @@ export interface FileWriteToolOptions {
 export class FileWriteTool implements Tool {
   readonly name = 'file-write';
   readonly description =
-    '将文本写入项目内文件。生成报告/译文等产出建议写到 output/ 下；修改代码时写到目标源文件。文件名须相对路径、不含 ".."。';
+    '将文本写入项目内文件。散文类产出（报告/译文/纪要）按布局约定写到 output/text/，代码写回源文件；'
+    + '文件名须相对路径、不含 ".."。下载得到的媒体文件由 file-download/media-download 自动归位。';
   readonly parameters: JSONSchema = zodSchemaToToolParameters(fileWriteToolParameters);
 
   private readonly root: string;

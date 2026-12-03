@@ -19,7 +19,8 @@ pnpm install
       "type": "deepseek",
       "baseUrl": "https://api.deepseek.com",
       "model": "deepseek-chat",
-      "apiKey": "sk-你的Key"
+      "apiKey": "sk-你的Key",
+      "supportsVision": false  // 该模型能否看图；文本模型收到图片会降级成占位文字
     }
   ],
 
@@ -31,6 +32,9 @@ pnpm install
 
   // 爬取行为（可省略，省略=respect）：robots 是否遵守站点声明；cookiesPath 为登录态文件
   "crawl": { "robots": "respect", "cookiesPath": "input/cookies.txt" },
+
+  // 响应缓存（可省略=开启：6h / 500 条 / 64MB / .cache/web）
+  "cache": { "enabled": true, "ttlHours": 6, "maxEntries": 500, "maxMb": 64, "dir": ".cache/web" },
 
   "profile": "spider",
   "traceDir": "traces"
@@ -85,7 +89,11 @@ main.ts                         装配 + 派发
  │    └─► implementations/tools/     工具（只经 Tool 接口）
  ├─ trace/                   recorder + reader
  ├─ types/                   全类型
- └─ utils/                   logger / zod-to-schema / html-cleaner / display / private-ip / jsonc / project-root
+ └─ utils/                   logger / zod-to-schema / html-cleaner / display / private-ip / jsonc
+                           / project-root / arguments / usage / cookies / markdown
+
+implementations/tools/ 另依赖 implementations/cache/（响应缓存）与 utils/cookies；
+产物目录规则集中在 tools/output-layout（布局）+ tools/manifest（记账），写文件类工具均走它。
 ```
 
 ## 5. 目录与文件
@@ -96,8 +104,9 @@ main.ts                         装配 + 派发
 | `config.json` | 全局配置（全必填） |
 | `profiles/` | 角色预设：systemPrompt + tools + 覆盖项 + context |
 | `traces/` | trace JSONL（v2） |
+| `.cache/` | 网络响应缓存（命中不发请求；config cache.dir） |
 | `traces/session/` | todo 清单（continue 恢复用） |
-| `output/` | file-write/file-download 的默认产出目录 |
+| `output/` | 产物目录：零散按类型入 `output/<类型>/`，批量入 `output/jobs/<任务>/<类型>/`，账本 `manifest.jsonl` |
 | `input/` | 用户导入素材，input-read 只读 |
 | `package.json` | ESM；运行依赖 zod + cheerio + linkedom + @mozilla/readability + jsonc-parser + marked + marked-terminal + playwright |
 | `tsconfig.json` | strict 全家桶；rootDir=src、outDir=dist |
@@ -111,7 +120,8 @@ main.ts                         装配 + 派发
 | session | 对话历史窗口 |
 | agent-loop | 编排 + 独立压缩 |
 | llm | wire 翻译 + 工厂 + 路由器 + mock/replay |
-| tools | 工具实现 + 路径安全 |
+| tools | 工具实现 + 路径安全 + 产物布局/清单 |
+| cache | 文本响应磁盘缓存（TTL + 淘汰） |
 | preset | 插件化与组合解析 |
 | config | 配置与校验 |
 | cli | 命令解析与呈现 |

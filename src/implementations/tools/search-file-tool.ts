@@ -10,13 +10,13 @@ import { z } from 'zod';
 import type { JSONSchema, Tool, ToolContext, ToolResult } from '../../types/index.js';
 import { zodSchemaToToolParameters } from '../../utils/zod-to-schema.js';
 import { projectRoot } from '../../utils/project-root.js';
-import { resolveWithin } from './path-safety.js';
+import { resolveDirWithin } from './path-safety.js';
 
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', '.next', '.cache', 'out']);
 
 export const searchFileParameters = z.object({
   query: z.string().min(1).describe('文件名包含的字符串，忽略大小写'),
-  path: z.string().optional().describe('搜索根目录（相对项目根），缺省项目根'),
+  path: z.string().optional().describe('搜索根目录（相对项目根，"." 或省略 = 项目根）'),
   maxResults: z.number().int().min(1).max(100).default(20).optional().describe('最多返回条数，默认 20'),
 });
 
@@ -44,10 +44,8 @@ export class SearchFileTool implements Tool {
       return { ok: false, error: `Invalid arguments: ${parsed.error.message}` };
     }
     const { query, path, maxResults = 20 } = parsed.data;
-    // 第二道护栏：搜索起点必须落在项目根内。
-    const start = path === undefined || path === ''
-      ? this.root
-      : resolveWithin(this.root, path);
+    // 第二道护栏：搜索起点必须在项目根内；目录参数允许 "."。
+    const start = resolveDirWithin(this.root, path);
     if (start === undefined) {
       return { ok: false, error: `Invalid arguments: "${path}" 越出了项目根目录` };
     }

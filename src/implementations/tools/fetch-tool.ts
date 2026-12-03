@@ -15,6 +15,7 @@ import { cleanHtml } from '../../utils/html-cleaner.js';
 import { zodSchemaToToolParameters } from '../../utils/zod-to-schema.js';
 import { FetchPolicyError, safeFetch } from './safe-fetch.js';
 import { AGENT_UA, RobotsCache, type RobotsPolicyMode } from './robots.js';
+import { isCacheableContentType, ResponseCache } from '../cache/response-cache.js';
 
 /** 参数 schema：url 必填，其余可选带默认。 */
 export const fetchToolParameters = z.object({
@@ -25,6 +26,8 @@ export const fetchToolParameters = z.object({
   max_chars: z.number().int().min(0).max(200_000).default(50_000).optional(),
   /** 可重试的 HTTP 状态码列表，默认空（不重试）。常见值 [429,502,503,504]。 */
   retry_on: z.array(z.number()).default([]).optional(),
+  /** 是否允许命中本地缓存（默认 true）；要拿最新内容传 false。 */
+  use_cache: z.boolean().default(true).optional(),
 });
 
 export type FetchToolArgs = z.infer<typeof fetchToolParameters>;
@@ -36,6 +39,7 @@ export interface FetchToolOptions {
   readonly retryDelayMs?: number;    // 初始退避间隔，默认 1000
   readonly robotsDefault?: RobotsPolicyMode; // 礼貌策略（装配层由 config crawl.robots 注入），默认 respect
   readonly allowPrivate?: boolean;   // 仅供测试本地服务器；对外装配不开放
+  readonly cache?: ResponseCache;    // 文本响应磁盘缓存（装配层注入；未开启则不传）
 }
 
 export class FetchTool implements Tool {
@@ -51,6 +55,7 @@ export class FetchTool implements Tool {
   private readonly robotsDefault: RobotsPolicyMode;
   private readonly allowPrivate: boolean;
   private readonly robots: RobotsCache;
+  private readonly cache: ResponseCache | undefined;
   /** origin → 下次允许请求的时刻（Crawl-delay 节流；实例常驻登记簿，跨调用生效）。 */
   private readonly nextAllowedAt = new Map<string, number>();
 
@@ -62,6 +67,7 @@ export class FetchTool implements Tool {
     this.robotsDefault = options.robotsDefault ?? 'respect';
     this.allowPrivate = options.allowPrivate ?? false;
     this.robots = new RobotsCache({ fetchImpl: this.doFetch, allowPrivate: this.allowPrivate });
+    this.cache = options.cache;
   }
 
   async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {
@@ -71,7 +77,18 @@ export class FetchTool implements Tool {
       return { ok: false, error: `Invalid arguments: ${parsed.error.message}` };
     }
 
-    const { url, method = 'GET', headers, max_chars = 50_000, retry_on = [] } = parsed.data;
+    const { url, method = 'GET', headers, max_chars = 50_000, retry_on = [], use_cache = true } = parsed.data;
+
+    // 缓存命中：不发网络。仅 GET 参与（HEAD 结果与 GET 不同形）。
+    const cacheKey = this.cache !== undefined && use_cache
+      ? ResponseCache.key('web-fetch', [method, url, stableHeaders(headers)])
+      : undefined;
+    if (this.cache !== undefined && cacheKey !== undefined) {
+      const hit = await this.cache.get(cacheKey);
+      if (hit !== undefined) {
+        return { ok: true, data: annotateHit(hit, max_chars) };
+      }
+    }
 
     // URL 校验（绝对性/协议/公网/重定向逐跳）集中在 safeFetch，不在此重复。
     // robots 检查先于请求：礼貌开关由用户配置决定，模型不可翻转。
@@ -127,6 +144,12 @@ export class FetchTool implements Tool {
           ? body.slice(0, max_chars) + `\n[已截断，超出 ${body.length - max_chars} 字符]`
           : body;
 
+        // 只存文本类 2xx 正文（存提取后的结果，命中时零解析成本）。
+        if (this.cache !== undefined && cacheKey !== undefined && method === 'GET'
+          && isCacheableContentType(contentType)) {
+          await this.cache.set(cacheKey, url, body);
+        }
+
         return { ok: true, data: truncated };
       } catch (error: unknown) {
         // 安全策略拒绝：不是网络错误，原样回喂模型。
@@ -154,6 +177,24 @@ export class FetchTool implements Tool {
 /** 异步延迟，用于重试退避。 */
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** 请求头进缓存键前归一：同义头顺不同写法不该拆成多条缓存。 */
+function stableHeaders(headers: Record<string, string> | undefined): string {
+  if (headers === undefined) {return '';}
+  return Object.entries(headers)
+    .map(([k, v]) => [k.toLowerCase(), v.trim()] as const)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('&');
+}
+
+/** 命中回喂时标明来源与上限内截断，让模型知道这是旧快照。 */
+function annotateHit(body: string, maxChars: number): string {
+  const clipped = body.length > maxChars && maxChars > 0
+    ? body.slice(0, maxChars) + `\n[已截断，超出 ${body.length - maxChars} 字符]`
+    : body;
+  return `[本地缓存命中]\n${clipped}`;
 }
 
 

@@ -19,6 +19,8 @@ import type { JSONSchema, Tool, ToolContext, ToolResult } from '../../types/inde
 import { isPrivateTarget } from '../../utils/private-ip.js';
 import { zodSchemaToToolParameters } from '../../utils/zod-to-schema.js';
 import { projectRoot } from '../../utils/project-root.js';
+import { appendManifest } from './manifest.js';
+import { planMediaDir } from './output-layout.js';
 
 export const mediaDownloadParameters = z.object({
   url: z.string().describe('音视频页面的 URL（如 B站/YouTube 视频页；直链文件请用 file-download）'),
@@ -30,6 +32,8 @@ export const mediaDownloadParameters = z.object({
     .describe('单文件大小上限（MB）；对 HLS 分片流由本地看门狗强制中断超阈下载，默认 512'),
   allow_playlist: z.boolean().default(false).optional()
     .describe('URL 指向合集时是否下整套，默认只下单个视频'),
+  job: z.string().min(1).optional()
+    .describe('批量任务名：同批媒体聚到 output/jobs/<任务>/{audio,video}/，与零散产物分开'),
 });
 
 export type MediaDownloadToolArgs = z.infer<typeof mediaDownloadParameters>;
@@ -54,7 +58,7 @@ export type YtDlpRunner = (binary: string, args: readonly string[], timeoutMs: n
 
 export interface MediaDownloadToolOptions {
   readonly binaryPath?: string;   // yt-dlp 可执行文件，默认 'yt-dlp'（走 PATH）
-  readonly outputDir?: string;    // 落盘根目录，默认 output/media/（项目根内）
+  readonly outputDir?: string;    // 覆盖缺省产物目录（测试用）；正式产物由 job/audio/video 规则归位
   readonly root?: string;
   readonly timeoutMs?: number;    // 单次下载总时限，默认 15 分钟
   readonly guardPollMs?: number;  // 看门狗盘点间隔，默认 2000
@@ -65,20 +69,21 @@ export class MediaDownloadTool implements Tool {
   readonly name = 'media-download';
   readonly description =
     '下载音视频平台的资源（B站/YouTube 等页面链接），yt-dlp 解析真实流并合并分片；'
-    + '支持只要音轨、限清晰度、大小上限，存到 output/media/。直链文件用 file-download。';
+    + '支持只要音轨、限清晰度、大小上限，按 audio/video 归入 output/（批量任务传 job）。直链文件用 file-download。';
   readonly parameters: JSONSchema = zodSchemaToToolParameters(mediaDownloadParameters);
   readonly timeoutMs: number;
 
   private readonly binary: string;
   private readonly root: string;
-  private readonly mediaDir: string;
+  private readonly fixedDir: string | undefined;
   private readonly run: YtDlpRunner;
   private readonly guardPollMs: number;
 
   constructor(options: MediaDownloadToolOptions = {}) {
     this.binary = options.binaryPath ?? 'yt-dlp';
     this.root = resolve(options.root ?? projectRoot());
-    this.mediaDir = resolve(options.outputDir ?? join(this.root, 'output', 'media'));
+    // 可显式覆盖（测试）；否则每次调用按 job/audio_only 现算目录，不在实例里缓存任务态。
+    this.fixedDir = options.outputDir !== undefined ? resolve(options.outputDir) : undefined;
     this.timeoutMs = options.timeoutMs ?? 900_000;
     this.guardPollMs = options.guardPollMs ?? 2_000;
     this.run = options.runner ?? ((binary, args, timeoutMs, guard) =>
@@ -90,7 +95,7 @@ export class MediaDownloadTool implements Tool {
     if (!parsed.success) {
       return { ok: false, error: `Invalid arguments: ${parsed.error.message}` };
     }
-    const { url, audio_only = false, max_height, max_mb = 512, allow_playlist = false } = parsed.data;
+    const { url, audio_only = false, max_height, max_mb = 512, allow_playlist = false, job } = parsed.data;
 
     if (!URL.canParse(url)) {
       return { ok: false, error: 'Invalid arguments: url must be an absolute URL' };
@@ -104,7 +109,9 @@ export class MediaDownloadTool implements Tool {
       return { ok: false, error: 'Invalid arguments: requests to localhost or private networks are not allowed' };
     }
 
-    const outTemplate = join(this.mediaDir, '%(title).120B [%(id)s].%(ext)s');
+    // 产物归位：音轨进 audio/，视频进 video/；有 job 则聚到作业目录下。扩展名由 yt-dlp 定。
+    const mediaDir = this.fixedDir ?? resolve(this.root, planMediaDir(audio_only ? 'audio' : 'video', job));
+    const outTemplate = join(mediaDir, '%(title).120B [%(id)s].%(ext)s');
     const cliArgs = [
       '--no-warnings',
       '--restrict-filenames',
@@ -120,8 +127,8 @@ export class MediaDownloadTool implements Tool {
     let run: YtDlpRunResult;
     try {
       // 目录先建好供看门狗盘点；护栏只计本次新增字节（基线在 runner 内取）。
-      await mkdir(this.mediaDir, { recursive: true }).catch(() => {});
-      run = await this.run(this.binary, cliArgs, this.timeoutMs, { dir: this.mediaDir, maxBytes: max_mb * 1024 * 1024 });
+      await mkdir(mediaDir, { recursive: true }).catch(() => {});
+      run = await this.run(this.binary, cliArgs, this.timeoutMs, { dir: mediaDir, maxBytes: max_mb * 1024 * 1024 });
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : String(error);
       return {
@@ -149,6 +156,18 @@ export class MediaDownloadTool implements Tool {
     if (last === undefined) {
       return { ok: true, data: 'yt-dlp 正常结束但未报告落盘路径（可能源无可用格式）' };
     }
+
+    // 记账：每个成品一行写进产出清单（失败不影响下载结果）。
+    const kind = audio_only ? 'audio' : 'video';
+    for (const path of paths) {
+      const rel = path.startsWith(this.root) ? path.slice(this.root.length + 1) : path;
+      const bytes = (await stat(path).catch(() => undefined))?.size ?? 0;
+      await appendManifest(this.root, {
+        at: new Date().toISOString(), via: 'media-download', url, path: rel, bytes, kind,
+        ...(job !== undefined ? { job } : {}),
+      });
+    }
+
     return {
       ok: true,
       data: count > 1

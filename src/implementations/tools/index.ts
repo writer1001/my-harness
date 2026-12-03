@@ -19,6 +19,12 @@ export type { FileDownloadToolArgs, FileDownloadToolOptions } from './file-downl
 export { MediaDownloadTool, mediaDownloadParameters } from './media-download-tool.js';
 export type { MediaDownloadToolArgs, MediaDownloadToolOptions, YtDlpRunner, YtDlpRunResult } from './media-download-tool.js';
 
+export { FileInfoTool, fileInfoParameters } from './file-info-tool.js';
+export type { FileInfoArgs, FileInfoToolOptions } from './file-info-tool.js';
+
+export { classifyKind, planOutputPath, planMediaDir, sanitizeJob, kindDir, JOB_ROOT, type OutputKind } from './output-layout.js';
+export { appendManifest, findExistingDownload, readManifest, MANIFEST_REL_PATH, type ManifestEntry } from './manifest.js';
+
 export { FileWriteTool, fileWriteToolParameters } from './file-write-tool.js';
 export type { FileWriteToolArgs, FileWriteToolOptions } from './file-write-tool.js';
 

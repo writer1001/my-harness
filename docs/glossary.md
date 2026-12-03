@@ -91,6 +91,12 @@
 - **iframe 钻取**：页面主体内嵌在子框架（老派架构，如音乐榜单）时，定位宿主元素取其 contentFrame
   再取内容（web-render 的 frame_selector）。
 - **AbortSignal**：取消信号；`AbortSignal.timeout(ms)` 生成超时信号传给 fetch。
+- **多模态片段（image_url）**：`Message.content` 里的图片片段（已在类型层预留）；能否发给模型
+  取决于 provider 的 `supportsVision`，不支持则降级为 `[图片: url]` 文字占位。
+- **响应缓存 / TTL**：把文本类网络响应存盘一段时间，命中则不发请求；TTL=存活时长，过期视为未命中。
+- **LRU 式淘汰**：缓存超出条目/字节上限时按“最久未写”丢弃；单条就超上限的会被自己清掉（上限硬约束）。
+- **产出清单（manifest）**：只追加的账本文件，记录每个产物（URL/路径/字节/类型/作业），用来去重与盘点。
+- **ffprobe**：ffmpeg 套件的媒体探针，输出时长/编码/分辨率等元信息（JSON），本项目用来给产物体检。
 - **isTTY / ANSI**：isTTY 判断流是否连终端；ANSI 是终端控制序列（颜色、清行、光标）。
 
 ## 六、运行时与校验 API

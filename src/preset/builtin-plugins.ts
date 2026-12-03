@@ -5,10 +5,11 @@
  * （web = 抓取+渲染+搜索+整站爬取；files = 读写+直链/媒体下载+素材；code = shell+列目录+搜文件+任务清单）
  */
 import type { ResolvedConfig } from '../config/loader.js';
+import { ResponseCache } from '../implementations/cache/index.js';
 import {
   createSearchProvider,
   FetchTool, RenderTool, SearchTool, TavilyCrawlTool, FileReadTool, FileWriteTool, InputReadTool,
-  FileDownloadTool, MediaDownloadTool, ListDirTool, LocalCommandExecutor,
+  FileDownloadTool, MediaDownloadTool, FileInfoTool, ListDirTool, LocalCommandExecutor,
   SearchFileTool, ShellTool, TodoWriteTool,
 } from '../implementations/tools/index.js';
 import type { ToolPlugin } from './plugin.js';
@@ -19,14 +20,26 @@ const webPlugin: ToolPlugin<ResolvedConfig> = {
   name: 'web',
   mount(registry) {
     const disposers: Disposer[] = [
-      registry.register('web-fetch', (config) => new FetchTool({ robotsDefault: config.crawlRobots })),
+      // 缓存按工厂入参 config 现建（ToolPlugin.mount 只收 registry，不得改签名）；
+      // ResponseCache 本身无内存态，多一份实例只是多一层目录读写调度，代价可忽。
+      registry.register('web-fetch', (config) => {
+        const cache = ResponseCache.fromConfig(config.cache);
+        return new FetchTool({
+          robotsDefault: config.crawlRobots,
+          ...(cache !== undefined ? { cache } : {}),
+        });
+      }),
       registry.register('web-render', (config) => new RenderTool({
         robotsDefault: config.crawlRobots,
         ...(config.crawlCookiesPath !== undefined ? { defaultCookiesFile: config.crawlCookiesPath } : {}),
       })),
-      registry.register('web-search', (config) =>
-        new SearchTool({ provider: createSearchProvider({ apiKey: config.searchApiKey }) }),
-      ),
+      registry.register('web-search', (config) => {
+        const cache = ResponseCache.fromConfig(config.cache);
+        return new SearchTool({
+          provider: createSearchProvider({ apiKey: config.searchApiKey }),
+          ...(cache !== undefined ? { cache } : {}),
+        });
+      }),
       registry.register('web-crawl', (config) =>
         new TavilyCrawlTool({ apiKey: config.searchApiKey }),
       ),
@@ -35,7 +48,7 @@ const webPlugin: ToolPlugin<ResolvedConfig> = {
   },
 };
 
-/** files 插件：文件写入 / 读取 + 直链/媒体下载 + 用户素材只读。 */
+/** files 插件：文件写入 / 读取 + 产物体检 + 直链/媒体下载 + 用户素材只读。 */
 const filesPlugin: ToolPlugin<ResolvedConfig> = {
   name: 'files',
   mount(registry) {
@@ -44,6 +57,7 @@ const filesPlugin: ToolPlugin<ResolvedConfig> = {
       registry.register('file-read', () => new FileReadTool()),
       registry.register('file-download', () => new FileDownloadTool()),
       registry.register('media-download', () => new MediaDownloadTool()),
+      registry.register('file-info', () => new FileInfoTool()),
       registry.register('input-read', () => new InputReadTool()),
     ];
     return () => {for (const dispose of disposers) {dispose();}};

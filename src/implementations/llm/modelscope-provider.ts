@@ -8,6 +8,7 @@ export interface ModelScopeProviderOptions {
   readonly apiKey: string;
   readonly model: string;      // 必填
   readonly baseUrl: string;    // 必填（如 https://api-inference.modelscope.cn/v1）
+  readonly supportsVision?: boolean;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -18,6 +19,7 @@ export class ModelScopeProvider extends OpenAICompatibleProvider {
       apiKey: options.apiKey,
       model: options.model,
       baseUrl: options.baseUrl,
+      ...(options.supportsVision !== undefined ? { supportsVision: options.supportsVision } : {}),
       ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
     });
   }

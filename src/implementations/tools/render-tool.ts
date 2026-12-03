@@ -12,7 +12,7 @@
  * Netscape 格式登录态（config crawl.cookiesPath 可设全局默认）；robots 检查同
  * web-fetch 由配置决定（浏览器单页请求，不做 Crawl-delay 节流）。
  */
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, stat } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import type { Browser, Frame, Page } from 'playwright';
@@ -25,6 +25,8 @@ import { projectRoot } from '../../utils/project-root.js';
 import { extractReadableText } from './fetch-tool.js';
 import { resolveWithin, safeRelativeFilename } from './path-safety.js';
 import { AGENT_UA, RobotsCache, type RobotsPolicyMode } from './robots.js';
+import { planOutputPath, sanitizeJob } from './output-layout.js';
+import { appendManifest } from './manifest.js';
 
 export const renderToolParameters = z.object({
   url: z.string().describe('待渲染的绝对 http(s) 页面 URL'),
@@ -45,6 +47,8 @@ export const renderToolParameters = z.object({
     .optional(),
   cookies: safeRelativeFilename('Netscape 格式 cookies.txt 的相对路径（登录态注入，如 "input/cookies.txt"）')
     .optional(),
+  job: z.string().min(1).optional()
+    .describe('批量任务名：截图等产物聚到 output/jobs/<任务>/images/，与零散产物分开'),
 });
 
 export type RenderToolArgs = z.infer<typeof renderToolParameters>;
@@ -92,7 +96,7 @@ export class RenderTool implements Tool {
     if (!parsed.success) {
       return { ok: false, error: `Invalid arguments: ${parsed.error.message}` };
     }
-    const { url, mode, wait_selector, frame_selector, extra_wait_ms = 0, timeout_ms = 30_000, max_chars = 50_000, filename, cookies } = parsed.data;
+    const { url, mode, wait_selector, frame_selector, extra_wait_ms = 0, timeout_ms = 30_000, max_chars = 50_000, filename, cookies, job } = parsed.data;
 
     if (!URL.canParse(url)) {
       return { ok: false, error: 'Invalid arguments: url must be an absolute URL' };
@@ -134,7 +138,10 @@ export class RenderTool implements Tool {
 
     let shotPath: string | undefined;
     if (mode === 'screenshot') {
-      const rel = filename ?? defaultShotName(url);
+      // 未显式命名时按布局规则归位（output[/jobs/<job>]/images/<host>-<时间>.png）。
+      const rel = filename ?? planOutputPath({
+        filename: defaultShotName(url), contentType: 'image/png', ...(job !== undefined ? { job } : {}),
+      });
       const target = resolveWithin(this.root, rel);
       if (target === undefined) {
         return { ok: false, error: `Invalid arguments: "${rel}" 越出了项目根目录` };
@@ -223,7 +230,14 @@ export class RenderTool implements Tool {
       if (mode === 'screenshot' && shotPath !== undefined) {
         await mkdir(dirname(shotPath), { recursive: true });
         await page.screenshot({ path: shotPath, fullPage: true });
-        return { ok: true, data: `${header}\n已整页截图 → ${shotPath.slice(this.root.length + 1)}` };
+        const rel = shotPath.slice(this.root.length + 1);
+        const bytes = (await stat(shotPath).catch(() => undefined))?.size ?? 0;
+        await appendManifest(this.root, {
+          at: new Date().toISOString(), via: 'web-render', url, path: rel, bytes,
+          kind: 'images', contentType: 'image/png',
+          ...(job !== undefined ? { job: sanitizeJob(job) } : {}),
+        });
+        return { ok: true, data: `${header}\n已整页截图 → ${rel}` };
       }
 
       const html = await scope.content();
@@ -252,11 +266,11 @@ export class RenderTool implements Tool {
   }
 }
 
-/** 截图缺省名：主机名消毒 + 时间戳，放 output/screenshots/ 下。 */
+/** 截图缺省名：主机名消毒 + 时间戳（目录归位交给 planOutputPath）。 */
 function defaultShotName(url: string): string {
   let host = 'page';
   try {
     host = new URL(url).hostname.replace(/[^A-Za-z0-9._-]/g, '_');
   } catch {/* 前面已校验过 URL，兜底保持默认名 */}
-  return `output/screenshots/${host}-${Date.now()}.png`;
+  return `${host}-${Date.now()}.png`;
 }
