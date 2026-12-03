@@ -7,6 +7,18 @@
 export { FetchTool, fetchToolParameters } from './fetch-tool.js';
 export type { FetchToolArgs, FetchToolOptions } from './fetch-tool.js';
 
+export { RenderTool, renderToolParameters } from './render-tool.js';
+export type { RenderToolArgs, RenderToolOptions } from './render-tool.js';
+
+export { TavilyCrawlTool, crawlToolParameters } from './crawl-tool.js';
+export type { TavilyCrawlToolArgs, TavilyCrawlToolOptions } from './crawl-tool.js';
+
+export { FileDownloadTool, fileDownloadToolParameters } from './file-download-tool.js';
+export type { FileDownloadToolArgs, FileDownloadToolOptions } from './file-download-tool.js';
+
+export { MediaDownloadTool, mediaDownloadParameters } from './media-download-tool.js';
+export type { MediaDownloadToolArgs, MediaDownloadToolOptions, YtDlpRunner, YtDlpRunResult } from './media-download-tool.js';
+
 export { FileWriteTool, fileWriteToolParameters } from './file-write-tool.js';
 export type { FileWriteToolArgs, FileWriteToolOptions } from './file-write-tool.js';
 
@@ -30,7 +42,6 @@ export type { TodoWriteArgs } from './todo-write-tool.js';
 
 export {
   createSearchProvider,
-  DuckDuckGoSearchProvider,
   SearchTool,
   searchToolParameters,
   TavilySearchProvider,
@@ -38,7 +49,6 @@ export {
 export type {
   SearchProvider,
   SearchProviderConfig,
-  SearchProviderName,
   SearchProviderOptions,
   SearchProviderResult,
   SearchResultItem,

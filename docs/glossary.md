@@ -76,9 +76,20 @@
 - **SSE（Server-Sent Events）**：HTTP 长连接，服务器逐条推送 `data:`，以 `[DONE]` 结束。
 - **JSONL**：每行一个 JSON 对象的行式格式，适合追加与逐行读。
 - **SSRF（服务端请求伪造）**：以「协议白名单 + 地址判定（`isPrivateTarget`）」限制 fetch 目标。
+- **SPA（单页应用）**：服务器只回空壳 HTML、内容由浏览器执行 JS 后挂载；普通 HTTP 抓取拿不到，
+  需无头浏览器渲染（落地为 `web-render` 工具）。
+- **无头浏览器（headless browser）**：无可见窗口的真实浏览器内核，可编程执行 JS、等待渲染、取 DOM
+  （本项目用 Playwright 驱动 Chromium；root 下需关沙箱 chromiumSandbox）。
 - **DNS rebinding**：域名先解析到合法地址、请求时再解析到内网 IP 的攻击；当前只「解析后判一次」，
   不防二次解析调包（见 architecture §7 技术债）。
 - **路径穿越**：用 `..` 或绝对路径越出允许目录；file 工具用 `path-safety` 两道护栏拦截。
+- **robots.txt（Robots Exclusion，RFC 9305）**：站点声明可爬路径的文本协议；本项目由
+  `tools/robots` 解析（UA 分组、最长前缀、Crawl-delay）并按 config `crawl.robots` 启用；
+  拉不到时 fail-open（个人工具可用性优先）。
+- **Netscape cookies.txt**：浏览器扩展导出的登录态通用格式（制表符 7 列，`#HttpOnly_` 为特殊
+  前缀行）；web-render 经 `utils/cookies` 解析后注入 Playwright 上下文。
+- **iframe 钻取**：页面主体内嵌在子框架（老派架构，如音乐榜单）时，定位宿主元素取其 contentFrame
+  再取内容（web-render 的 frame_selector）。
 - **AbortSignal**：取消信号；`AbortSignal.timeout(ms)` 生成超时信号传给 fetch。
 - **isTTY / ANSI**：isTTY 判断流是否连终端；ANSI 是终端控制序列（颜色、清行、光标）。
 

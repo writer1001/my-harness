@@ -20,11 +20,12 @@ export interface TraceRunRecord {
   readonly messages: readonly Message[];
 }
 
-/** compact 事件：一次压缩（把窗口旧消息替换成摘要）。 */
+/** compact 事件：一次压缩（把窗口旧消息替换成摘要）；usage 让摘要调用的 token 可单独归属。 */
 export interface TraceCompactRecord {
   readonly type: 'compact';
   readonly summary: string;
   readonly keepRecent: number;
+  readonly usage?: TokenUsage;
 }
 
 /** trace 的一条记录：run 或 compact（同一份聊天记录，混合追加）。 */
@@ -51,8 +52,8 @@ export class TraceRecorder {
   }
 
   /** 追加一条 compact 事件。 */
-  async recordCompaction(sessionId: string, summary: string, keepRecent: number): Promise<void> {
-    await this.append(sessionId, { type: 'compact', summary, keepRecent });
+  async recordCompaction(sessionId: string, summary: string, keepRecent: number, usage?: TokenUsage): Promise<void> {
+    await this.append(sessionId, { type: 'compact', summary, keepRecent, ...(usage !== undefined ? { usage } : {}) });
   }
 
   /** 覆盖写 todo 当前清单（几十字节，覆盖无妨）。 */

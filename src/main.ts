@@ -18,6 +18,7 @@ import {
   diag, startSpinner, stopSpinner, stdoutStyle, writeAnswer, writeError, writeRaw,
 } from './utils/logger.js';
 import { addUsage } from './utils/usage.js';
+import { MarkdownStreamRenderer, renderMarkdown } from './utils/markdown.js';
 
 interface BuiltRuntime {
   readonly agent: AgentLoop;
@@ -124,7 +125,7 @@ async function runAndRecord(
     const compact = await compactSession(runtime.session, runtime.llm, runtime.context);
     compactUsage = compact.usage;
     if (compact.changed && compact.summary !== undefined && compact.keepRecent !== undefined) {
-      await runtime.recorder.recordCompaction(runtime.session.id, compact.summary, compact.keepRecent);
+      await runtime.recorder.recordCompaction(runtime.session.id, compact.summary, compact.keepRecent, compact.usage);
     }
   }
 
@@ -216,17 +217,27 @@ async function main(): Promise<void> {
 }
 
 function createAnswerRenderer(): { onText: (delta: string) => void; finish: () => void } {
+  const stream = new MarkdownStreamRenderer();
   let started = false;
+  const begin = (): void => {
+    if (started) {return;}
+    stopSpinner();
+    writeRaw(`${stdoutStyle.bold(stdoutStyle.green('agent>'))} `);
+    started = true;
+  };
   return {
     onText(delta: string): void {
-      if (!started) {
-        stopSpinner();
-        writeRaw(`${stdoutStyle.bold(stdoutStyle.green('agent>'))} `);
-        started = true;
-      }
-      writeRaw(delta);
+      const output = stream.push(delta);
+      if (output === '') {return;}
+      begin();
+      writeRaw(output);
     },
     finish(): void {
+      const rest = stream.flush();
+      if (rest !== '') {
+        begin();
+        writeRaw(rest);
+      }
       if (started) {
         writeRaw('\n');
       }
@@ -252,7 +263,7 @@ async function runPrompt(runtime: BuiltRuntime, text: string): Promise<void> {
   if (result.finishReason === 'max_turns') {
     diag('system', `达到轮次上限（${result.turns} 轮）`);
   }
-  writeAnswer(result.text);
+  writeAnswer(renderMarkdown(result.text));
 }
 
 async function runRepl(runtime: BuiltRuntime): Promise<void> {

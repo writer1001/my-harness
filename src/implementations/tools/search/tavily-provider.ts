@@ -39,7 +39,7 @@ export class TavilySearchProvider implements SearchProvider {
     // 缺 Key 立即失败（fail-loud），不留到场次运行。
     if (options.apiKey.trim() === '') {
       throw new Error(
-        '配置错误：选择 tavily 检索后端但未提供 Key（配置项 search.tavilyApiKey 或环境变量 TAVILY_API_KEY）',
+        '配置错误：未提供检索 API Key（配置项 search.apiKey；Tavily 免费额度见 tavily.com）',
       );
     }
     this.apiKey = options.apiKey;

@@ -4,7 +4,8 @@
 
 以自然语言驱动大模型调用工具，构成一个可运行、可展示、可长期使用的个人 Agent 框架。
 技术栈：TypeScript（strict）、ESM、Node ≥ 20（开发 Node 26）、pnpm、Zod（运行时校验）、
-tsx（直跑）、vitest（测试）。运行时依赖：zod、cheerio、linkedom、@mozilla/readability、jsonc-parser。
+tsx（直跑）、vitest（测试）。运行时依赖：zod、cheerio、linkedom、@mozilla/readability、jsonc-parser、
+marked、marked-terminal、playwright（动态页渲染，需 `pnpm exec playwright install chromium` 下浏览器）。
 
 ## 2. 数据流
 
@@ -14,7 +15,7 @@ tsx（直跑）、vitest（测试）。运行时依赖：zod、cheerio、linkedo
 parseArgs → CliParseResult（可辨识联合，6 分支）
   → loadConfig → ResolvedConfig（config.json 全必填；命令行 --profile/--outputdir 覆盖）
   → buildRuntime：
-      ToolRegistry + mountBuiltinPlugins（注册 9 个工具工厂）
+      ToolRegistry + mountBuiltinPlugins（注册 14 个工具工厂）
       loadPreset(config.profile)（profiles/*.json → systemPrompt + 工具实例 + 覆盖项 + context）
       createLLMProvider × llmProviders → LLMProviderRouter（多后端按序尝试，失败切备选）
       Session + system 消息
@@ -53,10 +54,13 @@ parseArgs → CliParseResult（可辨识联合，6 分支）
 1. **依赖倒置**：上层只依赖接口，具体实现由入口点注入。
 2. **单一事实来源**：真实对话历史只在 Trace；Session 是窗口（内存投影）。
 3. **默认值属配置**：config.json 全必填，代码不设默认常量；profile 只做角色覆盖。
-4. **输出纪律**：stdout 只承载正文，stderr 承载诊断；`> report.md` 才正确。
+4. **输出纪律**：stdout 只承载正文，stderr 承载诊断；`> report.md` 才正确。正文 Markdown 仅在
+   stdout 连终端时渲染为终端样式，重定向时原样输出（见 utils/markdown）。
 5. **边界校验**：模型参数、网络 JSON、config/profile 文件用 Zod 校验；进程内信任类型。
 6. **注册即副作用**：`register()` 返回注销器，mount/unmount 对称。
-7. **安全护栏集中**：文件工具共用 `path-safety`；SSRF 地址判定集中 `utils/private-ip`。
+7. **安全护栏集中**：碰路径的工具共用 `path-safety`；SSRF 判定集中 `utils/private-ip`，
+   跟随重定向的 fetch/download 统一经 `tools/safe-fetch` 逐跳校验；robots 策略集中在
+   `tools/robots`（解析+缓存），是否启用由 config `crawl.robots` 决定（用户开关，模型不可翻转）。
 
 ## 5. 关键概念
 
@@ -81,16 +85,20 @@ Tool / LLMProvider 为长生命周期、不持每次调用状态；LLMProviderRo
 
 1. 摘要身份靠 `metadata.kind === 'summary'` 隐式约定，未形式化为常量/枚举。
 2. `readTraceFile` 遇写了一半的坏行会整体抛错（fail-loud，不会静默坏数据）。
-3. `isPrivateTarget` 是「解析一次判一次」，不防 DNS rebinding（TOCTOU）。
+3. `isPrivateTarget` 是「解析一次判一次」，不防 DNS rebinding（TOCTOU）；safeFetch 已堵
+   「重定向指向内网」通道，但逐跳解析间仍存在 rebinding 窗口；media-download 只能首跳校
+   （yt-dlp 内部重定向不可控）；登录态站点（cookie）本期不支持。
 4. continue 每次全量重放 trace，会话很长时有读放大（自用规模可忽略）。
 5. 测试缺口：`isPrivateTarget` 域名解析拦截、continue/压缩组合的端到端。
 6. ModelScope 端点与 readability 提取质量未实测（需真实凭据/网页）。
+7. web-render 每次调用冷启 Chromium（约 1 秒开销，换取实例无状态/无僵尸进程）；不做反爬对抗
+   （指纹轮换/代理池/验证码）；登录态靠用户自备 cookies.txt，不代管凭据。
 
 ## 8. 配置的两层分工
 
 | 层 | 定位 | 放什么 |
 |---|---|---|
-| `config.json` | 服务与全局环境，**字段全必填** | `llmProviders[]`、`defaults`（maxTurns/temperature/topP/maxTokens）、`search`（provider + apiKeys）、`profile`、`traceDir` |
+| `config.json` | 服务与全局环境，**字段全必填**（crawl 块可省略） | `llmProviders[]`、`defaults`（maxTurns/temperature/topP/maxTokens）、`search`（apiKey）、`crawl`（robots 开关 + 可选 cookiesPath）、`profile`、`traceDir` |
 | `profiles/` | 角色与行为 | `systemPrompt`、`tools` + 可选覆盖项（maxTurns/temperature/topP/maxTokens）+ `context`（压缩） |
 
 覆盖优先级：**命令行 > profile > config**。config.json 与 profiles 均可用 JSONC（`//` 注释）。

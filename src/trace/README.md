@@ -7,8 +7,8 @@
 | `index.ts` | 对外出口 |
 
 要点：
-- Trace（真历史）：`traces/<id>.jsonl`，每次 run/compact 一行（v2 含 profileName/usage/toolCallsCount）；
-  只追加、永不改、不落摘要。
+- Trace（真历史）：`traces/<id>.jsonl`，每次 run/compact 一行（v2 含 profileName/usage/toolCallsCount；
+  compact 行也记摘要调用的 usage）；只追加、永不改、不落摘要。
 - todo 清单：`traces/session/<id>.todo.json`，每次 run 结束覆盖写，continue 恢复用。
 - 重放：`replayHistory(records)` 按序重演整份日志 —— run 追加消息、compact 用摘要替换更早消息 ——
   得到最新窗口（含摘要、不含原始 system），不依赖快照。

@@ -1,6 +1,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import { userConfigSchema, type UserConfig } from './schema.js';
 import { parseJsonc } from '../utils/jsonc.js';
+import type { RobotsPolicyMode } from '../implementations/tools/robots.js';
 
 export interface ResolvedLLMProvider {
   readonly type: string;
@@ -16,18 +17,14 @@ export interface ResolvedDefaults {
   readonly maxTokens: number;
 }
 
-export interface ResolvedSearchApiKey {
-  readonly type: string;
-  readonly apiKey: string;
-}
-
 export interface ResolvedConfig {
   readonly llmProviders: readonly ResolvedLLMProvider[];
   readonly defaults: ResolvedDefaults;
   readonly profile: string;
-  readonly searchProvider: 'duckduckgo' | 'tavily';
-  readonly searchApiKeys: readonly ResolvedSearchApiKey[];
+  readonly searchApiKey: string;   // 检索统一走 Tavily，必填项由 schema 把关
   readonly traceDir: string;
+  readonly crawlRobots: RobotsPolicyMode;   // 缺省 respect（crawl 块省略时）
+  readonly crawlCookiesPath?: string;       // 省略 = 不注入登录态
 }
 
 export interface LoadConfigOverrides {
@@ -63,9 +60,10 @@ export async function loadConfig(
       maxTokens: fromFile.defaults.maxTokens,
     },
     profile: overrides.profile ?? fromFile.profile,
-    searchProvider: fromFile.search.provider,
-    searchApiKeys: fromFile.search.apiKeys,
+    searchApiKey: fromFile.search.apiKey,
     traceDir: overrides.traceDir ?? fromFile.traceDir,
+    crawlRobots: fromFile.crawl?.robots ?? 'respect',
+    ...(fromFile.crawl?.cookiesPath !== undefined ? { crawlCookiesPath: fromFile.crawl.cookiesPath } : {}),
   };
 }
 

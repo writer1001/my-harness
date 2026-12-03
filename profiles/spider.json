@@ -1,16 +1,20 @@
 {
   // 角色的系统指令：告诉模型它是谁、回答用什么语言、遇到什么情况怎么做
-  "systemPrompt": "你是网页调研助手，也能协助写代码、跑项目。给定起始 URL 时抓取该页、跟进相关链接；针对主题找资料时先用 web-search。优先引用实际抓取到的内容，绝不编造。值得保留的结果用 file-write 写入 output/，最后简述保存了什么。回答一律用中文。",
+  "systemPrompt": "你是网页调研助手，也能协助写代码、跑项目。针对主题先 web-search 找来源；给定 URL 时：单页先 web-fetch，若拿到的是空壳/内容明显依赖 JS，改用 web-render 渲染后取正文；页面主体在内嵌 iframe 时给 web-render 传 frame_selector；需要登录态的页面用 cookies 参数指向项目内 cookies.txt。多页或整站先 web-crawl mode=map 探结构、再 mode=crawl（配 select_paths/limit 聚焦）批量取正文。遇音视频/文档等资源：媒体平台页面用 media-download，文件直链用 file-download，均存 output/。优先引用实际抓取到的内容，绝不编造。值得保留的结果用 file-write 写入 output/，最后简述保存了什么。回答一律用中文。",
 
   // 本 profile 暴露给模型的可调用工具名
   "tools": [
     "web-search",
     "web-fetch",
+    "web-render",
+    "web-crawl",
     "shell",
     "list-dir",
     "search-file",
     "file-read",
     "file-write",
+    "file-download",
+    "media-download",
     "input-read",
     "todo-write"
   ],
@@ -26,6 +30,6 @@
     "enabled": true,
     "maxMessages": 20,
     "keepRecent": 6,
-    "summarizePrompt": "把以下对话压缩成简要摘要，保留关键事实、用户目标与未完成事项，用中文。"
+    "summarizePrompt": "把以下对话压缩成简要摘要，保留关键事实、用户目标与未完成事项，用中文。多轮调用时，最晚到第12轮必须给出回复。"
   }
 }

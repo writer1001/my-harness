@@ -8,7 +8,9 @@
 内容（config.json 全必填，无代码默认值）：
 - `llmProviders[]`：type / baseUrl / model / apiKey（baseUrl、model 必填，无出厂默认）。
 - `defaults`：maxTurns / temperature / topP / maxTokens。
-- `search`：provider（duckduckgo/tavily）+ apiKeys（apiKey 缺省归空串）。
+- `search`：apiKey（必填；检索后端固定 Tavily，需 API Key）。
+- `crawl`（可省略）：robots（respect/ignore，web-fetch/web-render 是否遵守站点声明）；
+  cookiesPath（可选，Netscape cookies.txt 相对路径，web-render 登录态默认注入）。
 - `profile`：默认 profile 名；`traceDir`：trace 目录。
 
 回退与覆盖：

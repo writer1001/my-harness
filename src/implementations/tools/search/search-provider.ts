@@ -3,14 +3,11 @@
  *
  * 三元组：
  *   服务定义 = 这个文件（SearchProvider 接口 + 规范化结果类型）
- *   服务提供 = duckduckgo-provider / tavily-provider（各实现该接口）
+ *   服务提供 = tavily-provider（实现该接口；需 API Key）
  *   消费者   = search-tool（只依赖接口，不感知后端是谁）
  *
- * 好处：新增后端只加一个"服务提供"文件，消费者和模型侧契约都不动。
+ * 好处：新增后端只加一个"服务提供"文件并在工厂登记，消费者和模型侧契约都不动。
  */
-
-/** 可选后端标识符。 */
-export type SearchProviderName = 'duckduckgo' | 'tavily';
 
 /** 单条规范化检索结果（后端无关的中间表示）。 */
 export interface SearchResultItem {

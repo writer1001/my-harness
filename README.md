@@ -26,8 +26,11 @@ pnpm install
   // 全局默认模型参数（profile 可覆盖）
   "defaults": { "maxTurns": 10, "temperature": 0.7, "topP": 1, "maxTokens": 4096 },
 
-  // 检索后端与凭据
-  "search": { "provider": "duckduckgo", "apiKeys": [] },
+  // 检索后端：固定 Tavily，apiKey 必填（免费额度见 tavily.com）
+  "search": { "apiKey": "tvly-你的Key" },
+
+  // 爬取行为（可省略，省略=respect）：robots 是否遵守站点声明；cookiesPath 为登录态文件
+  "crawl": { "robots": "respect", "cookiesPath": "input/cookies.txt" },
 
   "profile": "spider",
   "traceDir": "traces"
@@ -94,9 +97,9 @@ main.ts                         装配 + 派发
 | `profiles/` | 角色预设：systemPrompt + tools + 覆盖项 + context |
 | `traces/` | trace JSONL（v2） |
 | `traces/session/` | todo 清单（continue 恢复用） |
-| `output/` | file-write/read 的默认产出目录 |
+| `output/` | file-write/file-download 的默认产出目录 |
 | `input/` | 用户导入素材，input-read 只读 |
-| `package.json` | ESM；运行依赖 zod + cheerio + linkedom + @mozilla/readability + jsonc-parser |
+| `package.json` | ESM；运行依赖 zod + cheerio + linkedom + @mozilla/readability + jsonc-parser + marked + marked-terminal + playwright |
 | `tsconfig.json` | strict 全家桶；rootDir=src、outDir=dist |
 
 ## 6. 模块导航

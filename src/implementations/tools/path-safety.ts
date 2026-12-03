@@ -1,8 +1,9 @@
 /**
- * path-safety.ts —— 文件工具共用的路径安全校验
+ * path-safety.ts —— 路径类工具共用的路径安全校验
  *
- * 三个文件工具（write / read / input-read）面对不可信的模型输入，都须守住
- * 「相对名 + 目录内」两道护栏。抽此共用函数，保证规则单一、不三处漂移。
+ * 面对不可信的模型输入，所有碰路径的工具（write / read / input-read / list-dir /
+ * search-file / shell 的 cwd）都须守住「相对名 + 目录内」两道护栏。
+ * 抽此共用，保证规则单一、不在多处漂移。
  */
 import { resolve, sep } from 'node:path';
 import { z } from 'zod';

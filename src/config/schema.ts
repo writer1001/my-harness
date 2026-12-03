@@ -6,6 +6,7 @@
  * 厂商标识只作 type 字段的值，不作字段名/键名。
  */
 import { z } from 'zod';
+import { robotsPolicySchema } from '../implementations/tools/robots.js';
 
 const llmProviderSchema = z.object({
   type: z.string().min(1).describe('provider 实现类，如 deepseek、modelscope'),
@@ -24,12 +25,13 @@ export const userConfigSchema = z.object({
     maxTokens: z.number().int().positive(),
   }),
   search: z.object({
-    provider: z.enum(['duckduckgo', 'tavily']),
-    apiKeys: z.array(z.object({
-      type: z.string().min(1),
-      apiKey: z.string().default(''), // 只做「缺省归一为空串」，不是默认值
-    })),
+    apiKey: z.string().min(1).describe('检索 API Key（Tavily；免费额度见 tavily.com）'),
   }),
+  /** 爬取行为（可整块省略，省略时按 respect 处理） */
+  crawl: z.object({
+    robots: robotsPolicySchema.describe('robots.txt：respect=遵守（含 Crawl-delay）；ignore=个人使用跳过检查'),
+    cookiesPath: z.string().min(1).optional().describe('Netscape 格式 cookies 文件路径（相对项目根），web-render 登录态自动注入'),
+  }).optional(),
   profile: z.string().min(1),
   traceDir: z.string().min(1),
 });

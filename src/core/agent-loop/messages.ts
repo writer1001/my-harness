@@ -1,15 +1,14 @@
 /**
- * Pure helpers mapping loop events onto session messages.
+ * 把编排循环里发生的事件，投影成 Session 用的规范化 Message。
  *
- * Contract: every helper returns a normalised {@link Message} built through
- * `createMessage`, so optional fields are only attached when defined and no
- * `undefined` ever lands in a message.
+ * 约定：所有构造都经 `createMessage`，保证可选字段只在「确实有值」时才落，
+ * 消息对象里不会出现值为 undefined 的字段。
  */
 
 import type { Message, ToolCall, ToolResultPart } from '../../types/index.js';
 import { createMessage } from '../../implementations/session/index.js';
 
-/** Text parts of a message joined together; tool-related parts are ignored. */
+/** 取出消息里的全部文本片段并拼接；工具相关片段忽略（只关心可读正文）。 */
 export function extractText(message: Message): string {
   return message.content
     .filter((part) => part.type === 'text')
@@ -17,19 +16,19 @@ export function extractText(message: Message): string {
     .join('');
 }
 
-/** Builds the `user` message for the first turn of a run. */
+/** 构造一次 run 开头的 user 消息。 */
 export function createUserMessage(input: string): Message {
   return createMessage({ role: 'user', content: input });
 }
 
-/** Builds a `tool` message carrying the outcome of a tool call. */
+/** 构造 tool 消息：携带一次工具调用的结果，靠 toolCallId 回链到该次调用。 */
 export function createToolMessage(toolCallId: string, content: string, isError: boolean): Message {
   const part: ToolResultPart = { type: 'tool_result', toolCallId, content, isError };
 
   return createMessage({ role: 'tool', content: [part], toolCallId });
 }
 
-/** Builds an `assistant` message carrying final text and optional tool calls. */
+/** 构造 assistant 消息：最终文本，外加可选的工具调用列表。 */
 export function createAssistantMessage(text: string, toolCalls?: readonly ToolCall[]): Message {
   return createMessage({
     role: 'assistant',
@@ -37,4 +36,3 @@ export function createAssistantMessage(text: string, toolCalls?: readonly ToolCa
     ...(toolCalls !== undefined ? { toolCalls } : {}),
   });
 }
-
