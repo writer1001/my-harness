@@ -4,10 +4,24 @@
  * 作用：用 Zod 描述 config.json 的形状。所有全局配置字段必填——
  * 默认值只在 config.json 里，代码不再放任何默认常量。形状不符即报错。
  * 厂商标识只作 type 字段的值，不作字段名/键名。
+ * 词汇归属：crawl.robots 与 cache 块的 schema 住在本文件（用户配置的形状是
+ * config 的职责）；其运行时类型契约在 types/（RobotsPolicyMode / CacheConfig），
+ * 实现层（tools/robots、cache/ResponseCache）只消费类型，装配层不再反向依赖实现。
  */
 import { z } from 'zod';
-import { robotsPolicySchema } from '../implementations/tools/robots.js';
-import { cacheConfigSchema } from '../implementations/cache/response-cache.js';
+import type { RobotsPolicyMode } from '../types/index.js';
+
+/** 礼貌策略取值（与 types/crawl.ts 的 RobotsPolicyMode 同源；satisfies 保证两不脱节）。 */
+const robotsPolicySchema = z.enum(['respect', 'ignore']) satisfies z.ZodType<RobotsPolicyMode>;
+
+/** cache 块的用户侧形状（人类单位：小时/MB）；解析成运行时形状在 loader。 */
+const cacheConfigSchema = z.object({
+  enabled: z.boolean().describe('是否缓存 web-fetch / web-search 的结果'),
+  ttlHours: z.number().min(0.01).describe('强新鲜期（小时）：期内直接命中不发网络；过期后若有 ETag 则条件再验证'),
+  maxEntries: z.number().int().positive().describe('最多保留条目数，超出按最旧淘汰'),
+  maxMb: z.number().positive().describe('缓存目录体积上限（MB）'),
+  dir: z.string().min(1).describe('缓存目录（相对项目根）'),
+});
 
 const llmProviderSchema = z.object({
   type: z.string().min(1).describe('provider 实现类，如 deepseek、modelscope'),

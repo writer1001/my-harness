@@ -3,8 +3,7 @@ import { resolve } from 'node:path';
 import { userConfigSchema, type UserConfig } from './schema.js';
 import { parseJsonc } from '../utils/jsonc.js';
 import { projectRoot } from '../utils/project-root.js';
-import type { RobotsPolicyMode } from '../implementations/tools/robots.js';
-import type { CacheConfig } from '../implementations/cache/response-cache.js';
+import type { CacheConfig, RobotsPolicyMode } from '../types/index.js';
 
 export interface ResolvedLLMProvider {
   readonly type: string;

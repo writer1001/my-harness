@@ -1,0 +1,161 @@
+/**
+ * robots.ts —— Robots Exclusion 协议（RFC 9305 + 事实标准扩展）
+ *
+ * robots.txt 是站点声明"哪些路径不要爬"的文本文件。本模块负责：
+ *   parseRobots —— 纯解析：按 UA 分组、allow/disallow 最长前缀匹配、Crawl-delay；
+ *   RobotsCache —— 按 origin 拉取并缓存策略（TTL 30 分钟），拉不到一律 fail-open
+ *   （个人工具可用性优先；搜索引擎工业实践对 4xx 同样放行）。
+ * UA 匹配采用"命中组合并"（全局组 + 专属组规则同池取最长），比 RFC 9305 的
+ * "最具体单组"更保守——礼貌宁可过严。
+ * 是否启用由 config crawl.robots 决定（respect/ignore），不是模型可改的参数——
+ * 礼貌开关归用户，不归模型。策略取值本身是契约（types/crawl.ts），config 层
+ * 据此声明校验 schema，本模块只做解析与缓存。
+ */
+import { safeFetch } from './safe-fetch.js';
+
+/** 发给 robots.txt 与站点的 agent 标识（robots 匹配用，非浏览器 UA）。 */
+export const AGENT_UA = 'dsh-agent/0.1';
+
+/** 一个 origin 的解析结果：路径判定函数 + 可选的爬取间隔（秒，支持小数）。 */
+export interface RobotsPolicy {
+  allowed(pathWithQuery: string): boolean;
+  readonly crawlDelaySec?: number;
+}
+
+interface RobotsRule {
+  readonly kind: 'allow' | 'disallow';
+  readonly pattern: string;
+}
+
+interface RobotsGroup {
+  readonly agents: string[];
+  readonly rules: RobotsRule[];
+  crawlDelaySec?: number;
+}
+
+const ALLOW_ALL: RobotsPolicy = { allowed: () => true };
+
+/**
+ * pattern 是路径前缀模式：`*` 通配任意串，尾部 `$` 表示精确匹配整段路径。
+ * 转成"从头匹配"的正则（不锚定结尾，除非 $）——与 Google/Sphinx 语义一致。
+ */
+function patternToRegExp(pattern: string): RegExp {
+  const exact = pattern.endsWith('$');
+  const body = exact ? pattern.slice(0, -1) : pattern;
+  const quoted = body.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
+  return new RegExp(`^${quoted}${exact ? '$' : ''}`);
+}
+
+/** 组内挑"命中的最长规则"；同长度时 allow 覆盖 disallow（Google 约定：先出现的 deny 被后来的 allow 翻）。 */
+function decide(rules: readonly RobotsRule[], path: string): boolean {
+  let best: RobotsRule | undefined;
+  let bestLen = -1;
+  for (const rule of rules) {
+    if (rule.pattern.length < bestLen) {continue;}
+    if (!patternToRegExp(rule.pattern).test(path)) {continue;}
+    // 同长度且已命中 allow → 不被后来的同类长度规则覆盖；反之 allow 可覆盖同长 disallow。
+    if (rule.pattern.length === bestLen && best?.kind === 'allow') {continue;}
+    best = rule;
+    bestLen = rule.pattern.length;
+  }
+  return best === undefined || best.kind === 'allow';
+}
+
+/** 解析 robots.txt 正文，按 userAgent（默认 AGENT_UA）选组。 */
+export function parseRobots(text: string, userAgent: string = AGENT_UA): RobotsPolicy {
+  const groups: RobotsGroup[] = [];
+  let current: RobotsGroup | undefined;
+  let prevWasAgent = false; // 连续多行 User-agent 并入同组；出现规则行后再见 UA 行即开新组
+
+  for (const rawLine of text.split('\n')) {
+    const line = (rawLine.split('#')[0] ?? '').trim();
+    if (line === '') {continue;}
+    const sep = line.indexOf(':');
+    if (sep === -1) {continue;}
+    const field = line.slice(0, sep).trim().toLowerCase();
+    const value = line.slice(sep + 1).trim();
+
+    if (field === 'user-agent') {
+      if (prevWasAgent && current !== undefined) {
+        current.agents.push(value.toLowerCase());
+      } else {
+        current = { agents: [value.toLowerCase()], rules: [] };
+        groups.push(current);
+        prevWasAgent = true;
+      }
+      continue;
+    }
+    prevWasAgent = false;
+
+    if (field === 'allow' || field === 'disallow') {
+      // Disallow: 空值 = 明示全放行，不产生规则；非法（无冒号后值）同样跳过。
+      if (current !== undefined && value !== '') {
+        current.rules.push({ kind: field, pattern: value });
+      }
+    } else if (field === 'crawl-delay' && current !== undefined) {
+      const delay = Number.parseFloat(value);
+      if (Number.isFinite(delay) && delay >= 0) {current.crawlDelaySec = delay;}
+    }
+  }
+
+  const uaLower = userAgent.toLowerCase();
+  const matched = groups.filter((group) =>
+    group.agents.some((agent) => agent === '*' || (agent !== '' && uaLower.includes(agent))),
+  );
+  if (matched.length === 0) {return ALLOW_ALL;}
+
+  const rules = matched.flatMap((group) => group.rules);
+  const delays = matched.map((group) => group.crawlDelaySec).filter((n): n is number => n !== undefined);
+  return {
+    allowed: (path) => decide(rules, path),
+    ...(delays.length > 0 ? { crawlDelaySec: Math.max(...delays) } : {}),
+  };
+}
+
+/**
+ * 按 origin 缓存 robots 策略。fetchImpl 注入便于离线测试；allowPrivate 透自宿主工具。
+ * robots.txt 拉取本身也经 safeFetch：私址且不放行时在**发包前**被策略拒绝（防拿礼貌
+ * 检查当 SSRF 探针）；重定向逐跳同样受控。
+ * 失败语义：4xx/5xx 是站点确定答复（缓存）；瞬时错误/策略拒绝 fail-open 但**不缓存**，
+ * 下次重拉，避免一次抽风把整站锁在"永久放行"半小时。
+ */
+export class RobotsCache {
+  private readonly entries = new Map<string, { at: number; promise: Promise<RobotsPolicy> }>();
+  private readonly fetchImpl: typeof fetch;
+  private readonly ttlMs: number;
+  private readonly timeoutMs: number;
+  private readonly allowPrivate: boolean;
+
+  constructor(options: { fetchImpl?: typeof fetch; ttlMs?: number; timeoutMs?: number; allowPrivate?: boolean } = {}) {
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.ttlMs = options.ttlMs ?? 30 * 60_000;
+    this.timeoutMs = options.timeoutMs ?? 5_000;
+    this.allowPrivate = options.allowPrivate ?? false;
+  }
+
+  policy(origin: string): Promise<RobotsPolicy> {
+    const hit = this.entries.get(origin);
+    if (hit !== undefined && Date.now() - hit.at < this.ttlMs) {return hit.promise;}
+    const promise = this.fetchPolicy(origin).catch(() => {
+      // 瞬时错误：fail-open 且移除条目，下次重拉。
+      this.entries.delete(origin);
+      return ALLOW_ALL;
+    });
+    this.entries.set(origin, { at: Date.now(), promise });
+    return promise;
+  }
+
+  /** 当前缓存了几个 origin（测试/诊断用）。 */
+  get size(): number {return this.entries.size;}
+
+  private async fetchPolicy(origin: string): Promise<RobotsPolicy> {
+    // robots 探测也是网络请求：经 safeFetch 做协议/公网/逐跳重定向校验。
+    // FetchPolicyError（私址）会冒到 policy() 的 catch → fail-open，且内网一个包都收不到。
+    const response = await safeFetch(`${origin}/robots.txt`, {
+      headers: { 'User-Agent': AGENT_UA },
+      signal: AbortSignal.timeout(this.timeoutMs),
+    }, this.fetchImpl, 5, this.allowPrivate);
+    if (!response.ok) {return ALLOW_ALL;}
+    return parseRobots(await response.text());
+  }
+}

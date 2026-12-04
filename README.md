@@ -7,9 +7,13 @@
 
 ```sh
 pnpm install
+pnpm exec playwright install chromium   # 可选：web-render 动态页需要（root 下还需 apt install libnss3 libnspr4）
 ```
 
-在项目根新建 `config.json`（字段全必填，示例见下；支持 `//` 注释）：
+外部二进制依赖（按需）：`yt-dlp` + `ffmpeg`（media-download 媒体下载）、Chromium
+（web-render，缺二进制时工具会给出安装指引报错）。纯搜索/抓取/文件类工具无外部依赖。
+
+在项目根新建 `config.json`（核心字段必填，`crawl`/`cache` 块可省略；支持 `//` 注释，模板见 config.example.json）：
 
 ```jsonc
 {
@@ -67,9 +71,9 @@ pnpm dsh --help                    # 帮助
 
 1. `cli/parse-args.ts`：argv → `CliParseResult`（可辨识联合，6 分支）。
 2. `config/loader.ts`：读 config.json（JSONC）→ `ResolvedConfig`；`--profile`/`--outputdir` 覆盖。
-3. `main.ts buildRuntime`：注册插件 → `loadPreset(config.profile)` → `createLLMProvider × llmProviders`
-   交给 `LLMProviderRouter` → 建 `Session` + system 消息 → 装配 `AgentLoop`。
-4. `runAndRecord`：`compactSession`（超阈值压摘要）→ `agent.run`（追加 user → 循环「问模型 → 执行工具回喂」）。
+3. `app/runtime.ts buildRuntime`（main 只做解析→配置→派发）：注册插件 → `loadPreset(config.profile)`
+   → `createLLMProvider × llmProviders` 交给 `LLMProviderRouter` → 建 `Session` + system 消息 → 装配 `AgentLoop`。
+4. `app/runtime.ts runAndRecord`：`compactSession`（超阈值压摘要）→ `agent.run`（追加 user → 循环「问模型 → 执行工具回喂」）。
 5. `trace/recorder.ts`：append 一行 run/compact 事件；`writeTodos` 覆盖写 todo 清单。
 6. `utils/logger.ts`：正文 stdout、诊断 stderr。
 
@@ -78,22 +82,25 @@ pnpm dsh --help                    # 帮助
 ## 4. 模块依赖
 
 ```
-main.ts                         装配 + 派发
- ├─ cli/                     parse-args / help / banner / trace
- ├─ config/                  schema + loader（JSONC、全必填）
- ├─ preset/                  registry + plugin + builtin-plugins + load
- │    └─► implementations/tools/
- ├─ core/agent-loop/         编排 + 独立压缩（compact.ts）
- │    ├─► implementations/session/   窗口
- │    ├─► implementations/llm/       基类+工厂+路由+脚本驱动
- │    └─► implementations/tools/     工具（只经 Tool 接口）
- ├─ trace/                   recorder + reader
- ├─ types/                   全类型
- └─ utils/                   logger / zod-to-schema / html-cleaner / display / private-ip / jsonc
-                           / project-root / arguments / usage / cookies / markdown
+main.ts                         瘦入口：解析 → 配置 → 派发
+ └─ app/runtime/              装配（buildRuntime）+ 一轮任务记账（runAndRecord）
+     ├─ cli/                 parse-args / help / banner / repl / trace / turn-view（过程播报）
+     ├─ config/              schema + loader（JSONC；核心必填，crawl/cache 可省略）
+     ├─ preset/              registry + plugin + builtin-plugins + load
+     │    └─► implementations/tools/
+     ├─ core/agent-loop/     编排 + 独立压缩（compact.ts）
+     │    ├─► implementations/session/   窗口
+     │    ├─► implementations/llm/       基类+工厂+路由+脚本驱动
+     │    └─► implementations/tools/     工具（只经 Tool 接口）
+     ├─ trace/               recorder + reader
+     └─ types/               全类型（含 RobotsPolicyMode / CacheConfig 契约）
 
-implementations/tools/ 另依赖 implementations/cache/（响应缓存）与 utils/cookies；
-产物目录规则集中在 tools/output-layout（布局）+ tools/manifest（记账），写文件类工具均走它。
+implementations/tools/ 按域分目录：web / download / fs / agent / support（横切护栏：
+safe-fetch、robots、path-safety、private-ip）与共用设施（tool-args、read-cap）；
+另依赖 implementations/cache/（响应缓存）与 utils/（logger、truncate、format、
+zod-to-schema、cookies 等）。
+产物目录规则集中在 tools/support/output-layout（布局）+ tools/support/manifest（记账），
+写文件类工具均走它。
 ```
 
 ## 5. 目录与文件
@@ -101,22 +108,24 @@ implementations/tools/ 另依赖 implementations/cache/（响应缓存）与 uti
 | 项 | 作用 |
 |---|---|
 | `dsh` | 脚本入口：解析自身路径，用项目内 tsx 直跑 src/main.ts |
-| `config.json` | 全局配置（全必填） |
+| `config.json` | 全局配置（核心必填；crawl/cache 可省略；模板 config.example.json） |
+| `test/` | 32+ 测试文件（vitest；随仓库提交，`pnpm test` 跑） |
 | `profiles/` | 角色预设：systemPrompt + tools + 覆盖项 + context |
 | `traces/` | trace JSONL（v2） |
 | `.cache/` | 网络响应缓存（命中不发请求；config cache.dir） |
 | `traces/session/` | todo 清单（continue 恢复用） |
 | `output/` | 产物目录：零散按类型入 `output/<类型>/`，批量入 `output/jobs/<任务>/<类型>/`，账本 `manifest.jsonl` |
 | `input/` | 用户导入素材，input-read 只读 |
-| `package.json` | ESM；运行依赖 zod + cheerio + linkedom + @mozilla/readability + jsonc-parser + marked + marked-terminal + playwright |
+| `package.json` | ESM；运行依赖 zod + cheerio + linkedom + @mozilla/readability + jsonc-parser + marked + marked-terminal + playwright + unpdf + mammoth |
 | `tsconfig.json` | strict 全家桶；rootDir=src、outDir=dist |
 
 ## 6. 模块导航
 
 | 模块 | 一句话 |
 |---|---|
-| types | 纯类型契约 |
-| utils | 纯函数 + 输出纪律 + SSRF/JSONC/项目根 |
+| types | 纯类型契约（含 RobotsPolicyMode / CacheConfig） |
+| utils | 纯函数 + 输出纪律 + 截断/体量口径 |
+| app | 装配与执行记账（runtime） |
 | session | 对话历史窗口 |
 | agent-loop | 编排 + 独立压缩 |
 | llm | wire 翻译 + 工厂 + 路由器 + mock/replay |
@@ -130,6 +139,7 @@ implementations/tools/ 另依赖 implementations/cache/（响应缓存）与 uti
 ## 7. 质量命令
 
 ```sh
-pnpm typecheck   # tsc --noEmit
-pnpm test        # vitest run
+pnpm typecheck     # tsc --noEmit（仅 src）
+pnpm typecheck:all # src + test 同受 strict 类型门禁（tsconfig.test.json）
+pnpm test          # vitest run
 ```

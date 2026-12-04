@@ -1,0 +1,59 @@
+/**
+ * file-read-tool.ts —— 读项目内的文本文件
+ *
+ * 供模型读取代码、配置、资料等。根目录为项目根（可配置）；路径仍受
+ * path-safety 两道护栏约束（相对名 + 目录内），防写出项目根。
+ * 体积闸门与截断口径与 document-read / input-read 共用（read-cap / truncateText）。
+ */
+import { resolve } from 'node:path';
+import { z } from 'zod';
+import type { JSONSchema, Tool, ToolContext, ToolResult } from '../../../types/index.js';
+import { truncateText } from '../../../utils/truncate.js';
+import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
+import { projectRoot } from '../../../utils/project-root.js';
+import { safeRelativeFilename, withinRoot } from '../support/path-safety.js';
+import { readCapped } from '../support/read-cap.js';
+import { parseToolArgs } from '../support/tool-args.js';
+
+const TEXT_ENCODINGS = ['utf-8', 'utf8', 'ascii', 'latin1', 'base64'] as const;
+
+export const fileReadParameters = z.object({
+  filename: safeRelativeFilename('项目内文件的相对路径，如 "src/main.ts"'),
+  max_chars: z.number().int().min(0).default(100_000).optional(),
+  encoding: z.enum(TEXT_ENCODINGS).default('utf-8'),
+});
+
+export type FileReadToolArgs = z.infer<typeof fileReadParameters>;
+
+export interface FileReadToolOptions {
+  readonly root?: string; // 项目根，默认 process.cwd()
+  readonly maxFileMb?: number; // 读入预检上限（返回虽被 max_chars 截断，readFile 仍是全量进内存），默认 50
+}
+
+export class FileReadTool implements Tool {
+  readonly name = 'file-read';
+  readonly description = '读取项目内的文本文件内容（代码、配置、资料等）。按相对路径读取。';
+  readonly parameters: JSONSchema = zodSchemaToToolParameters(fileReadParameters);
+
+  private readonly root: string;
+  private readonly maxFileBytes: number;
+
+  constructor(options: FileReadToolOptions = {}) {
+    this.root = resolve(options.root ?? projectRoot());
+    this.maxFileBytes = (options.maxFileMb ?? 50) * 1024 * 1024;
+  }
+
+  async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {
+    const parsed = parseToolArgs(fileReadParameters, args);
+    if (!parsed.ok) {return parsed;}
+    const { filename, max_chars = 100_000, encoding } = parsed.data;
+
+    const loc = withinRoot(this.root, filename);
+    if (!loc.ok) {return loc;}
+
+    // 先 stat 预检体积再读：截断保护的是返回量，不是内存峰值。
+    const capped = await readCapped(loc.target, this.maxFileBytes, '读取');
+    if (!capped.ok) {return capped;}
+    return { ok: true, data: truncateText(capped.buffer.toString(encoding), max_chars) };
+  }
+}

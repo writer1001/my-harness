@@ -1,0 +1,173 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { DocumentReadTool } from '../src/implementations/tools/fs/document-read-tool.js';
+
+const ctx = { sessionId: 'test' };
+const created: string[] = [];
+
+async function tempRoot(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'myharness-doc-'));
+  created.push(dir);
+  return dir;
+}
+afterEach(async () => {
+  await Promise.all(created.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
+
+/**
+ * 手工构造最小合法 PDF（1 页 1 行文本，xref 偏移现算）。
+ * 不为测试引第三方生成库——百来行模板拼接即可产出 pdf.js 能解析的文件。
+ */
+function buildMinimalPdf(text: string): Buffer {
+  const parts: Buffer[] = [];
+  let pos = 0;
+  const push = (s: string): void => { const b = Buffer.from(s, 'ascii'); parts.push(b); pos += b.length; };
+  const offsets: number[] = [];
+  push('%PDF-1.4\n');
+  offsets[1] = pos; push('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+  offsets[2] = pos; push('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n');
+  offsets[3] = pos; push('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n');
+  const stream = `BT /F1 24 Tf 72 700 Td (${text}) Tj ET`;
+  offsets[4] = pos; push(`4 0 obj\n<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream\nendobj\n`);
+  offsets[5] = pos; push('5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n');
+  const xrefPos = pos;
+  push('xref\n0 6\n0000000000 65535 f \n');
+  for (let i = 1; i <= 5; i += 1) {push(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);}
+  push(`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`);
+  return Buffer.concat(parts);
+}
+
+/** CRC32（zip 必需）。 */
+function crc32(buf: Buffer): number {
+  let crc = 0xffffffff;
+  for (const byte of buf) {
+    crc ^= byte;
+    for (let i = 0; i < 8; i += 1) {crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));}
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/**
+ * 手工构造 stored（不压缩）ZIP——够格当 docx：OOXML 就是 zip 容器，
+ * mammoth 只需要 [Content_Types].xml、_rels/.rels、word/document.xml 三件。
+ */
+function buildZip(files: Array<{ name: string; content: string }>): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const file of files) {
+    const name = Buffer.from(file.name, 'utf8');
+    const data = Buffer.from(file.content, 'utf8');
+    const crc = crc32(data);
+    const local = Buffer.alloc(30 + name.length + data.length);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    name.copy(local, 30); data.copy(local, 30 + name.length);
+    locals.push(local);
+
+    const central = Buffer.alloc(46 + name.length);
+    central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20); central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(offset, 42);
+    name.copy(central, 46);
+    centrals.push(central);
+    offset += local.length;
+  }
+  const cd = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(files.length, 8); eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(cd.length, 12); eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cd, eocd]);
+}
+
+const DOCX_FILES = [
+  { name: '[Content_Types].xml', content: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+    + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+    + '<Default Extension="xml" ContentType="application/xml"/>'
+    + '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>' },
+  { name: '_rels/.rels', content: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>' },
+  { name: 'word/document.xml', content: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    + '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+    + '<w:p><w:r><w:t>Hello from DOCX 正文</w:t></w:r></w:p></w:body></w:document>' },
+];
+
+describe('DocumentReadTool（document-read）', () => {
+  it('PDF：提取正文并带页界标记', async () => {
+    const root = await tempRoot();
+    await writeFile(join(root, 'a.pdf'), buildMinimalPdf('Hello PDF Text'));
+    const result = await new DocumentReadTool({ root }).execute({ filename: 'a.pdf' }, ctx);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.data).toContain('Hello PDF Text');
+      expect(result.data).toContain('第 1/1 页');
+      expect(result.data).toContain('PDF 1 页');
+    }
+  });
+
+  it('DOCX：解出正文文本', async () => {
+    const root = await tempRoot();
+    await writeFile(join(root, 'b.docx'), buildZip(DOCX_FILES));
+    const result = await new DocumentReadTool({ root }).execute({ filename: 'b.docx' }, ctx);
+    expect(result.ok).toBe(true);
+    if (result.ok) {expect(result.data).toContain('Hello from DOCX 正文');}
+  });
+
+  it('max_chars 截断有标注', async () => {
+    const root = await tempRoot();
+    await writeFile(join(root, 'c.docx'), buildZip(DOCX_FILES));
+    const result = await new DocumentReadTool({ root }).execute({ filename: 'c.docx', max_chars: 5 }, ctx);
+    expect(result.ok).toBe(true);
+    if (result.ok) {expect(result.data).toContain('[已截断，超出');}
+  });
+
+  it('非支持格式：.doc 提示转换，.txt 引导 file-read', async () => {
+    const root = await tempRoot();
+    const tool = new DocumentReadTool({ root });
+    await writeFile(join(root, 'old.doc'), 'x');
+    await writeFile(join(root, 'readme.txt'), 'x');
+    const doc = await tool.execute({ filename: 'old.doc' }, ctx);
+    expect(!doc.ok && doc.error.includes('.docx')).toBe(true);
+    const txt = await tool.execute({ filename: 'readme.txt' }, ctx);
+    expect(!txt.ok && txt.error.includes('file-read')).toBe(true);
+  });
+
+  it('零文本 PDF（扫描件形态）：报"未提取到任何文字"而非谎称提取成功（A1 回归）', async () => {
+    const root = await tempRoot();
+    await writeFile(join(root, 'scan.pdf'), buildMinimalPdf(''));
+    const result = await new DocumentReadTool({ root }).execute({ filename: 'scan.pdf' }, ctx);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {expect(result.error).toContain('扫描件');}
+  });
+
+  it('超过 maxFileMb 预检拒绝读入（D3）', async () => {
+    const root = await tempRoot();
+    await writeFile(join(root, 'fat.pdf'), buildMinimalPdf('Hi'));
+    const result = await new DocumentReadTool({ root, maxFileMb: 0.00001 }).execute({ filename: 'fat.pdf' }, ctx);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {expect(result.error).toContain('拒绝读入内存');}
+  });
+
+  it('损坏 PDF → Parse Error 而非崩溃', async () => {
+    const root = await tempRoot();
+    await writeFile(join(root, 'broken.pdf'), Buffer.from('not a pdf at all'));
+    const result = await new DocumentReadTool({ root }).execute({ filename: 'broken.pdf' }, ctx);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {expect(result.error).toMatch(/Parse Error|File Error/);}
+  });
+
+  it('越界路径被拒', async () => {
+    const root = await tempRoot();
+    const result = await new DocumentReadTool({ root }).execute({ filename: '../secret.pdf' }, ctx);
+    expect(result.ok).toBe(false);
+  });
+});

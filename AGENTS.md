@@ -5,8 +5,9 @@ Guidance for AI agents (and tools) reading or editing this repository.
 ## What this project is
 
 A minimal TypeScript/ESM agent harness. Natural-language input drives an LLM
-(DeepSeek) that may call tools (web search, web fetch, file read/write), with
-config-driven role switching ("presets").
+(DeepSeek / ModelScope, failover router) that may call tools (search, fetch,
+render, crawl, download, file read/write, shell, todo), with config-driven
+role switching ("presets").
 
 ## Commands
 
@@ -14,37 +15,67 @@ config-driven role switching ("presets").
 pnpm install          # install deps (first time)
 pnpm dsh              # run source directly via tsx (interactive REPL)
 pnpm dsh prompt "…"   # one-shot task
-pnpm typecheck        # tsc --noEmit (run before claiming done)
+pnpm typecheck        # tsc --noEmit over src (run before claiming done)
+pnpm typecheck:all    # tsc also over test/ (tsconfig.test.json)
 pnpm build            # tsc emit → dist/ (rootDir src)
 pnpm test             # vitest
 ```
 
-The root `./dsh` wrapper uses project-local node + tsx, does not change the
-caller's working directory, and needs no build.
+The root `./dsh` wrapper resolves its own location and runs src/main.ts with
+the project-local tsx; node comes from PATH. No build step required.
+External binaries on demand: `yt-dlp` + `ffmpeg` (media-download), Chromium via
+`pnpm exec playwright install chromium` (web-render).
 
 ## Repository layout
 
 ```
 src/types/                 type contract only, no runtime code
+                           (message/tool/llm/context/crawl-policy/cache-shape)
 src/utils/                 pure helpers + the single stdout/stderr gate (logger)
+                           + markdown render / truncate / format / cookies /
+                           sleep / arguments / usage / jsonc / project-root / display
 src/implementations/session/   Session (append-only) + createMessage
-src/implementations/llm/       DeepSeekProvider (only module that knows HTTP/wire)
-src/implementations/tools/     tools (fetch / file-read / file-write / search)
-src/core/agent-loop/           orchestration: run (blocking) + runStream (streaming)
+src/implementations/llm/       OpenAI-compatible base + factory + router + scripted
+src/implementations/tools/     tools, grouped by domain:
+                                 web/      fetch, render, crawl, site-crawl, search, html-cleaner
+                                 download/ file-download, media-download, bulk-fetch
+                                 fs/       read, write, list, search-file, input-read,
+                                           document-read, file-info
+                                 agent/    shell, todo-write
+                                 support/  shared guards (safe-fetch, robots, path-safety,
+                                           private-ip, output-layout, manifest, tool-args, read-cap)
+                               barrel index.ts exports tool classes + Args/Options only;
+                               guards are imported by deep path
+src/implementations/cache/     ResponseCache (disk cache with ETag revalidation)
+src/core/agent-loop/           orchestration: run / runStream + compact + AgentEvent
 src/preset/                    ToolRegistry + plugins + loadPreset
-src/config/                    user config schema + loader (file → env → default)
-src/cli/                       parse-args / help / banner / trace
-src/trace/                     recorder (JSONL) + reader
-src/main.ts                    dependency assembly + dispatch
+src/config/                    user config schema + loader
+src/cli/                       parse-args / help / banner / repl / trace / turn-view
+src/app/                       runtime assembly (buildRuntime) + turn recording (runAndRecord)
+src/trace/                     recorder (JSONL) + reader (replay)
+src/shims/                   ambient .d.ts for untyped deps (mammoth)
+src/main.ts                    thin entry: parse → config → build → dispatch
+test/                      vitest files (committed; covered by typecheck:all)
 ```
 
 ## Hard boundaries
 
-- `core/agent-loop` depends only on interfaces (`LLMProvider`, `Session`, `Tool`);
-  never import a concrete provider or tool.
+- `core/agent-loop` depends only on interfaces (`LLMProvider`, `Session`, `Tool`)
+  and the presentation contract (`AgentEvent`); never import a concrete provider
+  or tool. It emits facts via `onEvent` and writes no streams itself.
 - Only `implementations/llm` may reference HTTP, auth, or vendor payload shape.
 - Only `utils/logger` may write to stdout/stderr. stdout = answer only;
   stderr = all diagnostics. This is what makes `> report.md` correct.
+- Network calls with model-controlled URLs go through `tools/support/safe-fetch`
+  (per-hop SSRF) or provider-side fixed endpoints; robots policy is decided by
+  config (`crawl.robots`), never by a model-visible parameter. The policy value
+  type lives in `types/crawl.ts` so config and tools depend downward, not on
+  each other.
+- Output file placement goes through `tools/support/output-layout` +
+  `tools/support/manifest`; tools never invent their own directory scheme.
+- Cross-tool boilerplate has a single source: arg validation via
+  `tools/support/tool-args`, truncation notice via `utils/truncate`, byte
+  formatting via `utils/format`, stat-before-read via `tools/support/read-cap`.
 - Validate at boundaries (model args, wire JSON, config/preset files) with Zod;
   trust types inside the process. Do not add runtime validation for values the
   static types already guarantee.
@@ -65,16 +96,24 @@ src/main.ts                    dependency assembly + dispatch
 ## Invariants
 
 - `Session` is append-only; tool messages must carry `toolCallId`.
-- `Tool` instances are long-lived and must hold no per-call state.
+- `Tool` instances are long-lived and hold no per-call *business* state
+  (never cache an AbortSignal or request-scoped data across calls). Cross-call
+  performance state is allowed and must be documented: robots/DNS caches,
+  crawl-delay pacing timestamps, response-cache GC. Per-call mutable inputs
+  (queues, visited sets) live inside `execute`.
 - `ToolRegistry.register` returns a disposer; mount/unmount are symmetric.
 - A tool failure is fed back to the model as a `tool` message, not thrown;
   an LLM failure ends the run with `finishReason: 'error'`.
+- Cache/manifest failures degrade to diagnostics and never abort the primary
+  operation (download, crawl).
 
 ## Definition of done
 
-1. `pnpm typecheck` passes.
-2. Any changed module's `README.md` and `architecture.md` are updated.
-3. Public APIs keep their JSDoc contract comments.
+1. `pnpm typecheck` passes; if tests changed, `pnpm typecheck:all` too.
+2. `pnpm test` green (run twice when the change touches timing/cleanup logic).
+3. Any changed module's `README.md` and `architecture.md` are updated.
+4. Public APIs keep their JSDoc contract comments.
+5. Every fixed bug leaves one regression assertion behind in test/.
 
 ## Extension point: adding a tool plugin (loading not yet implemented)
 
@@ -88,4 +127,3 @@ stable for future activation.
 - Explain WHY (problem solved, design intent); never restate what the code says.
 - Define a term in plain words at first use.
 - Formal, precise wording; compact one-line code where the body is short.
-

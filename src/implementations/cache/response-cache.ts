@@ -1,33 +1,19 @@
 /**
- * response-cache.ts —— 文本类网络响应的磁盘缓存
+ * response-cache.ts —— 文本类网络响应的磁盘缓存（含 ETag 条件再验证）
  *
  * 解决的问题：一次调研里模型常反复抓同一页（换措辞、失败重试、多轮追问），
  * 每次都是真请求——既慢又白烧 Tavily 额度。缓存以「命名空间 + 请求要素」哈希为键，
  * 把响应体存成一条条 JSON 文件（沿用 trace 的"每事一文件、可人工查看"取向）。
+ * 新鲜度两级：TTL 内直接命中不发网络；TTL 过期但存有服务器指纹（ETag/Last-Modified）时
+ * 发条件请求——服务器回 304 即"没变"，只花一个空头确认，正文不必重传（重爬更新的正解）。
  * 边界：只缓存 GET/2xx/文本类响应；二进制交给 file-download 落盘，那本身就是缓存。
- * 失败一律静默降级为"未命中"——缓存是加速器，绝不能成为故障源。
+ * 失败一律静默降级为"未命中/旧副本"——缓存是加速器，绝不能成为故障源。
  */
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { z } from 'zod';
+import type { CacheConfig } from '../../types/index.js';
 import { diag } from '../../utils/logger.js';
-
-export const cacheConfigSchema = z.object({
-  enabled: z.boolean().describe('是否缓存 web-fetch / web-search 的结果'),
-  ttlHours: z.number().min(0.01).describe('有效期（小时）；新闻类建议 1，文档站可 24'),
-  maxEntries: z.number().int().positive().describe('最多保留条目数，超出按最旧淘汰'),
-  maxMb: z.number().positive().describe('缓存目录体积上限（MB）'),
-  dir: z.string().min(1).describe('缓存目录（相对项目根）'),
-});
-
-export interface CacheConfig {
-  readonly enabled: boolean;
-  readonly ttlMs: number;
-  readonly maxEntries: number;
-  readonly maxBytes: number;
-  readonly dir: string;
-}
 
 interface CacheRecord {
   readonly key: string;
@@ -35,6 +21,16 @@ interface CacheRecord {
   readonly storedAt: number;   // Unix 毫秒
   readonly expiresAt: number;
   readonly body: string;
+  readonly etag?: string;      // 服务器指纹（响应头 ETag）
+  readonly lastModified?: string; // 备用指纹 Last-Modified
+}
+
+/** 查询结果：body + 新鲜度 + 可再验证信息。 */
+export interface CacheEntry {
+  readonly body: string;
+  readonly fresh: boolean;
+  readonly etag?: string;
+  readonly lastModified?: string;
 }
 
 interface FileRow {
@@ -76,25 +72,45 @@ export class ResponseCache {
     return join(resolve(this.config.dir), `${key}.json`);
   }
 
-  async get(key: string): Promise<string | undefined> {
+  private async readRecord(key: string): Promise<CacheRecord | undefined> {
     try {
       const raw = await readFile(this.pathFor(key), 'utf8');
       const record = JSON.parse(raw) as CacheRecord;
-      if (typeof record.body !== 'string' || Date.now() >= record.expiresAt) {return undefined;}
-      return record.body;
-    } catch {
-      return undefined; // 不存在 / 坏文件 / 解析失败：一律视为未命中
-    }
+      return typeof record.body === 'string' ? record : undefined;
+    } catch {return undefined;} // 不存在 / 坏文件：视为无
   }
 
-  async set(key: string, label: string, body: string): Promise<void> {
+  /** 强新鲜期内直接可取的正文（search 等无需再验证的场景用）。 */
+  async get(key: string): Promise<string | undefined> {
+    const record = await this.readRecord(key);
+    if (record === undefined || Date.now() >= record.expiresAt) {return undefined;}
+    return record.body;
+  }
+
+  /** 完整查询：条目存在即返回（哪怕过期），由调用方按 fresh/etag 决定直接用还是条件再验证。 */
+  async entry(key: string): Promise<CacheEntry | undefined> {
+    const record = await this.readRecord(key);
+    if (record === undefined) {return undefined;}
+    return {
+      body: record.body,
+      fresh: Date.now() < record.expiresAt,
+      ...(record.etag !== undefined ? { etag: record.etag } : {}),
+      ...(record.lastModified !== undefined ? { lastModified: record.lastModified } : {}),
+    };
+  }
+
+  async set(key: string, label: string, body: string, meta: { etag?: string; lastModified?: string } = {}): Promise<void> {
     try {
       const dir = resolve(this.config.dir);
       await mkdir(dir, { recursive: true });
       const now = Date.now();
-      const record: CacheRecord = { key, label, storedAt: now, expiresAt: now + this.config.ttlMs, body };
+      const record: CacheRecord = {
+        key, label, storedAt: now, expiresAt: now + this.config.ttlMs, body,
+        ...(meta.etag !== undefined ? { etag: meta.etag } : {}),
+        ...(meta.lastModified !== undefined ? { lastModified: meta.lastModified } : {}),
+      };
       await writeFile(this.pathFor(key), `${JSON.stringify(record)}\n`, 'utf8');
-      // 清理放在写后异步跑：抓取热路径不等它；上限因此是"最终一致"而非瞬时精确。
+      // 清理异步触发且不 await：不阻塞抓取热路径；引用存下来供 settle() 等待。
       this.gc = this.collectGarbage();
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -102,7 +118,16 @@ export class ResponseCache {
     }
   }
 
-  /** 等后台清理收尾（测试断言目录状态前调用）。 */
+  /** 304 确认未变后刷新时间窗（body 与指纹原样保留）。 */
+  async touch(key: string): Promise<void> {
+    const record = await this.readRecord(key);
+    if (record === undefined) {return;}
+    const now = Date.now();
+    await writeFile(this.pathFor(key),
+      `${JSON.stringify({ ...record, storedAt: now, expiresAt: now + this.config.ttlMs })}\n`, 'utf8').catch(() => {});
+  }
+
+  /** 等待后台清理结束（测试需要确定性状态时用，主流程不需要）。 */
   async settle(): Promise<void> {
     await this.gc;
     this.gc = this.collectGarbage();
@@ -118,8 +143,8 @@ export class ResponseCache {
   /**
    * 淘汰：条目数或总体积超上限就按最旧删。目录规模受 maxEntries 约束（默认 500），
    * 全量 stat 只有几毫秒，故每次写入后都查，两个上限都能及时生效——
-   * 包括"单条就超体积"这种极端情况：它会被自己那轮清理删掉（上限是硬约束）。
-   * 排序用 (mtime, 名) 双键，避免同一毫秒写入时淘汰方向不确定。
+   * 包括"单条就超体积"：它会被自己那轮清理删掉（上限是硬约束）。
+   * 排序用 (mtime, 名) 双键，避免同毫秒写入时淘汰方向不确定。失败静默。
    */
   private async collectGarbage(): Promise<void> {
     try {
@@ -152,7 +177,7 @@ export class ResponseCache {
     } catch {/* 清理失败无所谓 */}
   }
 
-  /** 体积是否超限：先粗筛（条目少时直接按 stat 求和），超过即返回 true。 */
+  /** 体积是否超限：边累加边比较，超限提前返回。 */
   private async overBytes(dir: string, files: readonly string[]): Promise<boolean> {
     let bytes = 0;
     for (const name of files) {

@@ -8,9 +8,9 @@ import type { ResolvedConfig } from '../config/loader.js';
 import { ResponseCache } from '../implementations/cache/index.js';
 import {
   createSearchProvider,
-  FetchTool, RenderTool, SearchTool, TavilyCrawlTool, FileReadTool, FileWriteTool, InputReadTool,
-  FileDownloadTool, MediaDownloadTool, FileInfoTool, ListDirTool, LocalCommandExecutor,
-  SearchFileTool, ShellTool, TodoWriteTool,
+  FetchTool, RenderTool, SearchTool, CrawlTool, SiteCrawlTool, FileReadTool, FileWriteTool,
+  InputReadTool, FileDownloadTool, MediaDownloadTool, FileInfoTool, DocumentReadTool,
+  BulkFetchTool, ListDirTool, LocalCommandExecutor, SearchFileTool, ShellTool, TodoWriteTool,
 } from '../implementations/tools/index.js';
 import type { ToolPlugin } from './plugin.js';
 import type { Disposer, ToolRegistry } from './registry.js';
@@ -41,7 +41,10 @@ const webPlugin: ToolPlugin<ResolvedConfig> = {
         });
       }),
       registry.register('web-crawl', (config) =>
-        new TavilyCrawlTool({ apiKey: config.searchApiKey }),
+        new CrawlTool({ apiKey: config.searchApiKey }),
+      ),
+      registry.register('site-crawl', (config) =>
+        new SiteCrawlTool({ robotsDefault: config.crawlRobots }),
       ),
     ];
     return () => {for (const dispose of disposers) {dispose();}};
@@ -55,9 +58,11 @@ const filesPlugin: ToolPlugin<ResolvedConfig> = {
     const disposers: Disposer[] = [
       registry.register('file-write', () => new FileWriteTool()),
       registry.register('file-read', () => new FileReadTool()),
-      registry.register('file-download', () => new FileDownloadTool()),
+      registry.register('file-download', (config) => new FileDownloadTool({ robotsDefault: config.crawlRobots })),
       registry.register('media-download', () => new MediaDownloadTool()),
       registry.register('file-info', () => new FileInfoTool()),
+      registry.register('document-read', () => new DocumentReadTool()),
+      registry.register('bulk-fetch', (config) => new BulkFetchTool({ robotsDefault: config.crawlRobots })),
       registry.register('input-read', () => new InputReadTool()),
     ];
     return () => {for (const dispose of disposers) {dispose();}};

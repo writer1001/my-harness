@@ -25,3 +25,7 @@ export type { JSONSchema, Tool, ToolContext, ToolResult } from './tool.js';
 export type { ChatOptions, ChatResponse, LLMProvider, StreamChunk } from './llm.js';
 
 export type { ContextConfig } from './context.js';
+
+export type { RobotsPolicyMode } from './crawl.js';
+
+export type { CacheConfig } from './cache.js';

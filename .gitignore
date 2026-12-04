@@ -1,17 +1,21 @@
+# 敏感与本机环境
 .env
 .tmp
 .DS_Store
 *.log
 config.json
+.idea/
 
+# 依赖与构建产物
 node_modules/
 dist/
 .cache/
-.idea/
+
+# 工作数据（产物/输入素材/运行记录不入版本库；test/ 已放出来）
 tmp/
-test/
 output/
 input/
 traces/
 
-.*
+# 个人笔记（原由 .gitignore 的 .* 通配覆盖；通配已删，改为显式）
+docs/.my_view.txt

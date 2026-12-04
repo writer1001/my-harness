@@ -1,7 +1,7 @@
 import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { Message, TokenUsage } from '../types/index.js';
-import type { TodoItem } from '../implementations/tools/todo-write-tool.js';
+import type { TodoItem } from '../implementations/tools/agent/todo-write-tool.js';
 import { diag } from '../utils/logger.js';
 
 /** run 事件：一轮 run 的消息增量。 */

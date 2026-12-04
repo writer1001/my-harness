@@ -1,57 +1,66 @@
 /**
  * tools 模块的对外出口。
  *
- * 约定：AgentLoop 只通过 {@link Tool} 接口消费工具；新增能力在此导出即可。
+ * 约定：barrel 只导出工具类与模型契约配套类型（Args/Options/Parameters）。
+ * 横切护栏与内部设施（safe-fetch / robots / path-safety / output-layout /
+ * manifest / read-cap）不经 barrel——它们是实现细节，消费方（工具内部与
+ * 测试）一律深路径引用，避免内部函数被误当公共 API。
  */
 
-export { FetchTool, fetchToolParameters } from './fetch-tool.js';
-export type { FetchToolArgs, FetchToolOptions } from './fetch-tool.js';
+export { FetchTool, fetchParameters } from './web/fetch-tool.js';
+export type { FetchToolArgs, FetchToolOptions } from './web/fetch-tool.js';
 
-export { RenderTool, renderToolParameters } from './render-tool.js';
-export type { RenderToolArgs, RenderToolOptions } from './render-tool.js';
+export { RenderTool, renderParameters } from './web/render-tool.js';
+export type { RenderToolArgs, RenderToolOptions } from './web/render-tool.js';
 
-export { TavilyCrawlTool, crawlToolParameters } from './crawl-tool.js';
-export type { TavilyCrawlToolArgs, TavilyCrawlToolOptions } from './crawl-tool.js';
+export { CrawlTool, crawlParameters } from './web/crawl-tool.js';
+export type { CrawlToolArgs, CrawlToolOptions } from './web/crawl-tool.js';
 
-export { FileDownloadTool, fileDownloadToolParameters } from './file-download-tool.js';
-export type { FileDownloadToolArgs, FileDownloadToolOptions } from './file-download-tool.js';
+export { SiteCrawlTool, siteCrawlParameters } from './web/site-crawl-tool.js';
+export type { SiteCrawlToolArgs, SiteCrawlToolOptions } from './web/site-crawl-tool.js';
 
-export { MediaDownloadTool, mediaDownloadParameters } from './media-download-tool.js';
-export type { MediaDownloadToolArgs, MediaDownloadToolOptions, YtDlpRunner, YtDlpRunResult } from './media-download-tool.js';
+export { FileDownloadTool, fileDownloadParameters } from './download/file-download-tool.js';
+export type { FileDownloadToolArgs, FileDownloadToolOptions } from './download/file-download-tool.js';
 
-export { FileInfoTool, fileInfoParameters } from './file-info-tool.js';
-export type { FileInfoArgs, FileInfoToolOptions } from './file-info-tool.js';
+export { MediaDownloadTool, mediaDownloadParameters } from './download/media-download-tool.js';
+export type { MediaDownloadToolArgs, MediaDownloadToolOptions, YtDlpRunner, YtDlpRunResult } from './download/media-download-tool.js';
 
-export { classifyKind, planOutputPath, planMediaDir, sanitizeJob, kindDir, JOB_ROOT, type OutputKind } from './output-layout.js';
-export { appendManifest, findExistingDownload, readManifest, MANIFEST_REL_PATH, type ManifestEntry } from './manifest.js';
+export { BulkFetchTool, bulkFetchParameters } from './download/bulk-fetch-tool.js';
+export type { BulkFetchToolArgs, BulkFetchToolOptions } from './download/bulk-fetch-tool.js';
 
-export { FileWriteTool, fileWriteToolParameters } from './file-write-tool.js';
-export type { FileWriteToolArgs, FileWriteToolOptions } from './file-write-tool.js';
+export { DocumentReadTool, documentReadParameters } from './fs/document-read-tool.js';
+export type { DocumentReadToolArgs, DocumentReadToolOptions } from './fs/document-read-tool.js';
 
-export { FileReadTool, fileReadToolParameters } from './file-read-tool.js';
-export type { FileReadToolArgs, FileReadToolOptions } from './file-read-tool.js';
+export { FileInfoTool, fileInfoParameters } from './fs/file-info-tool.js';
+export type { FileInfoArgs, FileInfoToolOptions } from './fs/file-info-tool.js';
 
-export { InputReadTool, inputReadToolParameters } from './input-read-tool.js';
-export type { InputReadToolArgs, InputReadToolOptions } from './input-read-tool.js';
+export { FileWriteTool, fileWriteParameters } from './fs/file-write-tool.js';
+export type { FileWriteToolArgs, FileWriteToolOptions } from './fs/file-write-tool.js';
 
-export { ListDirTool, listDirToolParameters } from './list-dir-tool.js';
-export type { ListDirToolArgs, ListDirToolOptions } from './list-dir-tool.js';
+export { FileReadTool, fileReadParameters } from './fs/file-read-tool.js';
+export type { FileReadToolArgs, FileReadToolOptions } from './fs/file-read-tool.js';
 
-export { LocalCommandExecutor, ShellTool, shellToolParameters } from './shell/index.js';
-export type { ShellToolArgs, ShellToolOptions } from './shell/index.js';
+export { InputReadTool, inputReadParameters } from './fs/input-read-tool.js';
+export type { InputReadToolArgs, InputReadToolOptions } from './fs/input-read-tool.js';
 
-export { SearchFileTool, searchFileParameters } from './search-file-tool.js';
-export type { SearchFileArgs, SearchFileOptions } from './search-file-tool.js';
+export { ListDirTool, listDirParameters } from './fs/list-dir-tool.js';
+export type { ListDirToolArgs, ListDirToolOptions } from './fs/list-dir-tool.js';
 
-export { TodoWriteTool, todoWriteParameters } from './todo-write-tool.js';
-export type { TodoWriteArgs } from './todo-write-tool.js';
+export { LocalCommandExecutor, ShellTool, shellParameters } from './agent/shell/index.js';
+export type { ShellToolArgs, ShellToolOptions } from './agent/shell/index.js';
+
+export { SearchFileTool, searchFileParameters } from './fs/search-file-tool.js';
+export type { SearchFileArgs, SearchFileOptions } from './fs/search-file-tool.js';
+
+export { TodoWriteTool, todoWriteParameters } from './agent/todo-write-tool.js';
+export type { TodoWriteArgs } from './agent/todo-write-tool.js';
 
 export {
   createSearchProvider,
   SearchTool,
-  searchToolParameters,
+  searchParameters,
   TavilySearchProvider,
-} from './search/index.js';
+} from './web/search/index.js';
 export type {
   SearchProvider,
   SearchProviderConfig,
@@ -60,4 +69,4 @@ export type {
   SearchResultItem,
   SearchToolArgs,
   SearchToolOptions,
-} from './search/index.js';
+} from './web/search/index.js';

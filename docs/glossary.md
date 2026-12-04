@@ -82,10 +82,15 @@
   （本项目用 Playwright 驱动 Chromium；root 下需关沙箱 chromiumSandbox）。
 - **DNS rebinding**：域名先解析到合法地址、请求时再解析到内网 IP 的攻击；当前只「解析后判一次」，
   不防二次解析调包（见 architecture §7 技术债）。
-- **路径穿越**：用 `..` 或绝对路径越出允许目录；file 工具用 `path-safety` 两道护栏拦截。
+- **路径穿越**：用 `..` 或绝对路径越出允许目录；file 工具用 `tools/support/path-safety` 两道护栏拦截。
+- **URL 规范化（normalization）**：比对/去重前把同一页的多种写法收敛为一个形式（剥 fragment、
+  去 utm_ 前缀等跟踪参数、大小写归一）；尾斜杠保守不动。
+- **条件请求 / 304（ETag、If-None-Match）**：带服务器指纹再请求，未变则只回一个空 304 确认头，
+  正文不重传——增量重爬的标准做法（落地为 ResponseCache + web-fetch 再验证）。
 - **robots.txt（Robots Exclusion，RFC 9305）**：站点声明可爬路径的文本协议；本项目由
-  `tools/robots` 解析（UA 分组、最长前缀、Crawl-delay）并按 config `crawl.robots` 启用；
-  拉不到时 fail-open（个人工具可用性优先）。
+  `tools/support/robots` 解析（UA 分组、最长前缀、Crawl-delay）并按 config `crawl.robots` 启用；
+  检查面覆盖 fetch/render/site-crawl/file-download（bulk-fetch 随其继承）；拉不到时 fail-open
+  （个人工具可用性优先）。
 - **Netscape cookies.txt**：浏览器扩展导出的登录态通用格式（制表符 7 列，`#HttpOnly_` 为特殊
   前缀行）；web-render 经 `utils/cookies` 解析后注入 Playwright 上下文。
 - **iframe 钻取**：页面主体内嵌在子框架（老派架构，如音乐榜单）时，定位宿主元素取其 contentFrame

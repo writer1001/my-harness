@@ -1,0 +1,150 @@
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { normalizeUrl, SiteCrawlTool } from '../src/implementations/tools/web/site-crawl-tool.js';
+
+const ctx = { sessionId: 'test' };
+
+/** 记录每个路径被请求的次数——去重与"禁入不发请求"都靠它断言。 */
+const hits = new Map<string, number>();
+let server: http.Server;
+let origin: string;
+
+const page = (title: string, links: string[]): string =>
+  `<!doctype html><html><head><title>${title}</title></head><body>`
+  + `<h1>${title}</h1><p>${title} 的正文内容，用于验证提取。</p>`
+  + links.map((h) => `<a href="${h}">${h}</a>`).join('')
+  + '</body></html>';
+
+const ROUTES: Record<string, string> = {
+  '/': page('ROOT', ['/a', '/a#top', '/b?utm_source=google', '/b', '/admin/secret']),
+  '/a': page('PAGE-A', ['/deep', '/']),
+  '/b': page('PAGE-B', []),
+  '/deep': page('PAGE-DEEP', ['/a']),
+  '/admin/secret': page('ADMIN', []),
+  '/wide': page('WIDE', ['/w1', '/w2', '/w3', '/w4', '/w5']),
+  '/moved/index.html': page('MOVED', ['sub']), // 相对链：基准正确时解析到 /moved/sub
+};
+
+beforeAll(async () => {
+  server = http.createServer((req, res) => {
+    const path = (req.url ?? '/').split('?')[0] ?? '/';
+    hits.set(path, (hits.get(path) ?? 0) + 1);
+    if (path === '/robots.txt') {
+      res.setHeader('content-type', 'text/plain');
+      res.end('User-agent: *\nDisallow: /admin\n');
+      return;
+    }
+    // 重定向测试源：301 到 /moved/index.html（验证相对链接按终点解析）。
+    if (path === '/old') {
+      res.statusCode = 301;
+      res.setHeader('location', `${origin}/moved/index.html`);
+      res.end('');
+      return;
+    }
+    res.setHeader('content-type', 'text/html');
+    res.end(ROUTES[path] ?? page('404', []));
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+afterAll(async () => {
+  await new Promise<void>((r) => server.close(() => r()));
+});
+
+function tool(): SiteCrawlTool {
+  return new SiteCrawlTool({ allowPrivate: true, robotsDefault: 'respect', timeoutMs: 30_000 });
+}
+
+describe('normalizeUrl（纯函数）', () => {
+  it('剥 fragment、去跟踪参数、大小写归一', () => {
+    expect(normalizeUrl('http://Ex.COM/p/#sec')).toBe('http://ex.com/p/'); // 尾斜杠保留：/p 与 /p/ 可能是不同资源
+    expect(normalizeUrl('http://ex.com/p?utm_source=x&k=1')).toBe('http://ex.com/p?k=1');
+    expect(normalizeUrl('http://ex.com/p?spm=a&k=1')).toBe('http://ex.com/p?k=1');
+    expect(normalizeUrl('ftp://ex.com/p')).toBeNull();
+    expect(normalizeUrl('not a url')).toBeNull();
+  });
+});
+
+describe('SiteCrawlTool（本地爬取循环）', () => {
+  it('depth=1：抓 root+直链，二跳页不抓；同一页多种写法只请求一次；robots 禁入零请求', async () => {
+    hits.clear();
+    const result = await tool().execute({ url: `${origin}/`, max_depth: 1, delay_ms: 0 }, ctx);
+    expect(result.ok).toBe(true);
+    if (!result.ok) {return;}
+    expect(result.data).toContain('ROOT');
+    expect(result.data).toContain('PAGE-A');
+    expect(result.data).toContain('PAGE-B');
+    expect(result.data).not.toContain('PAGE-DEEP');
+    expect(result.data).not.toContain('ADMIN');
+
+    // 去重证据：/a 被 root 用三种写法引用 + /deep 回链，但请求恰 1 次
+    expect(hits.get('/a')).toBe(1);
+    // /b 与 /b?utm_* 归一为同一页
+    expect(hits.get('/b')).toBe(1);
+    // 禁入路径一次都不发
+    expect(hits.get('/admin/secret')).toBeUndefined();
+  });
+
+  it('depth=2 时二跳页入列，且 visited 防回环（/ 再被 /a 引用不重抓）', async () => {
+    hits.clear();
+    const result = await tool().execute({ url: `${origin}/`, max_depth: 2, delay_ms: 0 }, ctx);
+    expect(result.ok).toBe(true);
+    if (!result.ok) {return;}
+    expect(result.data).toContain('PAGE-DEEP');
+    expect(hits.get('/')).toBe(1); // root 不被 /a 的回链重抓
+    expect(hits.get('/deep')).toBe(1);
+  });
+
+  it('limit 硬上限：limit=2 只抓两页', async () => {
+    const result = await tool().execute({ url: `${origin}/`, max_depth: 2, limit: 2, delay_ms: 0 }, ctx);
+    expect(result.ok).toBe(true);
+    if (result.ok) {expect(result.data.match(/===== \[/g) ?? []).toHaveLength(2);}
+  });
+
+  it('select_paths 过滤子链接', async () => {
+    const result = await tool().execute({
+      url: `${origin}/`, max_depth: 1, select_paths: ['/b'], delay_ms: 0,
+    }, ctx);
+    expect(result.ok).toBe(true);
+    if (!result.ok) {return;}
+    expect(result.data).toContain('PAGE-B');
+    expect(result.data).not.toContain('PAGE-A');
+  });
+
+  it('起始页本身被 robots 禁入 → 整轮拒绝且零页面请求', async () => {
+    hits.clear();
+    const result = await tool().execute({ url: `${origin}/admin/secret`, delay_ms: 0 }, ctx);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {expect(result.error).toContain('robots');}
+    expect(hits.get('/admin/secret')).toBeUndefined();
+  });
+
+  it('max_breadth 限本页跟进数（A5 回归）：5 链只跟 2', async () => {
+    const result = await tool().execute({ url: `${origin}/wide`, max_depth: 1, max_breadth: 2, delay_ms: 0 }, ctx);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      // /wide + 前两个链接页；后三个未被展开。
+      expect(result.data.match(/===== \[/g) ?? []).toHaveLength(3);
+      expect(result.data).toContain(`${origin}/w1`);
+      expect(result.data).toContain(`${origin}/w2`);
+      expect(result.data).not.toContain('/w3)');
+    }
+  });
+
+  it('重定向后相对链接按终点解析（A3 回归）：/old→/moved/index.html，链 sub 解析到 /moved/sub', async () => {
+    hits.clear();
+    const result = await tool().execute({ url: `${origin}/old`, max_depth: 1, delay_ms: 0 }, ctx);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.data).toContain('MOVED'); // 页记录的是落点 URL
+      expect(hits.get('/moved/sub')).toBe(1); // 正确：按 /moved/ 解析
+      expect(hits.get('/sub')).toBeUndefined(); // 错误基准（/old）会请求这里
+    }
+  });
+
+  it('坏参数：非 http 起始被拒', async () => {
+    expect((await tool().execute({ url: 'file:///etc/passwd' }, ctx)).ok).toBe(false);
+  });
+});

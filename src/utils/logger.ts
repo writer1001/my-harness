@@ -39,6 +39,7 @@ export const stderrStyle = {
   red: makeStyle(stderrIsTTY, '\u001b[31m', '\u001b[39m'),
   green: makeStyle(stderrIsTTY, '\u001b[32m', '\u001b[39m'),
   yellow: makeStyle(stderrIsTTY, '\u001b[33m', '\u001b[39m'),
+  magenta: makeStyle(stderrIsTTY, '\u001b[35m', '\u001b[39m'),
   cyan: makeStyle(stderrIsTTY, '\u001b[36m', '\u001b[39m'),
 };
 
@@ -69,6 +70,16 @@ export function diag(scope: string, message: string): void {
 export function writeError(message: string): void {
   clearSpinnerLine();
   process.stderr.write(`${stderrStyle.red(message)}\n`);
+  repaintSpinner();
+}
+
+/**
+ * 预着色的诊断行（stderr）：调用方自行用 stderrStyle 组合颜色，本函数只负责
+ * spinner 避让与换行。面向"多色样式、不加框线字符"的结构化进度展示。
+ */
+export function writeLine(line: string): void {
+  clearSpinnerLine();
+  process.stderr.write(`${line}\n`);
   repaintSpinner();
 }
 

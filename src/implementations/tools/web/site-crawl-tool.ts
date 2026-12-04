@@ -1,0 +1,215 @@
+/**
+ * site-crawl-tool.ts —— 自建整站爬取循环（不经第三方 API）
+ *
+ * 与 web-crawl（Tavily 云端爬）的分工：web-crawl 省事省额度、结果已清洗；
+ * 本工具把"发现→去重→礼貌→抓取→抽取"整个循环跑在本地，适合无外购服务、
+ * 或需要精确控制（自定义协议头/内网演示/教学演示爬虫原理）的场合。
+ * 循环骨架：frontier（FIFO 队列）+ visited（规范化 URL 集合）。URL 规范化剥掉
+ * fragment 与跟踪参数（utm_ 前缀、spm 等），否则同一页的多种写法会被当不同页重复抓。
+ * 礼貌：respect 时逐页查 robots；同域请求间隔不小于 delay_ms（有 Crawl-delay 取其大）。
+ * 实例无跨调用状态：队列与集合都是 execute 的局部量。
+ */
+import { z } from 'zod';
+import * as cheerio from 'cheerio';
+import type { JSONSchema, RobotsPolicyMode, Tool, ToolContext, ToolResult } from '../../../types/index.js';
+import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
+import { truncateText } from '../../../utils/truncate.js';
+import { parseToolArgs } from '../support/tool-args.js';
+import { extractReadableText } from './fetch-tool.js';
+import { FetchPolicyError, safeFetch } from '../support/safe-fetch.js';
+import { AGENT_UA, RobotsCache } from '../support/robots.js';
+import { sleep } from '../../../utils/sleep.js';
+
+export const siteCrawlParameters = z.object({
+  url: z.string().describe('起始页绝对 http(s) URL'),
+  max_depth: z.number().int().min(1).max(3).default(1).optional()
+    .describe('链接跟随深度（起始页=0 层）；1 表示起始页+它直链的页面，默认 1'),
+  max_breadth: z.number().int().min(1).max(30).default(10).optional()
+    .describe('每页最多跟进的链接数，默认 10'),
+  limit: z.number().int().min(1).max(60).default(20).optional()
+    .describe('本次最多抓取页面总数（硬上限，防失控），默认 20'),
+  same_origin: z.boolean().default(true).optional().describe('是否只爬同源，默认 true'),
+  select_paths: z.array(z.string()).optional().describe('只抓路径匹配这些正则的页面，如 ["/docs/.*"]'),
+  exclude_paths: z.array(z.string()).optional().describe('跳过路径匹配这些正则的页面'),
+  max_chars: z.number().int().min(0).max(20_000).default(3_000).optional()
+    .describe('每页正文最多返回字符数（总 token 由页数×此值约束），默认 3000'),
+  delay_ms: z.number().int().min(0).max(5_000).default(300).optional()
+    .describe('同域请求最小间隔（毫秒），默认 300'),
+});
+
+export type SiteCrawlToolArgs = z.infer<typeof siteCrawlParameters>;
+
+export interface SiteCrawlToolOptions {
+  readonly timeoutMs?: number;       // 整次爬取总时限（Tool.timeoutMs 让给单次网络请求的含义，故内部叫 budgetMs），默认 120 秒
+  readonly robotsDefault?: RobotsPolicyMode; // 与 config crawl.robots 对齐
+  readonly allowPrivate?: boolean;   // 仅供测试/内网演示
+  readonly fetchImpl?: typeof fetch;
+}
+
+/** 跟踪参数前缀：与页面内容无关，剥掉让同一页收敛为一个键。 */
+const TRACKING_PARAMS = /^(utm_|spm|scm|_ga$|gs_l|fbclid|gclid)/;
+
+/** URL 规范化：协议/主机小写、去 fragment、去跟踪参数。解析失败返回 null。 */
+export function normalizeUrl(raw: string): string | null {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') {return null;}
+    u.hash = '';
+    for (const key of [...u.searchParams.keys()]) {
+      if (TRACKING_PARAMS.test(key)) {u.searchParams.delete(key);}
+    }
+    u.hostname = u.hostname.toLowerCase();
+    return u.toString();
+  } catch {return null;}
+}
+
+interface QueueItem { readonly url: string; readonly depth: number }
+
+export class SiteCrawlTool implements Tool {
+  readonly name = 'site-crawl';
+  readonly description =
+    '本地整站爬取循环：从起始 URL 起按深度/广度限幅抓页（自动去重、同域限速、可配路径过滤，'
+    + 'respect 时遵守 robots）。结果每页截断返回。付费替代 web-crawl 更快更省，二者选一。';
+  readonly parameters: JSONSchema = zodSchemaToToolParameters(siteCrawlParameters);
+
+  /** 整轮爬取的时间预算（非 Tool.timeoutMs：那是"单次调用截止"语义，这里是循环总预算）。 */
+  private readonly budgetMs: number;
+  private readonly robotsDefault: RobotsPolicyMode;
+  private readonly allowPrivate: boolean;
+  private readonly doFetch: typeof fetch;
+  private readonly robots: RobotsCache;
+
+  constructor(options: SiteCrawlToolOptions = {}) {
+    this.budgetMs = options.timeoutMs ?? 120_000;
+    this.robotsDefault = options.robotsDefault ?? 'respect';
+    this.allowPrivate = options.allowPrivate ?? false;
+    this.doFetch = options.fetchImpl ?? fetch;
+    this.robots = new RobotsCache({ fetchImpl: this.doFetch, allowPrivate: this.allowPrivate });
+  }
+
+  async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {
+    const parsed = parseToolArgs(siteCrawlParameters, args);
+    if (!parsed.ok) {return parsed;}
+    const { url, max_depth = 1, max_breadth = 10, limit = 20, same_origin = true,
+      select_paths, exclude_paths, max_chars = 3_000, delay_ms = 300 } = parsed.data;
+
+    const start = normalizeUrl(url);
+    if (start === null) {return { ok: false, error: 'Invalid arguments: url 必须是绝对 http(s) URL' };}
+    const origin = new URL(start).origin;
+    const selectors = (select_paths ?? []).map((p) => new RegExp(p));
+    const excluders = (exclude_paths ?? []).map((p) => new RegExp(p));
+
+    // robots 预检起始页：禁入则整轮不启动（礼貌检查在任何抓取之前）。
+    if (this.robotsDefault === 'respect') {
+      const startPolicy = await this.robots.policy(origin);
+      const su = new URL(start);
+      if (!startPolicy.allowed(su.pathname + su.search)) {
+        return { ok: false, error: `起始页被 robots.txt 禁止：${start}` };
+      }
+    }
+
+    const deadline = Date.now() + this.budgetMs;
+    const frontier: QueueItem[] = [{ url: start, depth: 0 }];
+    const visited = new Set<string>([start]);
+    const lastHitAt = new Map<string, number>();
+    /** origin → robots 策略的本轮缓存（与跨调用不同，故是局部量）。 */
+    const policyOf = new Map<string, Promise<{ allowed(p: string): boolean; crawlDelaySec?: number }>>();
+    const getPolicy = (o: string) => {
+      let hit = policyOf.get(o);
+      if (hit === undefined) {
+        hit = this.robots.policy(o);
+        policyOf.set(o, hit);
+      }
+      return hit;
+    };
+    const pages: Array<{ url: string; depth: number; body: string }> = [];
+    let skipped = 0; let refused = 0; let failed = 0;
+
+    while (frontier.length > 0 && pages.length < limit && Date.now() < deadline) {
+      const item = frontier.shift();
+      if (item === undefined) {break;}
+      const itemOrigin = new URL(item.url).origin;
+      if (item.depth > 0) {
+        const pacePolicy = this.robotsDefault === 'respect' ? await getPolicy(itemOrigin) : undefined;
+        await pace(lastHitAt, itemOrigin, Math.max(delay_ms, (pacePolicy?.crawlDelaySec ?? 0) * 1_000));
+      }
+
+      let response: Response;
+      try {
+        // 逐跳 SSRF + 协议白名单由 safeFetch 把关。
+        response = await safeFetch(item.url, {
+          method: 'GET',
+          headers: { 'User-Agent': AGENT_UA, Accept: 'text/html' },
+          signal: AbortSignal.timeout(Math.min(30_000, Math.max(1_000, deadline - Date.now()))),
+        }, this.doFetch, 5, this.allowPrivate);
+        lastHitAt.set(new URL(item.url).origin, Date.now());
+      } catch (error: unknown) {
+        failed += 1;
+        continue; // 单页失败不终止整轮（错误面在摘要行汇报）
+      }
+      if (!response.ok) {failed += 1; continue;}
+      const contentType = response.headers.get('content-type') ?? '';
+      if (!contentType.includes('html') && !contentType.includes('text')) {skipped += 1; continue;}
+
+      const html = await response.text();
+      // 重定向基准：response.url 是逐跳跟随后的终点（stub 构造的响应 url 为空串，退回请求 URL）；
+      // 相对链接若仍按原请求 URL 解析，301 到新主机后会把链接拼在旧域下。
+      const finalUrl = response.url !== '' ? response.url : item.url;
+      const $ = cheerio.load(html);
+      const body = extractReadableText(html);
+      pages.push({ url: finalUrl, depth: item.depth, body });
+
+      // robots 子链接检查在入队前：禁入路径根本不请求（比抓完再丢更礼貌）。
+      if (item.depth < max_depth) {
+        let enqueued = 0; // max_breadth 语义：本页**实际跟进**的链接数，非页内链接总数
+        for (const href of expandableLinks($, finalUrl)) {
+          if (enqueued >= max_breadth) {break;}
+          const norm = normalizeUrl(href);
+          if (norm === null || visited.has(norm)) {continue;}
+          const target = new URL(norm);
+          if (same_origin && target.origin !== origin) {continue;}
+          const path = target.pathname + target.search;
+          if (selectors.length > 0 && !selectors.some((re) => re.test(path))) {continue;}
+          if (excluders.some((re) => re.test(path))) {continue;}
+          if (this.robotsDefault === 'respect' && !(await getPolicy(target.origin)).allowed(path)) {refused += 1; continue;}
+          visited.add(norm);
+          frontier.push({ url: norm, depth: item.depth + 1 });
+          enqueued += 1;
+        }
+      }
+    }
+
+    const lines = [`本地爬取 "${start}"（depth≤${max_depth}, breadth≤${max_breadth}, limit=${limit}）`
+      + `实抓 ${pages.length} 页：`];
+    for (const [index, page] of pages.entries()) {
+      lines.push('', `===== [${index + 1}] (d${page.depth}) ${page.url} =====`);
+      lines.push(truncateText(page.body, max_chars, '本页已截断'));
+    }
+    const timedOut = Date.now() >= deadline && frontier.length > 0;
+    lines.push('', `—— 摘要：去重/重复 ${skipped}，robots 禁入 ${refused}，失败 ${failed}，`
+      + `队列剩余 ${frontier.length}${timedOut ? '（超时截停）' : ''}。`
+      + (frontier.length > 0 && !timedOut ? '已达页数上限。' : ''));
+    return { ok: true, data: lines.join('\n') };
+  }
+}
+
+/** 取页面内全部 <a href> 的绝对化 URL（跳过非 http 协议与下载类扩展）。 */
+function expandableLinks($: cheerio.CheerioAPI, baseUrl: string): string[] {
+  const out: string[] = [];
+  $('a[href]').each((_i, el) => {
+    const href = $(el).attr('href');
+    if (href === undefined || href === '') {return;}
+    if (/^(mailto:|javascript:|tel:)/i.test(href)) {return;}
+    if (/\.(pdf|zip|png|jpe?g|gif|mp[34]|webm|mov|avi|docx?|xlsx?|pptx?)$/i.test(href)) {return;}
+    try {out.push(new URL(href, baseUrl).toString());} catch {/* 相对坏链跳过 */}
+  });
+  return out;
+}
+
+/** 同域节流：距上次命中不足间隔就等齐。 */
+async function pace(lastHitAt: Map<string, number>, origin: string, delayMs: number): Promise<void> {
+  if (delayMs <= 0) {return;}
+  const last = lastHitAt.get(origin) ?? 0;
+  const wait = last + delayMs - Date.now();
+  if (wait > 0) {await sleep(wait);}
+}

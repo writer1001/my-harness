@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { Message, TokenUsage } from '../types/index.js';
-import type { TodoItem } from '../implementations/tools/todo-write-tool.js';
+import type { TodoItem } from '../implementations/tools/agent/todo-write-tool.js';
 import type {TraceRecord, TraceRunRecord} from './recorder.js';
 import { diag } from '../utils/logger.js';
 import { createSummaryMessage } from '../implementations/session/index.js';

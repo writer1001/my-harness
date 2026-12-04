@@ -3,11 +3,14 @@
  *
  * 一句话职责：把一次用户输入，驱动到「模型给出不含工具调用的最终回答」为止。
  * 只依赖三个接口（LLMProvider / Session / Tool）。上下文压缩不在此层。
+ * 过程可见性：经 run/runStream 传入的事件回调向呈现层播报结构化事实
+ * （每轮耗时/token、每次工具的参数与结果体量），本模块自身不写任何流。
  */
-import type { ChatOptions, ChatResponse, LLMProvider, Message, Tool, ToolCall, TokenUsage } from '../../types/index.js';
+import type {
+  ChatOptions, ChatResponse, LLMProvider, Message, Tool, ToolCall, ToolCallArguments, TokenUsage,
+} from '../../types/index.js';
 import type { Session } from '../../implementations/session/index.js';
 import { createAssistantMessage, createToolMessage, createUserMessage, extractText } from './messages.js';
-import { diag } from '../../utils/logger.js';
 import { parseToolArguments } from '../../utils/arguments.js';
 import { addUsage } from '../../utils/usage.js';
 
@@ -16,6 +19,18 @@ export interface ModelDefaults {
   readonly topP?: number;
   readonly maxTokens?: number;
 }
+
+/**
+ * 运行过程事件（判别联合，供呈现层渲染；字段是事实而非文案）：
+ * llm-done 一轮模型回复就绪；tool-start 即将执行（呈现层借此记时并取参数摘要）；
+ * tool-result 执行完毕（含耗时、成败、内容体量）。
+ */
+export type AgentEvent =
+  | { readonly type: 'llm-done'; readonly turn: number; readonly ms: number; readonly usage?: TokenUsage; readonly toolCallCount: number }
+  | { readonly type: 'tool-start'; readonly turn: number; readonly name: string; readonly args: ToolCallArguments }
+  | { readonly type: 'tool-result'; readonly turn: number; readonly name: string; readonly ms: number; readonly ok: boolean; readonly bytes: number; readonly error?: string };
+
+export type AgentEventHandler = (event: AgentEvent) => void;
 
 export interface AgentLoopOptions {
   readonly llm: LLMProvider;
@@ -51,14 +66,18 @@ export class AgentLoop {
     this.modelDefaults = options.modelDefaults ?? {};
   }
 
-  async run(userInput: string, maxTurns: number = this.defaultMaxTurns): Promise<AgentRunResult> {
+  async run(
+    userInput: string,
+    maxTurns: number = this.defaultMaxTurns,
+    onEvent?: AgentEventHandler,
+  ): Promise<AgentRunResult> {
     this.session.append(createUserMessage(userInput));
     let text = '';
     let usageTotal: TokenUsage | undefined;
     let toolCallsCount = 0;
 
     for (let turn = 1; turn <= maxTurns; turn += 1) {
-      diag('agent', `turn ${turn}：调用模型`);
+      const llmStart = Date.now();
       let response: ChatResponse;
 
       try {
@@ -71,8 +90,9 @@ export class AgentLoop {
           ...(usageTotal !== undefined ? { usage: usageTotal } : {}),
         };
       }
-      if (response.usage !== undefined) {
-        usageTotal = addUsage(usageTotal, response.usage);
+      const turnUsage = response.usage;
+      if (turnUsage !== undefined) {
+        usageTotal = addUsage(usageTotal, turnUsage);
       }
 
       const assistantMessage = response.message;
@@ -80,6 +100,11 @@ export class AgentLoop {
       text = extractText(assistantMessage);
 
       const toolCalls = assistantMessage.toolCalls ?? [];
+      onEvent?.({
+        type: 'llm-done', turn, ms: Date.now() - llmStart,
+        ...(turnUsage !== undefined ? { usage: turnUsage } : {}),
+        toolCallCount: toolCalls.length,
+      });
 
       if (toolCalls.length === 0) {
         if (response.finishReason === 'length' && text.length === 0) {
@@ -93,7 +118,8 @@ export class AgentLoop {
       }
 
       for (const call of toolCalls) {
-        this.session.append(await this.executeToolCall(call));
+        const message = await this.executeToolCall(call, turn, onEvent);
+        this.session.append(message);
         toolCallsCount += 1;
       }
     }
@@ -108,6 +134,7 @@ export class AgentLoop {
     userInput: string,
     onText: (delta: string) => void = () => {},
     maxTurns: number = this.defaultMaxTurns,
+    onEvent?: AgentEventHandler,
   ): Promise<AgentRunResult> {
     this.session.append(createUserMessage(userInput));
 
@@ -116,8 +143,10 @@ export class AgentLoop {
     let toolCallsCount = 0;
 
     for (let turn = 1; turn <= maxTurns; turn += 1) {
+      const llmStart = Date.now();
       let text = '';
       let finishReason: string | undefined;
+      let turnUsage: TokenUsage | undefined;
       const pending = new Map<number, { id: string; name: string; argumentsRaw: string }>();
 
       try {
@@ -136,6 +165,7 @@ export class AgentLoop {
               existing.argumentsRaw += chunk.argumentsDelta;
             }
           } else if (chunk.type === 'usage') {
+            turnUsage = addUsage(turnUsage, chunk.usage);
             usageTotal = addUsage(usageTotal, chunk.usage);
           } else if (chunk.type === 'end') {finishReason = chunk.finishReason;}
         }
@@ -157,6 +187,11 @@ export class AgentLoop {
 
       lastText = text;
       this.session.append(createAssistantMessage(text, toolCalls.length > 0 ? toolCalls : undefined));
+      onEvent?.({
+        type: 'llm-done', turn, ms: Date.now() - llmStart,
+        ...(turnUsage !== undefined ? { usage: turnUsage } : {}),
+        toolCallCount: toolCalls.length,
+      });
 
       if (toolCalls.length === 0) {
         if (finishReason === 'length' && text.length === 0) {
@@ -169,7 +204,8 @@ export class AgentLoop {
         };
       }
       for (const call of toolCalls) {
-        this.session.append(await this.executeToolCall(call));
+        const message = await this.executeToolCall(call, turn, onEvent);
+        this.session.append(message);
         toolCallsCount += 1;
       }
     }
@@ -189,26 +225,33 @@ export class AgentLoop {
     };
   }
 
-  private async executeToolCall(call: ToolCall): Promise<Message> {
+  private async executeToolCall(call: ToolCall, turn: number, onEvent?: AgentEventHandler): Promise<Message> {
     const tool = this.tools.find((candidate) => candidate.name === call.name);
+    const start = Date.now();
+    onEvent?.({ type: 'tool-start', turn, name: call.name, args: call.arguments });
 
     if (tool === undefined) {
-      diag('tool', `未知工具 ${call.name}`);
       // 回喂里提示模型改用可用工具，减少固执重试。
-      return createToolMessage(call.id, `Unknown tool "${call.name}". Available tools:${this.toolNames()}。请改用可用工具。`, true);
+      const note = `Unknown tool "${call.name}". Available tools:${this.toolNames()}。请改用可用工具。`;
+      onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: false, bytes: note.length, error: '未知工具' });
+      return createToolMessage(call.id, note, true);
     }
 
     try {
       const result = await tool.execute(call.arguments, { sessionId: this.session.id });
-      diag('tool', result.ok ? `✓ ${call.name}` : `✗ ${call.name}：${result.error}`);
       // 失败回喂附加停止重试提示，作为「止损」的文案级缓解。
-      return result.ok
-        ? createToolMessage(call.id, result.data, false)
-        : createToolMessage(call.id, `Tool "${call.name}" failed:${result.error}。若反复失败，请改用其他方法或直接告知用户。`, true);
+      if (result.ok) {
+        onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: true, bytes: result.data.length });
+        return createToolMessage(call.id, result.data, false);
+      }
+      const note = `Tool "${call.name}" failed:${result.error}。若反复失败，请改用其他方法或直接告知用户。`;
+      onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: false, bytes: result.error.length, error: result.error });
+      return createToolMessage(call.id, note, true);
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : String(error);
-      diag('tool', `${call.name} 抛错：${reason}`);
-      return createToolMessage(call.id, `Tool "${call.name}" threw:${reason}。请改用其他方法或直接告知用户。`, true);
+      const note = `Tool "${call.name}" threw:${reason}。请改用其他方法或直接告知用户。`;
+      onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: false, bytes: reason.length, error: reason });
+      return createToolMessage(call.id, note, true);
     }
   }
 

@@ -4,12 +4,14 @@
       "type": "deepseek",
       "baseUrl": "https://api.deepseek.com",
       "model": "deepseek-chat",
-      "apiKey": "在这里填你的 Key"
+      "apiKey": "在这里填你的 Key",
+      "supportsVision": false
     }
   ],
   "defaults": { "maxTurns": 10, "temperature": 0.7, "topP": 1, "maxTokens": 4096 },
   "search": { "apiKey": "在这里填你的 Tavily Key" },
   "crawl": { "robots": "respect", "cookiesPath": "input/cookies.txt" },
+  "cache": { "enabled": true, "ttlHours": 6, "maxEntries": 500, "maxMb": 64, "dir": ".cache/web" },
   "profile": "spider",
   "traceDir": "traces"
 }

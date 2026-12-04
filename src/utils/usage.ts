@@ -15,3 +15,10 @@ export function addUsage(a: TokenUsage | undefined, b: TokenUsage): TokenUsage {
     totalTokens: a.totalTokens + b.totalTokens,
   };
 }
+
+/** 合并两段用量：任一侧可空（如某阶段无 usage），双空保持 undefined，不伪造零值。 */
+export function mergeUsage(a: TokenUsage | undefined, b: TokenUsage | undefined): TokenUsage | undefined {
+  if (a === undefined) {return b;}
+  if (b === undefined) {return a;}
+  return addUsage(a, b);
+}

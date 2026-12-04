@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import type { ContextConfig, LLMProvider, Message, TokenUsage } from '../../types/index.js';
 import { type Session,isOriginalSystem  } from '../../implementations/session/index.js';
 import { extractText } from './messages.js';
-import { diag } from '../../utils/logger.js';
 
 const DEFAULT_SUMMARIZE_PROMPT = '把以下对话压缩成简要摘要，保留关键事实、用户目标与未完成事项，用中文。';
 
@@ -11,6 +10,7 @@ export interface CompactResult {
   readonly summary?: string;      // 发生压缩时的摘要文本
   readonly keepRecent?: number;   // 发生压缩时的保留条数
   readonly usage?: TokenUsage;    // 摘要调用用量
+  readonly error?: string;        // 压缩失败原因（仅诊断展示用，不阻断主流程）
 }
 
 export async function compactSession(
@@ -28,11 +28,10 @@ export async function compactSession(
   try {
     const { summary, usage } = await summarize(llm, older, config.summarizePrompt);
     session.compact(summary, config.keepRecent);
-    diag('agent', `已压缩 ${older.length} 条较早消息为摘要`);
     return { changed: true, summary, keepRecent: config.keepRecent, ...(usage !== undefined ? { usage } : {}) };
   } catch (error: unknown) {
-    diag('agent', `压缩失败，跳过：${error instanceof Error ? error.message : String(error)}`);
-    return { changed: false };
+    // 压缩是锦上添花：失败只跳过并上报原因，由调用方播报，不阻断对话。
+    return { changed: false, error: error instanceof Error ? error.message : String(error) };
   }
 }
 
