@@ -1,13 +1,15 @@
-export { TraceRecorder } from './recorder.js';
-export type { TraceCompactRecord, TraceRecorderOptions, TraceRecord, TraceRunRecord } from './recorder.js';
+export { DEFAULT_TITLE_RE, TraceRecorder } from './recorder.js';
+export type { TraceCompactRecord, TraceMetaRecord, TraceRecorderOptions, TraceRecord, TraceRunRecord, TraceTitleOrigin } from './recorder.js';
 
 export {
   extractAssistantTurns,
   lastRunProfile,
+  latestTitle,
   listTraces,
   readTodos,
   readTraceFile,
   replayHistory,
   resolveTracePath,
+  resolveTraceTarget,
 } from './reader.js';
-export type { TraceListEntry } from './reader.js';
+export type { TraceListEntry, TraceTarget } from './reader.js';

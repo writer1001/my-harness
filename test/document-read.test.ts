@@ -17,25 +17,37 @@ afterEach(async () => {
 });
 
 /**
- * 手工构造最小合法 PDF（1 页 1 行文本，xref 偏移现算）。
+ * 手工构造最小合法 PDF（1~n 页，每页一行文本，xref 偏移现算）。
  * 不为测试引第三方生成库——百来行模板拼接即可产出 pdf.js 能解析的文件。
  */
-function buildMinimalPdf(text: string): Buffer {
+function buildMinimalPdf(texts: string[]): Buffer {
+  const n = texts.length;
   const parts: Buffer[] = [];
   let pos = 0;
   const push = (s: string): void => { const b = Buffer.from(s, 'ascii'); parts.push(b); pos += b.length; };
   const offsets: number[] = [];
+  // 对象编号：1 catalog、2 pages、每页两个对象(page+content)、最后一个是 font。
+  const fontId = 3 + 2 * n;
   push('%PDF-1.4\n');
   offsets[1] = pos; push('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
-  offsets[2] = pos; push('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n');
-  offsets[3] = pos; push('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n');
-  const stream = `BT /F1 24 Tf 72 700 Td (${text}) Tj ET`;
-  offsets[4] = pos; push(`4 0 obj\n<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream\nendobj\n`);
-  offsets[5] = pos; push('5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n');
+  const kids = Array.from({ length: n }, (_, i) => `${3 + 2 * i} 0 R`).join(' ');
+  offsets[2] = pos; push(`2 0 obj\n<< /Type /Pages /Kids [${kids}] /Count ${n} >>\nendobj\n`);
+  texts.forEach((text, i) => {
+    const pageId = 3 + 2 * i;
+    const contentId = pageId + 1;
+    offsets[pageId] = pos;
+    push(`${pageId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${contentId} 0 R /Resources << /Font << /F1 ${fontId} 0 R >> >> >>\nendobj\n`);
+    const stream = `BT /F1 24 Tf 72 700 Td (${text}) Tj ET`;
+    offsets[contentId] = pos;
+    push(`${contentId} 0 obj\n<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream\nendobj\n`);
+  });
+  offsets[fontId] = pos;
+  push(`${fontId} 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n`);
+  const total = fontId + 1;
   const xrefPos = pos;
-  push('xref\n0 6\n0000000000 65535 f \n');
-  for (let i = 1; i <= 5; i += 1) {push(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);}
-  push(`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`);
+  push(`xref\n0 ${total}\n0000000000 65535 f \n`);
+  for (let i = 1; i < total; i += 1) {push(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);}
+  push(`trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`);
   return Buffer.concat(parts);
 }
 
@@ -104,7 +116,7 @@ const DOCX_FILES = [
 describe('DocumentReadTool（document-read）', () => {
   it('PDF：提取正文并带页界标记', async () => {
     const root = await tempRoot();
-    await writeFile(join(root, 'a.pdf'), buildMinimalPdf('Hello PDF Text'));
+    await writeFile(join(root, 'a.pdf'), buildMinimalPdf(['Hello PDF Text']));
     const result = await new DocumentReadTool({ root }).execute({ filename: 'a.pdf' }, ctx);
     expect(result.ok).toBe(true);
     if (result.ok) {
@@ -143,7 +155,7 @@ describe('DocumentReadTool（document-read）', () => {
 
   it('零文本 PDF（扫描件形态）：报"未提取到任何文字"而非谎称提取成功（A1 回归）', async () => {
     const root = await tempRoot();
-    await writeFile(join(root, 'scan.pdf'), buildMinimalPdf(''));
+    await writeFile(join(root, 'scan.pdf'), buildMinimalPdf(['']));
     const result = await new DocumentReadTool({ root }).execute({ filename: 'scan.pdf' }, ctx);
     expect(result.ok).toBe(false);
     if (!result.ok) {expect(result.error).toContain('扫描件');}
@@ -151,7 +163,7 @@ describe('DocumentReadTool（document-read）', () => {
 
   it('超过 maxFileMb 预检拒绝读入（D3）', async () => {
     const root = await tempRoot();
-    await writeFile(join(root, 'fat.pdf'), buildMinimalPdf('Hi'));
+    await writeFile(join(root, 'fat.pdf'), buildMinimalPdf(['Hi']));
     const result = await new DocumentReadTool({ root, maxFileMb: 0.00001 }).execute({ filename: 'fat.pdf' }, ctx);
     expect(result.ok).toBe(false);
     if (!result.ok) {expect(result.error).toContain('拒绝读入内存');}
@@ -169,5 +181,48 @@ describe('DocumentReadTool（document-read）', () => {
     const root = await tempRoot();
     const result = await new DocumentReadTool({ root }).execute({ filename: '../secret.pdf' }, ctx);
     expect(result.ok).toBe(false);
+  });
+
+  it('PDF 分页：page_from/page_to 取指定页，页号标记保持全局编号', async () => {
+    const root = await tempRoot();
+    // 手拼 PDF 只有 Helvetica 标准编码（无中文字形映射），测试内容用 ASCII。
+    await writeFile(join(root, 'three.pdf'), buildMinimalPdf(['PAGE-ONE-Alpha', 'PAGE-TWO-Bravo', 'PAGE-THREE-Charlie']));
+    const tool = new DocumentReadTool({ root });
+
+    const only2 = await tool.execute({ filename: 'three.pdf', page_from: 2 }, ctx);
+    expect(only2.ok).toBe(true);
+    if (only2.ok) {
+      expect(only2.data).toContain('第 2/3 页');
+      expect(only2.data).not.toContain('第 1/3 页');
+      expect(only2.data).toContain('PAGE-TWO-Bravo');
+      expect(only2.data).not.toContain('PAGE-ONE-Alpha');
+      expect(only2.data).toContain('返回第 2-2 页');
+    }
+
+    const range = await tool.execute({ filename: 'three.pdf', page_from: 2, page_to: 3 }, ctx);
+    if (range.ok) {
+      expect(range.data).toContain('PAGE-TWO-Bravo');
+      expect(range.data).toContain('PAGE-THREE-Charlie');
+      expect(range.data).not.toContain('PAGE-ONE-Alpha');
+    }
+
+    const oob = await tool.execute({ filename: 'three.pdf', page_from: 9 }, ctx);
+    expect(!oob.ok && oob.error.includes('超出范围')).toBe(true);
+  });
+
+  it('offset 分段（PDF 未分页/DOCX）；DOCX 拒绝分页参数', async () => {
+    const root = await tempRoot();
+    await writeFile(join(root, 'three.pdf'), buildMinimalPdf(['ABCDEFGHIJ', 'KLMNOPQRST', 'UVWXYZ']));
+    const tool = new DocumentReadTool({ root });
+
+    const paged = await tool.execute({ filename: 'three.pdf', offset: 5, max_chars: 20 }, ctx);
+    expect(paged.ok).toBe(true);
+    if (paged.ok) {expect(paged.data).toContain('自偏移 5');}
+
+    await writeFile(join(root, 'b.docx'), buildZip(DOCX_FILES));
+    const bad = await tool.execute({ filename: 'b.docx', page_from: 2 }, ctx);
+    expect(!bad.ok && bad.error.includes('仅支持 PDF')).toBe(true);
+    const off = await tool.execute({ filename: 'b.docx', offset: 6 }, ctx);
+    if (off.ok) {expect(off.data).toContain('自偏移 6');}
   });
 });

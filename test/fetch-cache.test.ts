@@ -94,6 +94,31 @@ describe('FetchTool × 缓存', () => {
     if (retry.ok) {expect(retry.data).toContain('ok');}
   });
 
+  it('偏移翻页走缓存：首拉存全文，二次 offset 零网络取中段', async () => {
+    let hits = 0;
+    const cache = await tempCache();
+    const body = 'A'.repeat(1000) + 'MARKER' + 'B'.repeat(1000);
+    const tool = new FetchTool({
+      robotsDefault: 'ignore', allowPrivate: true, cache,
+      fetchImpl: (async () => {
+        hits += 1;
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/plain' } });
+      }) as typeof fetch,
+    });
+    const first = await tool.execute({ url: 'http://8.8.8.8/long', max_chars: 50 }, ctx);
+    expect(first.ok).toBe(true);
+    if (first.ok) {expect(first.data).toContain('[已截断，超出');}
+
+    const paged = await tool.execute({ url: 'http://8.8.8.8/long', offset: 999, max_chars: 20 }, ctx);
+    expect(paged.ok).toBe(true);
+    if (paged.ok) {
+      expect(paged.data).toContain('[本地缓存命中]');
+      expect(paged.data).toContain('[偏移 999]');
+      expect(paged.data).toContain('MARKER'); // 中段内容可达（缓存存的是全量）
+    }
+    expect(hits).toBe(1); // 翻页零网络
+  });
+
   it('未注入缓存时行为不变（不报错、不缓存）', async () => {
     const tool = new FetchTool({
       robotsDefault: 'ignore', allowPrivate: true,

@@ -12,7 +12,7 @@
 要点：
 - 术语：preset 是代码层机制；profile 是数据层文件（`profiles/*.json`）。
 - 内置插件：web（fetch+render+search+crawl）、files（write+read+download+media+file-info+input-read）、code（shell+list-dir+search-file+todo-write）。
-- profile 字段：`systemPrompt`、`tools` + 可选覆盖项（maxTurns/temperature/topP/maxTokens）+ `context`（压缩）。
+- profile 字段：`systemPrompt`、`tools` + 可选覆盖项（maxTurns/temperature/topP/maxTokens/toolFreshTurns）+ `context`（压缩）。
 - `loadPreset`：名称白名单 → 读 `profiles/<name>.json`（JSONC）→ 工具名解析成实例 → 解析 context。
 
 易错点：注册后不处理注销器；改工具不同步 profile 的 tools 名单。

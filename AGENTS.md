@@ -47,12 +47,13 @@ src/implementations/tools/     tools, grouped by domain:
                                barrel index.ts exports tool classes + Args/Options only;
                                guards are imported by deep path
 src/implementations/cache/     ResponseCache (disk cache with ETag revalidation)
-src/core/agent-loop/           orchestration: run / runStream + compact + AgentEvent
+src/core/agent-loop/           orchestration: run / runStream + compact + fold (send-time
+                               projection: stale tool results → deterministic stubs)
 src/preset/                    ToolRegistry + plugins + loadPreset
 src/config/                    user config schema + loader
-src/cli/                       parse-args / help / banner / repl / trace / turn-view
-src/app/                       runtime assembly (buildRuntime) + turn recording (runAndRecord)
-src/trace/                     recorder (JSONL) + reader (replay)
+src/cli/                       parse-args / help / banner / repl / answer / preview / trace / cache / turn-view
+src/app/                       runtime assembly (buildRuntime) + session naming (title) + turn recording
+src/trace/                     recorder (meta/run/compact JSONL) + reader (replay + target resolution)
 src/shims/                   ambient .d.ts for untyped deps (mammoth)
 src/main.ts                    thin entry: parse → config → build → dispatch
 test/                      vitest files (committed; covered by typecheck:all)
@@ -79,6 +80,10 @@ test/                      vitest files (committed; covered by typecheck:all)
 - Validate at boundaries (model args, wire JSON, config/preset files) with Zod;
   trust types inside the process. Do not add runtime validation for values the
   static types already guarantee.
+- Fold projection (`toolFreshTurns`) is a pure, deterministic send-time view:
+  Session and Trace keep full tool results; the stub never touches history and
+  must not contain clock/random values (cross-process replays must be byte-identical
+  so provider prefix caching survives `continue`).
 
 ## Conventions
 
@@ -96,6 +101,13 @@ test/                      vitest files (committed; covered by typecheck:all)
 ## Invariants
 
 - `Session` is append-only; tool messages must carry `toolCallId`.
+- `Session` is append-only; tool messages must carry `toolCallId`.
+- Trace files are append-only **for the program**: events (meta/run/compact) are never
+  rewritten in place. Renaming appends a `meta` event (last one wins); user-initiated
+  `dsh trace remove` deleting whole session files (+ todo sidecar in `traces/todo/`,
+  never output/) is maintenance, not a rewrite. Default titles (`session_N`) are
+  assigned once at the first run and persisted — display names must never be
+  computed at read time. Fold watermarks ride on run records (`folded: toolCallId[]`).
 - `Tool` instances are long-lived and hold no per-call *business* state
   (never cache an AbortSignal or request-scoped data across calls). Cross-call
   performance state is allowed and must be documented: robots/DNS caches,

@@ -27,6 +27,9 @@ export const fetchParameters = z.object({
   headers: z.record(z.string(), z.string()).describe('额外的请求头，如 {"Accept": "text/html"}').optional(),
   /** 最大读取字符数，超出截断并标注；0 表示不截断。默认 5 万。 */
   max_chars: z.number().int().min(0).max(200_000).default(50_000).optional(),
+  /** 读取窗口起点：跳过提取后正文的前 N 字符（翻页用）。只影响返回，不影响缓存内容（存全量）。 */
+  offset: z.number().int().min(0).default(0).optional()
+    .describe('从正文第 N 个字符开始返回（0=从头）；配合 max_chars 分段读长页，不影响本地缓存'),
   /** 可重试的 HTTP 状态码列表，默认空（不重试）。常见值 [429,502,503,504]。 */
   retry_on: z.array(z.number()).default([]).optional(),
   /** 是否允许命中本地缓存（默认 true）；要拿最新内容传 false。 */
@@ -78,7 +81,7 @@ export class FetchTool implements Tool {
     const parsed = parseToolArgs(fetchParameters, args);
     if (!parsed.ok) {return parsed;}
 
-    const { url, method = 'GET', headers, max_chars = 50_000, retry_on = [], use_cache = true } = parsed.data;
+    const { url, method = 'GET', headers, max_chars = 50_000, offset = 0, retry_on = [], use_cache = true } = parsed.data;
 
     // URL 校验（绝对性/协议/公网/重定向逐跳）集中在 safeFetch，不在此重复。
     // robots 检查先于一切网络动作（含缓存再验证）：礼貌开关由用户配置决定，模型不可翻转；
@@ -106,7 +109,7 @@ export class FetchTool implements Tool {
       : undefined;
     const stale = cacheKey !== undefined ? await this.cache!.entry(cacheKey) : undefined;
     if (stale !== undefined && stale.fresh) {
-      return { ok: true, data: annotateHit(stale.body, max_chars, '本地缓存命中') };
+      return { ok: true, data: annotateHit(stale.body, max_chars, offset, '本地缓存命中') };
     }
     const conditional: Record<string, string> = {};
     if (stale?.etag !== undefined) {conditional['If-None-Match'] = stale.etag;}
@@ -127,7 +130,7 @@ export class FetchTool implements Tool {
         // 304：服务器确认内容未变——只花一个空头，刷新时间窗后复用旧副本。
         if (response.status === 304 && cacheKey !== undefined && stale !== undefined) {
           await this.cache!.touch(cacheKey);
-          return { ok: true, data: annotateHit(stale.body, max_chars, '缓存再验证命中(304)') };
+          return { ok: true, data: annotateHit(stale.body, max_chars, offset, '缓存再验证命中(304)') };
         }
 
         // 状态码在可重试列表里 → 退避后重试；重试耗尽才真正失败。
@@ -150,7 +153,9 @@ export class FetchTool implements Tool {
         const contentType = response.headers.get('content-type') ?? '';
         const body = isHtmlContent(contentType, raw) ? extractReadableText(raw) : raw;
 
-        const truncated = truncateText(body, max_chars);
+        const truncated = offset > 0
+          ? `[偏移 ${offset}]（总长 ${body.length}）\n` + truncateText(body.slice(offset), max_chars)
+          : truncateText(body, max_chars);
 
         // 只存文本类 2xx 正文（存提取后的结果，命中时零解析成本）；顺带记下服务器指纹。
         if (this.cache !== undefined && cacheKey !== undefined) {
@@ -172,7 +177,7 @@ export class FetchTool implements Tool {
         }
         // 再验证请求失败但本地有旧副本：降级用旧内容（stale 优于无）。
         if (stale !== undefined && cacheKey !== undefined) {
-          return { ok: true, data: annotateHit(stale.body, max_chars, '再验证失败，返回本地旧副本') };
+          return { ok: true, data: annotateHit(stale.body, max_chars, offset, '再验证失败，返回本地旧副本') };
         }
         const reason = error instanceof Error ? error.message : String(error);
 
@@ -203,9 +208,9 @@ function stableHeaders(headers: Record<string, string> | undefined): string {
 }
 
 /** 命中回喂时标明来源与上限内截断，让模型知道这是旧快照。 */
-function annotateHit(body: string, maxChars: number, label: string): string {
-  const clipped = truncateText(body, maxChars);
-  return `[${label}]\n${clipped}`;
+function annotateHit(body: string, maxChars: number, offset: number, label: string): string {
+  const windowed = offset > 0 ? `[偏移 ${offset}]（总长 ${body.length}）\n` + truncateText(body.slice(offset), maxChars) : truncateText(body, maxChars);
+  return `[${label}]\n${windowed}`;
 }
 
 

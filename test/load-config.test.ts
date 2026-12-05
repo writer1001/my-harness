@@ -83,6 +83,24 @@ describe('loadConfig', () => {
     expect(config.llmProviders[1]?.supportsVision).toBe(true);
   });
 
+  it('trace 块：省略=autoTitle 开；显式 false 则关', async () => {
+    const bare = await loadConfig(await writeConfig(FULL));
+    expect(bare.traceAutoTitle).toBe(true);
+
+    const off = await loadConfig(await writeConfig({ ...FULL, trace: { autoTitle: false } }));
+    expect(off.traceAutoTitle).toBe(false);
+  });
+
+  it('defaults.toolFreshTurns：省略=1（折叠投影默认开）；显式 0=关', async () => {
+    const bare = await loadConfig(await writeConfig(FULL));
+    expect(bare.defaults.toolFreshTurns).toBe(1);
+
+    const off = await loadConfig(await writeConfig({
+      ...FULL, defaults: { ...FULL.defaults, toolFreshTurns: 0 },
+    }));
+    expect(off.defaults.toolFreshTurns).toBe(0);
+  });
+
   it('cache 块：省略=开启且取默认；enabled=false 则关', async () => {
     const bare = await loadConfig(await writeConfig(FULL));
     expect(bare.cache).toMatchObject({ enabled: true, ttlMs: 6 * 3_600_000, maxEntries: 500, maxBytes: 64 * 1024 * 1024 });

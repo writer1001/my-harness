@@ -25,6 +25,44 @@ describe('parseArgs', () => {
   it('trace 分支', () => {
     expect(parseArgs(['trace'])).toEqual({ type: 'trace', action: 'list' });
     expect(parseArgs(['trace', 'abc'])).toEqual({ type: 'trace', action: 'show', target: 'abc' });
+    expect(parseArgs(['trace', 'abc', 'def'])).toEqual({
+      type: 'error', message: expect.stringContaining('一个目标'),
+    });
+  });
+
+  it('trace rename / remove 子动作', () => {
+    expect(parseArgs(['trace', 'rename', '会话标题', '新名']))
+      .toEqual({ type: 'trace', action: 'rename', target: '会话标题', newTitle: '新名' });
+    expect(parseArgs(['trace', 'rename', 'x'])).toEqual({
+      type: 'error', message: expect.stringContaining('rename'),
+    });
+    expect(parseArgs(['trace', 'rename', 'a', 'b', 'c'])).toEqual({
+      type: 'error', message: expect.stringContaining('一个参数'),
+    });
+    expect(parseArgs(['trace', 'remove', 'a', 'b']))
+      .toEqual({ type: 'trace', action: 'remove', targets: ['a', 'b'] });
+    expect(parseArgs(['trace', 'remove'])).toEqual({
+      type: 'error', message: expect.stringContaining('至少一个'),
+    });
+  });
+
+  it('trace 子命令携带 --outputdir', () => {
+    expect(parseArgs(['trace', 'remove', 'x', '--outputdir', 'out']))
+      .toEqual({ type: 'trace', action: 'remove', targets: ['x'], outputDir: 'out' });
+  });
+
+  it('cache 子命令：只认 stat/clear', () => {
+    expect(parseArgs(['cache', 'stat'])).toEqual({ type: 'cache', action: 'stat' });
+    expect(parseArgs(['cache', 'clear']))
+      .toEqual({ type: 'cache', action: 'clear' });
+    expect(parseArgs(['cache'])).toEqual({ type: 'error', message: expect.stringContaining('stat / clear') });
+    expect(parseArgs(['cache', 'purge'])).toEqual({ type: 'error', message: expect.stringContaining('stat / clear') });
+  });
+
+  it('preview 子命令：缺省流式，block 一次性', () => {
+    expect(parseArgs(['preview'])).toEqual({ type: 'preview', mode: 'stream' });
+    expect(parseArgs(['preview', 'block'])).toEqual({ type: 'preview', mode: 'block' });
+    expect(parseArgs(['preview', 'wat'])).toEqual({ type: 'error', message: expect.stringContaining('block') });
   });
 
   it('continue 需要会话 ID', () => {

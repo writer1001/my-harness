@@ -21,8 +21,14 @@ import { parseToolArgs } from '../support/tool-args.js';
 
 export const documentReadParameters = z.object({
   filename: safeRelativeFilename('项目内文档的相对路径，如 "output/docs/report.pdf"'),
+  page_from: z.number().int().min(1).optional()
+    .describe('起始页（1 起，仅 PDF）：长文档按页定位，避免一次塞爆窗口'),
+  page_to: z.number().int().min(1).optional()
+    .describe('结束页（含，仅 PDF）；缺省=page_from，两者都缺省=全页'),
+  offset: z.number().int().min(0).default(0).optional()
+    .describe('从提取正文第 N 字符开始返回（翻页用；未分页的长文尤其有用）'),
   max_chars: z.number().int().min(0).max(300_000).default(80_000).optional()
-    .describe('返回正文最大字符数，默认 80000；超长请分文件处理'),
+    .describe('返回正文最大字符数，默认 80000；超长请分页/分段处理'),
 });
 
 export type DocumentReadToolArgs = z.infer<typeof documentReadParameters>;
@@ -36,6 +42,7 @@ export class DocumentReadTool implements Tool {
   readonly name = 'document-read';
   readonly description =
     '提取 PDF / DOCX 的正文文本（PDF 保留页界标记），供回答文档内容的问题。'
+    + '长文档用 page_from/page_to（PDF）或 offset/max_chars 分段读，别一次全拿。'
     + '扫描件与老式 .doc 不支持；纯文本文件请直接用 file-read。';
   readonly parameters: JSONSchema = zodSchemaToToolParameters(documentReadParameters);
 
@@ -50,7 +57,7 @@ export class DocumentReadTool implements Tool {
   async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {
     const parsed = parseToolArgs(documentReadParameters, args);
     if (!parsed.ok) {return parsed;}
-    const { filename, max_chars = 80_000 } = parsed.data;
+    const { filename, max_chars = 80_000, page_from, page_to, offset = 0 } = parsed.data;
 
     const loc = withinRoot(this.root, filename);
     if (!loc.ok) {return loc;}
@@ -70,12 +77,34 @@ export class DocumentReadTool implements Tool {
     if (!capped.ok) {return capped;}
 
     try {
-      const { text, meta } = ext === '.pdf'
-        ? await extractPdf(capped.buffer)
-        : await extractDocx(capped.buffer);
+      let text: string;
+      let meta: string;
+      if (ext === '.pdf') {
+        const pages = await extractPdfPages(capped.buffer);
+        const from = page_from ?? 1;
+        const to = Math.min(page_to ?? page_from ?? pages.totalPages, pages.totalPages);
+        if ((page_from !== undefined || page_to !== undefined) && (from > pages.totalPages || from > to)) {
+          return { ok: false, error: `Invalid arguments: 页码 ${from}-${page_to ?? from} 超出范围（共 ${pages.totalPages} 页）` };
+        }
+        // 页界标记用全局页号：模型引页码时与实际文档一致。
+        text = pages.texts.slice(from - 1, to)
+          .map((page, i) => `—— 第 ${from + i}/${pages.totalPages} 页 ——\n${page}`)
+          .join('\n\n');
+        meta = from === 1 && to === pages.totalPages
+          ? `PDF ${pages.totalPages} 页`
+          : `PDF 共 ${pages.totalPages} 页 · 返回第 ${from}-${to} 页`;
+      } else {
+        if (page_from !== undefined || page_to !== undefined) {
+          return { ok: false, error: 'Invalid arguments: 分页仅支持 PDF；DOCX 请用 offset/max_chars 分段' };
+        }
+        const docx = await extractDocx(capped.buffer);
+        text = docx.text;
+        meta = docx.meta;
+      }
+      const windowed = offset > 0 ? text.slice(offset) : text;
       return {
         ok: true,
-        data: `[document-read] ${filename} · ${meta} · 提取 ${text.length} 字符\n---\n${truncateText(text, max_chars)}`,
+        data: `[document-read] ${filename} · ${meta} · 正文 ${text.length} 字符${offset > 0 ? ` · 自偏移 ${offset}` : ''}\n---\n${truncateText(windowed, max_chars)}`,
       };
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -84,17 +113,17 @@ export class DocumentReadTool implements Tool {
   }
 }
 
-/** PDF → 逐页文本带页界标记；扫描检测在拼标记**之前**对真实页内容做——标记本身含"第/页"汉字，拼完再判永不为空。 */
-async function extractPdf(buffer: Buffer): Promise<{ text: string; meta: string }> {
+/**
+ * PDF → 逐页文本数组（未拼页界标记）；扫描检测在拼标记**之前**对真实页内容做——
+ * 标记本身含"第/页"汉字，拼完再判永不为空（A1 回归）。选页在调用层，此处只交原料。
+ */
+async function extractPdfPages(buffer: Buffer): Promise<{ texts: string[]; totalPages: number }> {
   const { text: pages, totalPages } = await extractText(new Uint8Array(buffer));
   const cleaned = pages.map((page) => page.trim());
   if (cleaned.every((page) => page === '')) {
     throw new Error('未提取到任何文字——很可能是扫描件（文字为图片），需要 OCR，本工具不支持');
   }
-  const body = cleaned
-    .map((page, i) => `—— 第 ${i + 1}/${totalPages} 页 ——\n${page}`)
-    .join('\n\n');
-  return { text: body, meta: `PDF ${totalPages} 页` };
+  return { texts: cleaned, totalPages };
 }
 
 /** DOCX → 正文文本。 */

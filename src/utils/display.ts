@@ -19,3 +19,17 @@ export function displayWidth(text: string): number {
 export function padDisplay(text: string, target: number): string {
   return `${text}${' '.repeat(Math.max(0, target - displayWidth(text)))}`;
 }
+
+/** 按**可视列宽**截断（字符数截断会因全角字符实际超宽）；不补省略号，由调用方决定尾巴。 */
+export function truncateToWidth(text: string, maxWidth: number): string {
+  if (displayWidth(text) <= maxWidth) {return text;}
+  let width = 0;
+  let out = '';
+  for (const char of text) {
+    const cw = displayWidth(char);
+    if (width + cw > maxWidth) {break;}
+    out += char;
+    width += cw;
+  }
+  return out;
+}

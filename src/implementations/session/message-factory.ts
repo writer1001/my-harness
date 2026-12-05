@@ -47,7 +47,7 @@ export function createSystemMessage(content: string): Message {
 /** 压缩摘要的标记值：用它区分「原始 system 指令」与「压缩摘要」。 */
 export const SUMMARY_KIND = 'summary' as const;
 
-/** 是否原始 system（角色指令；不是压缩摘要）。 */
+/** 是否是原始 system 且不是压缩摘要。 */
 export function isOriginalSystem(message: Message): boolean {
   return message.role === 'system' && message.metadata?.kind !== SUMMARY_KIND;
 }

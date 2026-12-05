@@ -20,7 +20,7 @@ interface HelpRow {
  */
 function renderSection(title: string, rows: readonly HelpRow[]): string[] {
   const labelWidth = rows.reduce((max, row) => Math.max(max, displayWidth(row.label)), 0) + 2;
-  const lines: string[] = ['', stdoutStyle.underline(stdoutStyle.bold(title))];
+  const lines: string[] = ['', stdoutStyle.teal(stdoutStyle.underline(stdoutStyle.bold(title)))];
   for (const row of rows) {
     const padding = ' '.repeat(labelWidth - displayWidth(row.label));
     lines.push(`${stdoutStyle.bold(row.label)}${padding}${row.description}`);
@@ -37,18 +37,26 @@ export function renderHelp(): void {
       { label: 'dsh prompt "任务内容"', description: '执行一次任务，输出答案后退出' },
       { label: 'dsh prompt "任务内容" > report.md', description: '将最终答案保存到文件；进度与错误写入 stderr' },
       { label: 'dsh trace', description: '列出全部 Agent trace 记录' },
-      { label: 'dsh trace <id|文件>', description: '查看某次会话的 trace 记录' },
+      { label: 'dsh trace <标题|id|文件>', description: '查看某次会话的 trace 记录' },
+      { label: 'dsh cache stat', description: '查看响应缓存条目数与体积（需 config）' },
+      { label: 'dsh preview', description: '离线目检输出效果（合成数据，零网络零模型）' },
     ]),
     ...renderSection('Commands', [
       { label: 'dsh', description: '进入交互式聊天，连续多轮对话' },
       { label: 'dsh prompt <text>', description: '执行一次任务，输出答案后退出' },
-      { label: 'dsh trace', description: '列出全部 Agent trace 记录' },
-      { label: 'dsh trace <id|文件>', description: '查看某次会话的 trace 记录' },
+      { label: 'dsh continue <id>', description: '从 trace 恢复到某次会话继续对话' },
+      { label: 'dsh trace', description: '列出 trace（新会话默认名 session_N，首轮后 AI 自动改题）' },
+      { label: 'dsh trace <标题|id|文件>', description: '查看某次会话的 trace 记录' },
+      { label: 'dsh trace rename <目标> <新标题>', description: '给会话命名（追加 meta；手改名优先于 AI 名）' },
+      { label: 'dsh trace remove <目标> …', description: '删除会话记录与 todo 侧车（不碰 output/ 产物；多目标空格分隔）' },
+      { label: 'dsh cache stat', description: '响应缓存条目数/体积/目录（需 config）' },
+      { label: 'dsh cache clear', description: '清空响应缓存目录下的全部条目（需 config）' },
+      { label: 'dsh preview [block]', description: '渲染管线目检：缺省模拟流式节奏；block 一次性输出（即 `dsh prompt` 形态）' },
     ]),
     ...renderSection('Arguments', [
       { label: '<text>', description: '单次任务的完整任务内容；命令为 prompt 时必填' },
-      { label: 'dsh trace <id|文件>', description: '查看某次会话的 trace 记录' },
-      { label: 'dsh continue <id>', description: '从 trace 恢复到某次会话继续对话' },
+      { label: '<目标>', description: '会话定位：文件路径 > 会话 ID > 标题（同名歧义拒绝并列候选）' },
+      { label: '<新标题>', description: 'rename 用；含空格请引号成一段，显示宽不超 40 列' },
     ]),
     ...renderSection('Options', [
       { label: '-h, --help', description: '显示本帮助并退出' },

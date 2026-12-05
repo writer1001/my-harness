@@ -1,9 +1,8 @@
-import { randomUUID } from 'node:crypto';
 import { readFile, readdir, stat } from 'node:fs/promises';
-import { resolve } from 'node:path';
-import type { Message, TokenUsage } from '../types/index.js';
+import { basename, resolve } from 'node:path';
+import type { Message } from '../types/index.js';
 import type { TodoItem } from '../implementations/tools/agent/todo-write-tool.js';
-import type {TraceRecord, TraceRunRecord} from './recorder.js';
+import type { TraceCompactRecord, TraceMetaRecord, TraceRecord, TraceRunRecord } from './recorder.js';
 import { diag } from '../utils/logger.js';
 import { createSummaryMessage } from '../implementations/session/index.js';
 
@@ -15,12 +14,16 @@ export interface TraceListEntry {
   readonly modifiedAt: string;
 }
 
-/** 读 trace 文件；旧记录（无 type）按 run 事件兼容补缺。 */
+/** 读 trace 文件；每行经 Zod 收窄成 meta/run/compact（坏行跳过，形状不符即弃）。 */
 export async function readTraceFile(path: string): Promise<readonly TraceRecord[]> {
   const raw = await readFile(path, 'utf8');
-  return raw.split('\n')
-    .filter((line) => line.trim() !== '')
-    .map((line) => normalizeRecord(JSON.parse(line)));
+  const records: TraceRecord[] = [];
+  for (const line of raw.split('\n')) {
+    if (line.trim() === '') {continue;}
+    const parsed = parseTraceLine(line);
+    if (parsed !== undefined) {records.push(parsed);}
+  }
+  return records;
 }
 
 export async function listTraces(outputDir = 'traces'): Promise<readonly TraceListEntry[]> {
@@ -36,7 +39,6 @@ export async function listTraces(outputDir = 'traces'): Promise<readonly TraceLi
     try {
       const records = await readTraceFile(filePath);
       if (records.length === 0) {continue;}
-      const firstRun = records.find((r) => r.type === 'run');
       const userMessages = records.reduce(
         (count, r) => (r.type === 'run' ? count + r.messages.filter((m) => m.role === 'user').length : count),
         0,
@@ -44,7 +46,8 @@ export async function listTraces(outputDir = 'traces'): Promise<readonly TraceLi
       const info = await stat(filePath);
       entries.push({
         sessionId: name.slice(0, -('.jsonl'.length)),
-        title: summarizeTitle(firstRun?.type === 'run' ? firstRun.input : ''),
+        // 标题取最后一条 meta（default→auto→manual 的覆盖链），无 meta 回退 sessionId。
+        title: latestTitle(records) ?? name.slice(0, -('.jsonl'.length)),
         filePath,
         userMessages,
         modifiedAt: info.mtime.toISOString(),
@@ -57,17 +60,61 @@ export async function listTraces(outputDir = 'traces'): Promise<readonly TraceLi
   return entries;
 }
 
-/** 重放整份日志得到窗口历史：run 追加、compact 用摘要替换旧消息。 */
+/** 会话标题：最后一条 meta 事件的 title；没有 meta 返回 undefined。 */
+export function latestTitle(records: readonly TraceRecord[]): string | undefined {
+  let title: string | undefined;
+  for (const record of records) {
+    if (record.type === 'meta') {title = record.title;}
+  }
+  return title;
+}
+
+/**
+ * 把用户给的「文件路径 / 会话 ID / 标题」解析成会话 ID。
+ * 优先级固定，避免歧义：
+ *   ① .jsonl 结尾 → 视为路径，取文件名（去后缀）；
+ *   ② 存在同名 <outputDir>/<x>.jsonl → 视为会话 ID；
+ *   ③ 否则按标题匹配，唯一命中才返回（多命中返回歧义标记，由调用方报告）。
+ * 返回 null = 未找到；返回 { ambiguous: true } = 标题歧义。
+ */
+export type TraceTarget
+  = { readonly kind: 'id'; readonly sessionId: string; readonly filePath: string }
+  | { readonly kind: 'ambiguous'; readonly candidates: readonly string[] }
+  | null;
+
+export async function resolveTraceTarget(target: string, outputDir = 'traces'): Promise<TraceTarget> {
+  if (target.endsWith('.jsonl')) {
+    const filePath = resolveTracePath(target, outputDir);
+    return { kind: 'id', sessionId: basename(filePath, '.jsonl'), filePath };
+  }
+  const byId = resolveTracePath(target, outputDir);
+  try {
+    await stat(byId);
+    return { kind: 'id', sessionId: target, filePath: byId };
+  } catch {/* 不是 ID，继续按标题找 */}
+
+  const entries = await listTraces(outputDir);
+  const hits = entries.filter((entry) => entry.title === target);
+  if (hits.length === 1) {
+    const only = hits[0];
+    if (only !== undefined) {return { kind: 'id', sessionId: only.sessionId, filePath: only.filePath };}
+  }
+  if (hits.length > 1) {return { kind: 'ambiguous', candidates: hits.map((h) => h.sessionId) };}
+  return null;
+}
+
+/** 重放整份日志得到窗口历史：run 追加、compact 用摘要替换旧消息、meta 不参与消息。 */
 export function replayHistory(records: readonly TraceRecord[]): Message[] {
   const history: Message[] = [];
   for (const record of records) {
     if (record.type === 'run') {
       history.push(...record.messages);
-    } else {
+    } else if (record.type === 'compact') {
       const recent = history.slice(-record.keepRecent);
       history.splice(0);
       history.push(createSummaryMessage(record.summary), ...recent);
     }
+    // meta：只是标题声明，不进窗口。
   }
   return history;
 }
@@ -83,7 +130,7 @@ export function lastRunProfile(records: readonly TraceRecord[]): string | undefi
   return undefined;
 }
 
-/** 提取全部 assistant 消息（跳 compact，供 replay 测试）。 */
+/** 提取全部 assistant 消息（跳 compact/meta，供 replay 测试）。 */
 export function extractAssistantTurns(records: readonly TraceRecord[]): Message[] {
   const turns: Message[] = [];
   for (const record of records) {
@@ -107,36 +154,40 @@ export function resolveTracePath(sessionID: string, outputDir = 'traces'): strin
 /** 读 todo 清单（continue 恢复用）；不存在返回 undefined。 */
 export async function readTodos(outputDir: string, sessionId: string): Promise<readonly TodoItem[] | undefined> {
   try {
-    const raw = await readFile(resolve(outputDir, 'session', `${sessionId}.todo.json`), 'utf8');
+    const raw = await readFile(resolve(outputDir, 'todo', `${sessionId}.todo.json`), 'utf8');
     return JSON.parse(raw) as TodoItem[];
   } catch {
     return undefined;
   }
 }
 
-/** 旧记录（无 type 字段）→ run 事件，补缺字段。 */
-function normalizeRecord(raw: unknown): TraceRecord {
-  if (typeof raw === 'object' && raw !== null && 'type' in raw) {
-    return raw as TraceRecord;
+/**
+ * 单行 → TraceRecord：以 type 判别字段收窄。缺 type 或类型未知即视为不可用（返回 undefined 跳过），
+ * 字段不全的记录同样丢弃——宁缺勿错，坏行不该污染整份历史（旧版本回填逻辑已移除，不向后兼容）。
+ */
+function parseTraceLine(line: string): TraceRecord | undefined {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(line);
+  } catch {
+    return undefined; // 写了一半的坏行
   }
-  const run = (raw ?? {}) as Partial<TraceRunRecord> & { messages?: Message[]; usage?: TokenUsage };
-  return {
-    type: 'run',
-    sessionId: run.sessionId ?? '',
-    profileName: run.profileName ?? '',
-    startedAt: run.startedAt ?? '',
-    endedAt: run.endedAt ?? '',
-    input: run.input ?? '',
-    turns: run.turns ?? 0,
-    finishReason: run.finishReason ?? 'stop',
-    toolCallsCount: run.toolCallsCount ?? 0,
-    ...(run.usage !== undefined ? { usage: run.usage } : {}),
-    ...(run.error !== undefined ? { error: run.error } : {}),
-    messages: run.messages ?? [],
-  };
-}
-
-function summarizeTitle(text: string): string {
-  const joined = text.replace(/\s+/g, ' ').trim();
-  return joined.length > 30 ? `${joined.slice(0, 30)}…` : joined;
+  if (typeof raw !== 'object' || raw === null || !('type' in raw)) {return undefined;}
+  const record = raw as Record<string, unknown>;
+  switch (record['type']) {
+    case 'meta':
+      return typeof record['title'] === 'string' && typeof record['sessionId'] === 'string'
+        ? record as unknown as TraceMetaRecord
+        : undefined;
+    case 'run':
+      return Array.isArray(record['messages']) && typeof record['sessionId'] === 'string'
+        ? record as unknown as TraceRunRecord
+        : undefined;
+    case 'compact':
+      return typeof record['summary'] === 'string' && typeof record['keepRecent'] === 'number'
+        ? record as unknown as TraceCompactRecord
+        : undefined;
+    default:
+      return undefined;
+  }
 }

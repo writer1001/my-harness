@@ -40,6 +40,9 @@ export const userConfigSchema = z.object({
     temperature: z.number().min(0),
     topP: z.number().min(0),
     maxTokens: z.number().int().positive(),
+    // 折叠投影：发送时保留全文的最近工具轮数；0=关闭（旧行为：工具结果永久全文驻留）。
+    toolFreshTurns: z.number().int().min(0).default(1)
+      .describe('缺省 1：只保最近一轮工具结果全文，更早的折叠为 stub（确定性重算，史实仍存全量）'),
   }),
   search: z.object({
     apiKey: z.string().min(1).describe('检索 API Key（Tavily；免费额度见 tavily.com）'),
@@ -48,6 +51,10 @@ export const userConfigSchema = z.object({
   crawl: z.object({
     robots: robotsPolicySchema.describe('robots.txt：respect=遵守（含 Crawl-delay）；ignore=个人使用跳过检查'),
     cookiesPath: z.string().min(1).optional().describe('Netscape 格式 cookies 文件路径（相对项目根），web-render 登录态自动注入'),
+  }).optional(),
+  /** trace 行为（可整块省略）：新会话默认名 session_N；autoTitle 控制首轮后 AI 是否自动改标题 */
+  trace: z.object({
+    autoTitle: z.boolean().default(true).describe('首轮结束后用小调用给会话起标题（默认开）；关闭则保留 session_N 默认名'),
   }).optional(),
   /** 网络响应缓存（可整块省略，省略=开启且取下列默认值；关闭请写 enabled: false） */
   cache: cacheConfigSchema.extend({

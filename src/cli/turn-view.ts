@@ -3,8 +3,20 @@
  *
  * 消费 AgentLoop 的结构化事件，渲染成"每轮一行、工具行缩进挂靠"的进度视图：
  * 轮次号、模型耗时与 token、每个工具的参数摘要（搜索词/域名/文件名）、用时与体量。
- * 约定：只用缩进层级与颜色区分结构，不加框线字符——终端宽度可变、自动换行时
- * 对齐用的装饰字符会碎；颜色在管道/重定向场景由 logger 的 isTTY 门控自动退化为纯文本。
+ * 约定：只用缩进层级与颜色区分结构，不加框线字符以应对终端宽度可变、自动换行时
+ * 对齐用的装饰字符碎；颜色在管道/重定向场景由 logger 的 isTTY 门控自动退化为纯文本。
+ *
+ * 配色规范（全仓播报通用，调色板定义在 utils/logger）——颜色必须携带语义，每行 ≤3 色：
+ *   teal   结构锚点：轮次标记、发言者标记、logo（brand 色宁缺毋滥）
+ *   slate  周边注脚：耗时/token/体量/会话ID（非真彩环境退回 dim，层次不变）
+ *   green  成功/收敛：✓、"最终回答"
+ *   amber  进行中/临界：工具参数摘要（"正在干什么"）、轮次上限、诊断标签
+ *   rose   失败：✗、错误文案
+ *   orchid 会话元信息：上下文播报、标题
+ *   sky    中性计数："N 个工具调用"这类非成败非注脚的统计
+ * 禁用：cream/sun/salmon/coral/mint/steel——存在是为补齐色相环，不是到处可用。
+ * 例外：代码围栏内的语法高亮用 marked-terminal 默认主题（蓝关键字/青数字等），
+ * 那是内容级的自成体系语义，不占用也不受限于本 UI 调色板。
  */
 import type { AgentEvent, AgentRunResult } from '../core/agent-loop/index.js';
 import { formatBytes } from '../utils/format.js';
@@ -24,7 +36,7 @@ export interface TurnViewer {
 
 /**
  * @param preBreak 写行前的协调钩子：若 stdout 正开着未收尾的流式正文，先补换行——
- *                 stderr 播报不得挤进答案末行（两流交织由呈现组统一处置）。默认空操作。
+ * stderr 播报不得挤进答案末行（两流交织由呈现组统一处置）。默认空操作。
  */
 export function createTurnViewer(preBreak: () => void = () => {}): TurnViewer {
   const line = (text: string): void => { preBreak(); writeLine(text); };
@@ -35,12 +47,12 @@ export function createTurnViewer(preBreak: () => void = () => {}): TurnViewer {
     onEvent(event: AgentEvent): void {
       if (event.type === 'llm-done') {
         const tokens = event.usage !== undefined
-          ? ` ${stderrStyle.dim(`↑${formatTokens(event.usage.promptTokens)} ↓${formatTokens(event.usage.completionTokens)}`)}`
+          ? ` ${stderrStyle.slate(`↑${formatTokens(event.usage.promptTokens)} ↓${formatTokens(event.usage.completionTokens)}`)}`
           : '';
         const outcome = event.toolCallCount > 0
-          ? `${stderrStyle.cyan(`${event.toolCallCount} 个工具调用`)}`
-          : stderrStyle.dim('最终回答');
-        line(`${stderrStyle.cyan(`▸ 轮 ${event.turn}`)}${tokens} ${stderrStyle.dim(fmtMs(event.ms))} ${outcome}`);
+          ? stderrStyle.sky(`${event.toolCallCount} 个工具调用`)
+          : stderrStyle.green('最终回答');
+        line(`${stderrStyle.teal(`▸ 轮 ${event.turn}`)}${tokens} ${stderrStyle.slate(fmtMs(event.ms))} ${outcome}`);
         return;
       }
       if (event.type === 'tool-start') {
@@ -52,17 +64,18 @@ export function createTurnViewer(preBreak: () => void = () => {}): TurnViewer {
       pending = undefined;
       const label = info?.label ?? '';
       const ms = event.ms > 0 ? event.ms : (info !== undefined ? Date.now() - info.start : 0);
-      const mark = event.ok ? stderrStyle.green('✓') : stderrStyle.red('✗');
-      const size = event.ok && event.bytes > 0 ? ` ${stderrStyle.dim(formatBytes(event.bytes))}` : '';
-      const head = `  ${stderrStyle.bold(event.name)}${label !== '' ? ` ${stderrStyle.yellow(label)}` : ''}`
-        + ` ${stderrStyle.dim(fmtMs(ms))} ${mark}${size}`;
+      const mark = event.ok ? stderrStyle.green('✓') : stderrStyle.rose('✗');
+      const size = event.ok && event.bytes > 0 ? ` ${stderrStyle.slate(formatBytes(event.bytes))}` : '';
+      // 工具名加粗不上色（锚点靠字重），"在干什么"的 label 才是琥珀（进行中语义）。
+      const head = `  ${stderrStyle.bold(event.name)}${label !== '' ? ` ${stderrStyle.amber(label)}` : ''}`
+        + ` ${stderrStyle.slate(fmtMs(ms))} ${mark}${size}`;
       line(!event.ok && event.error !== undefined
-        ? `${head} ${stderrStyle.red(truncate(event.error, ERROR_MAX))}`
+        ? `${head} ${stderrStyle.rose(truncate(event.error, ERROR_MAX))}`
         : head);
     },
 
     note(text: string): void {
-      line(`${stderrStyle.magenta('· 上下文')} ${stderrStyle.dim(text)}`);
+      line(`${stderrStyle.orchid('· 上下文')} ${stderrStyle.slate(text)}`);
     },
 
     finish(result: AgentRunResult, elapsedMs: number): void {
@@ -71,18 +84,18 @@ export function createTurnViewer(preBreak: () => void = () => {}): TurnViewer {
   };
 }
 
-/** 总结行（导出便于单测）：收敛绿、到轮次上限黄、失败红。 */
+/** 总结行（导出便于单测）：收敛绿、轮次上限琥珀、失败玫红；数据段石板灰。 */
 export function summaryLine(result: AgentRunResult, elapsedMs: number): string {
   const stats = `${result.turns} 轮 · ${result.toolCallsCount} 次工具 · ${fmtMs(elapsedMs)}`
     + (result.usage !== undefined
       ? ` · ↑${formatTokens(result.usage.promptTokens)} ↓${formatTokens(result.usage.completionTokens)}`
       : '');
   const icon = result.finishReason === 'stop' ? stderrStyle.green('✓ 完成')
-    : result.finishReason === 'max_turns' ? stderrStyle.yellow('⚠ 轮次上限')
-      : stderrStyle.red('✗ 失败');
-  const line = `${icon} ${stderrStyle.dim(stats)}`;
+    : result.finishReason === 'max_turns' ? stderrStyle.amber('⚠ 轮次上限')
+      : stderrStyle.rose('✗ 失败');
+  const line = `${icon} ${stderrStyle.slate(stats)}`;
   return result.finishReason === 'error' && result.error !== undefined
-    ? `${line} ${stderrStyle.red(truncate(result.error, ERROR_MAX))}`
+    ? `${line} ${stderrStyle.rose(truncate(result.error, ERROR_MAX))}`
     : line;
 }
 

@@ -5,6 +5,7 @@
 | 文件 | 职责 |
 |---|---|
 | `agent-loop.ts` | AgentLoop.run（阻塞）/ runStream（流式） |
+| `fold.ts` | projectForModel：发送期折叠投影（旧工具结果→stub，确定性纯函数） |
 | `messages.ts` | 纯函数：循环事件投影成 Message |
 | `compact.ts` | compactSession：独立压缩函数 |
 | `index.ts` | 对外出口 |
@@ -18,5 +19,12 @@
   同时以 tool-result 事件（ok=false + error）播报给呈现层。
 - `compactSession(session, llm, config)` 返回 `{ changed, usage, error? }`；摘要用量由调用方并入本轮，
   失败原因仅交调用方播报（压缩在循环外）。
+- 折叠投影（`freshTurns`，<=0 关闭）：每次发送前把超过新鲜窗口的工具结果换成 stub
+  （元信息+首段引文+按来源分级的重取指引）。三条纪律：**只作用于发送**（Session/Trace
+  仍存全量）、**确定性**（stub 是原消息的纯函数，跨进程重放字节一致，前缀缓存只在
+  新鲜窗口边界处分叉）、**只动 tool_result 正文**（role/toolCallId 保留，wire 合法）。
+  末次发送的折叠 id 随 AgentRunResult.folded 上报（调用方落 trace 作"模型所见"水位）。
+  compact 管"轮间语义压缩"，fold 管"轮内体量纪律"，两者正交。
 
-易错点：工具失败不「回喂」；把压缩塞进 AgentLoop。
+易错点：工具失败不「回喂」；把压缩塞进 AgentLoop；把折叠写回 Session（污染史实）；
+折叠用时钟/随机量破坏确定性。

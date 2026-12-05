@@ -1,9 +1,18 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { normalizeUrl, SiteCrawlTool } from '../src/implementations/tools/web/site-crawl-tool.js';
+import { FetchTool } from '../src/implementations/tools/web/fetch-tool.js';
+import { ResponseCache } from '../src/implementations/cache/response-cache.js';
 
 const ctx = { sessionId: 'test' };
+const tempDirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
 
 /** 记录每个路径被请求的次数——去重与"禁入不发请求"都靠它断言。 */
 const hits = new Map<string, number>();
@@ -53,8 +62,8 @@ afterAll(async () => {
   await new Promise<void>((r) => server.close(() => r()));
 });
 
-function tool(): SiteCrawlTool {
-  return new SiteCrawlTool({ allowPrivate: true, robotsDefault: 'respect', timeoutMs: 30_000 });
+function tool(cache?: ResponseCache): SiteCrawlTool {
+  return new SiteCrawlTool({ allowPrivate: true, robotsDefault: 'respect', timeoutMs: 30_000, ...(cache !== undefined ? { cache } : {}) });
 }
 
 describe('normalizeUrl（纯函数）', () => {
@@ -146,5 +155,28 @@ describe('SiteCrawlTool（本地爬取循环）', () => {
 
   it('坏参数：非 http 起始被拒', async () => {
     expect((await tool().execute({ url: 'file:///etc/passwd' }, ctx)).ok).toBe(false);
+  });
+
+  it('逐页写入本地缓存，且键与 web-fetch 无头请求完全互操作（折叠后单页零网络重取）', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'myharness-crawlcache-'));
+    tempDirs.push(dir);
+    const cache = new ResponseCache({ enabled: true, ttlMs: 60_000, maxEntries: 50, maxBytes: 10_000_000, dir });
+    await tool(cache).execute({ url: `${origin}/b`, delay_ms: 0 }, ctx);
+
+    const key = ResponseCache.key('web-fetch', [`${origin}/b`, '']);
+    const entry = await cache.entry(key);
+    expect(entry?.body).toContain('PAGE-B');
+
+    // 关键断言：web-fetch 用同一缓存重取时命中，fetchImpl 一旦被调即爆——证明键互操作。
+    const fetcher = new FetchTool({
+      robotsDefault: 'ignore', allowPrivate: true, cache,
+      fetchImpl: (async () => {throw new Error('不该发网络请求');}) as unknown as typeof fetch,
+    });
+    const refetch = await fetcher.execute({ url: `${origin}/b` }, ctx);
+    expect(refetch.ok).toBe(true);
+    if (refetch.ok) {
+      expect(refetch.data).toContain('本地缓存命中');
+      expect(refetch.data).toContain('PAGE-B');
+    }
   });
 });

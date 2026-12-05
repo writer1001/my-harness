@@ -8,10 +8,11 @@
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import { renderWelcome } from './banner.js';
+import { createAnswerRenderer } from './answer.js';
 import { createTurnViewer } from './turn-view.js';
 import { runAndRecord, type BuiltRuntime } from '../app/runtime.js';
-import { startSpinner, stopSpinner, stdoutStyle, writeAnswer, writeRaw } from '../utils/logger.js';
-import { MarkdownStreamRenderer, renderMarkdown } from '../utils/markdown.js';
+import { startSpinner, stopSpinner, stdoutStyle, writeAnswer } from '../utils/logger.js';
+import { renderMarkdown } from '../utils/markdown.js';
 
 /** 一次性任务（`dsh prompt "…"`）：非流式，跑完一次性渲染答案；失败置退出码。 */
 export async function runPrompt(runtime: BuiltRuntime, text: string): Promise<void> {
@@ -36,13 +37,11 @@ export async function runRepl(runtime: BuiltRuntime): Promise<void> {
     for (;;) {
       let input: string;
       try {
-        input = (await rl.question('you >')).trim();
-      } catch {
-        break;
-      }
+        input = (await rl.question(`${stdoutStyle.bold(stdoutStyle.sky('you > '))}`)).trim();
+      } catch {break;}
 
       if (input === '/exit' || input === '/quit') {
-        writeAnswer('再见。');
+        writeAnswer('再见 (￣▽￣)~☆ ');
         return;
       }
       if (input === '/help') {
@@ -56,7 +55,7 @@ export async function runRepl(runtime: BuiltRuntime): Promise<void> {
       const renderer = createAnswerRenderer();
       const viewer = createTurnViewer(renderer.ensureBreak);
       const turnStart = Date.now();
-      startSpinner('处理中…');
+      startSpinner('处理中 …');
       const result = await runAndRecord(runtime, input, viewer, renderer.onText);
       stopSpinner();
 
@@ -70,49 +69,6 @@ export async function runRepl(runtime: BuiltRuntime): Promise<void> {
   } finally {
     rl.close();
   }
-}
-
-function createAnswerRenderer(): {
-  onText: (delta: string) => void;
-  finish: () => void;
-  /** 若 stdout 正文行开着未收尾则补换行；供 stderr 播报前协调两流。 */
-  ensureBreak: () => void;
-} {
-  const stream = new MarkdownStreamRenderer();
-  let started = false;
-  let open = false; // 正开着 agent 输出行（已写内容但未尾随换行）
-  const begin = (): void => {
-    if (started) {return;}
-    stopSpinner();
-    writeRaw(`${stdoutStyle.bold(stdoutStyle.green('agent>'))} `);
-    started = true;
-  };
-  return {
-    onText(delta: string): void {
-      const output = stream.push(delta);
-      if (output === '') {return;}
-      begin();
-      writeRaw(output);
-      open = true;
-    },
-    ensureBreak(): void {
-      if (!open) {return;}
-      writeRaw('\n');
-      open = false;
-    },
-    finish(): void {
-      const rest = stream.flush();
-      if (rest !== '') {
-        begin();
-        writeRaw(rest);
-        open = true;
-      }
-      if (open) {
-        writeRaw('\n');
-        open = false;
-      }
-    },
-  };
 }
 
 function renderSessionHelp(): void {

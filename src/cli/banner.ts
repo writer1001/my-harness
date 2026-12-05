@@ -27,7 +27,7 @@ const LOGO: readonly string[] = [
   ' ██████      ██████   ██    ██',
 ];
 
-/** 渲染欢迎框到 stdout。 */
+/** 渲染欢迎框到 stdout（配色守 turn-view 规范：logo 唯一 teal 大块，框线/注脚 slate，信息不上色）。 */
 export function renderWelcome(info: WelcomeInfo): void {
   // 右栏：信息（放进框里）
   const infoLines: readonly string[] = [
@@ -39,18 +39,19 @@ export function renderWelcome(info: WelcomeInfo): void {
   ];
   const infoWidth = infoLines.reduce((max, line) => Math.max(max, displayWidth(line)), 0);
   const infoBar = '─'.repeat(infoWidth + 2);
+  // 框线用石板灰：边界是容器不是内容。
   const boxedInfo: readonly string[] = [
-    `╭${infoBar}╮`,
-    ...infoLines.map((line) => `│ ${padDisplay(line, infoWidth)} │`),
-    `╰${infoBar}╯`,
+    stdoutStyle.slate(`╭${infoBar}╮`),
+    ...infoLines.map((line) => `${stdoutStyle.slate('│')} ${padDisplay(line, infoWidth)} ${stdoutStyle.slate('│')}`),
+    stdoutStyle.slate(`╰${infoBar}╯`),
   ];
 
-  // 左栏 logo 与右栏并排，顶部对齐。
+  // 左栏 logo 与右栏并排，顶部对齐；logo 是整屏唯一的 brand 色块。
   const logoWidth = LOGO.reduce((max, line) => Math.max(max, displayWidth(line)), 0);
   const gap = 4;
   const rows = Math.max(LOGO.length, boxedInfo.length);
   for (let index = 0; index < rows; index += 1) {
-    const left = LOGO[index] ?? '';
+    const left = stdoutStyle.teal(LOGO[index] ?? '');
     const right = boxedInfo[index] ?? '';
     writeAnswer(`${padDisplay(left, logoWidth)}${' '.repeat(gap)}${right}`);
   }

@@ -37,6 +37,9 @@ pnpm exec playwright install chromium   # 可选：web-render 动态页需要（
   // 爬取行为（可省略，省略=respect）：robots 是否遵守站点声明；cookiesPath 为登录态文件
   "crawl": { "robots": "respect", "cookiesPath": "input/cookies.txt" },
 
+  // trace 行为（可省略，省略=开启）：首轮结束后 AI 自动给会话起标题（关闭则保留 session_N 默认名）
+  "trace": { "autoTitle": true },
+
   // 响应缓存（可省略=开启：6h / 500 条 / 64MB / .cache/web）
   "cache": { "enabled": true, "ttlHours": 6, "maxEntries": 500, "maxMb": 64, "dir": ".cache/web" },
 
@@ -48,8 +51,13 @@ pnpm exec playwright install chromium   # 可选：web-render 动态页需要（
 ```sh
 pnpm dsh                           # 交互式对话
 pnpm dsh prompt "任务内容"          # 单次任务，答完退出
-pnpm dsh trace                     # 列出 trace（标题/会话ID/对话数/时间）
+pnpm dsh preview                   # 离线目检输出效果（合成数据，零网络零模型；`preview block` 一次性）
+pnpm dsh trace                     # 列出 trace（默认名 session_N，首轮后 AI 自动改题）
 pnpm dsh trace <标题|ID|文件>       # 查看记录
+pnpm dsh trace rename <目标> <新标题>  # 手改名（优先于 AI 名；含空格请引号）
+pnpm dsh trace remove <目标> ...    # 删会话记录与 todo 侧车（不碰 output/ 产物）
+pnpm dsh cache stat                # 响应缓存条目数/体积（需 config）
+pnpm dsh cache clear               # 清空响应缓存（需 config）
 pnpm dsh continue <会话ID>          # 从 trace 重放恢复某会话继续对话
 pnpm dsh --help                    # 帮助
 ```
@@ -62,22 +70,30 @@ pnpm dsh --help                    # 帮助
 |---|---|---|
 | `help` | 打印帮助 | 否 |
 | `error` | stderr 报错，退出码 1 | 否 |
-| `trace` | 读 trace（列表/查看） | 否 |
-| `prompt` | 装配后跑一次任务 | 是 |
+| `preview` (stream/block) | 渲染管线目检（同一套组件，合成数据） | 否 |
+| `trace` (list/show/rename/remove) | 读追写 trace 文件（rename/remove 追加 meta/删文件，不碰产物） | 否（目录由 `--outputdir` 定） |
+| `cache` (stat/clear) | 响应缓存查看/清理（只删缓存目录内 *.json） | **是**（缓存目录由 config 定） |
+| `prompt` | 装配后跑一次任务（首轮后 AI 命名） | 是 |
 | `repl` | 装配后进交互 | 是 |
-| `continue` | 重放 trace 后进交互 | 是 |
+| `continue` | 重放 trace 后进交互（不重新命名） | 是 |
 
 ## 3. 一次任务的完整模块流
 
-1. `cli/parse-args.ts`：argv → `CliParseResult`（可辨识联合，6 分支）。
+1. `cli/parse-args.ts`：argv → `CliParseResult`（可辨识联合，8 类分支）。
 2. `config/loader.ts`：读 config.json（JSONC）→ `ResolvedConfig`；`--profile`/`--outputdir` 覆盖。
 3. `app/runtime.ts buildRuntime`（main 只做解析→配置→派发）：注册插件 → `loadPreset(config.profile)`
    → `createLLMProvider × llmProviders` 交给 `LLMProviderRouter` → 建 `Session` + system 消息 → 装配 `AgentLoop`。
-4. `app/runtime.ts runAndRecord`：`compactSession`（超阈值压摘要）→ `agent.run`（追加 user → 循环「问模型 → 执行工具回喂」）。
+4. `app/runtime.ts runAndRecord`：新会话首轮落默认名 session_N → `compactSession`（超阈值压摘要）
+   → `agent.run`（追加 user → 每轮发送前经折叠投影 `projectForModel`：超出新鲜窗口的工具结果替换为 stub，
+   Session/Trace 仍存全量 → 循环「问模型 → 执行工具回喂」）→ 首轮后 AI 命名（autoTitle）。
 5. `trace/recorder.ts`：append 一行 run/compact 事件；`writeTodos` 覆盖写 todo 清单。
 6. `utils/logger.ts`：正文 stdout、诊断 stderr。
 
-交互改 `chatStream` 逐 token；`continue` 经 `readTraceFile` + `replayHistory` 重放整份日志重建窗口（run 追加、compact 替换）。
+交互改 `chatStream` 逐 token；`continue` 经 `readTraceFile` + `replayHistory` 重放整份日志重建窗口（run 追加、compact 替换、meta 只供标题）。
+
+会话命名：新会话首轮先落默认名 `session_N`（定名落盘，删除不扰已存名）；首轮成功后若
+`trace.autoTitle`（缺省开）则 harness 发一次小调用总结 AI 名；`trace rename` 手改名优先。
+定位纪律：文件路径 > 会话 ID > 标题（同名歧义拒绝并列候选）。
 
 ## 4. 模块依赖
 
@@ -111,7 +127,7 @@ zod-to-schema、cookies 等）。
 | `config.json` | 全局配置（核心必填；crawl/cache 可省略；模板 config.example.json） |
 | `test/` | 32+ 测试文件（vitest；随仓库提交，`pnpm test` 跑） |
 | `profiles/` | 角色预设：systemPrompt + tools + 覆盖项 + context |
-| `traces/` | trace JSONL（v2） |
+| `traces/` | trace JSONL（meta/run/compact 三类事件，run 带 folded 折叠水位）；todo 侧车在 `traces/todo/` |
 | `.cache/` | 网络响应缓存（命中不发请求；config cache.dir） |
 | `traces/session/` | todo 清单（continue 恢复用） |
 | `output/` | 产物目录：零散按类型入 `output/<类型>/`，批量入 `output/jobs/<任务>/<类型>/`，账本 `manifest.jsonl` |
@@ -125,7 +141,7 @@ zod-to-schema、cookies 等）。
 |---|---|
 | types | 纯类型契约（含 RobotsPolicyMode / CacheConfig） |
 | utils | 纯函数 + 输出纪律 + 截断/体量口径 |
-| app | 装配与执行记账（runtime） |
+| app | 装配、命名与执行记账（runtime/title） |
 | session | 对话历史窗口 |
 | agent-loop | 编排 + 独立压缩 |
 | llm | wire 翻译 + 工厂 + 路由器 + mock/replay |

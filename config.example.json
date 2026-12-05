@@ -8,9 +8,10 @@
       "supportsVision": false
     }
   ],
-  "defaults": { "maxTurns": 10, "temperature": 0.7, "topP": 1, "maxTokens": 4096 },
+  "defaults": { "maxTurns": 10, "temperature": 0.7, "topP": 1, "maxTokens": 4096, "toolFreshTurns": 1 },
   "search": { "apiKey": "在这里填你的 Tavily Key" },
   "crawl": { "robots": "respect", "cookiesPath": "input/cookies.txt" },
+  "trace": { "autoTitle": true },
   "cache": { "enabled": true, "ttlHours": 6, "maxEntries": 500, "maxMb": 64, "dir": ".cache/web" },
   "profile": "spider",
   "traceDir": "traces"

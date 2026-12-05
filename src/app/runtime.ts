@@ -16,6 +16,7 @@ import { loadPreset, mountBuiltinPlugins, ToolRegistry } from '../preset/index.j
 import { lastRunProfile, readTodos, readTraceFile, replayHistory, resolveTracePath, TraceRecorder } from '../trace/index.js';
 import type { ContextConfig, LLMProvider, Message, TokenUsage, Tool } from '../types/index.js';
 import { mergeUsage } from '../utils/usage.js';
+import { suggestTitle } from './title.js';
 
 export interface BuiltRuntime {
   readonly agent: AgentLoop;
@@ -25,6 +26,10 @@ export interface BuiltRuntime {
   readonly context?: ContextConfig;
   readonly recorder: TraceRecorder;
   readonly info: WelcomeInfo;
+  /** 全新会话（非 continue 恢复）：首轮才落默认名与自动命名。 */
+  readonly newSession: boolean;
+  /** config trace.autoTitle：首轮成功后 AI 自动改标题。 */
+  readonly autoTitle: boolean;
 }
 
 export interface BuildRuntimeOptions {
@@ -76,6 +81,7 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
     const agent = new AgentLoop({
       llm, session, tools: preset.tools,
       maxTurns: preset.maxTurns ?? config.defaults.maxTurns,
+      freshTurns: preset.toolFreshTurns ?? config.defaults.toolFreshTurns,
       modelDefaults: {
         temperature: preset.temperature ?? config.defaults.temperature,
         topP: preset.topP ?? config.defaults.topP,
@@ -88,6 +94,8 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
       ...(todoTool !== undefined ? { todo: todoTool } : {}),
       ...(preset.context !== undefined ? { context: preset.context } : {}),
       recorder: new TraceRecorder({ outputDir: config.traceDir }),
+      newSession: options.restoreSessionId === undefined,
+      autoTitle: config.traceAutoTitle,
       info: {
         model: llm.model,
         preset: preset.name,
@@ -127,6 +135,14 @@ export async function runAndRecord(
 
   const startedAt = Date.now();
   const startSize = runtime.session.size;
+  // 首轮回数判定：窗口里除了 system 没别的 = 本会话尚未写过任何 run（continue 恢复天然跳过）。
+  const firstRun = startSize <= 1;
+
+  // 新会话首轮：先落默认序列名 session_N（先于 run 事件写入，文件首行即身份）。
+  // 定名必须落盘：读取时现算会因删除而集体前移，按名定位会指错对象。
+  if (runtime.newSession && firstRun) {
+    await runtime.recorder.appendMeta(runtime.session.id, await runtime.recorder.nextDefaultTitle(), 'default');
+  }
 
   let result: AgentRunResult;
   try {
@@ -153,10 +169,21 @@ export async function runAndRecord(
     toolCallsCount: result.toolCallsCount,
     ...(usage !== undefined ? { usage } : {}),
     ...(result.error !== undefined ? { error: result.error } : {}),
+    ...(result.folded !== undefined ? { folded: result.folded } : {}),
     messages: runtime.session.getHistory().slice(startSize),
   });
 
   await runtime.recorder.writeTodos(runtime.session.id, runtime.todo?.getTodos() ?? []);
+
+  // 首轮成功且开启 autoTitle：AI 总结标题追加为 meta（覆盖默认名的显示）。
+  // 失败静默保默认名（命名是装饰，不是主流程）；prompt 模式进程退出前 await 完成。
+  if (runtime.newSession && firstRun && runtime.autoTitle && result.finishReason !== 'error' && result.text !== '') {
+    const title = await suggestTitle(runtime.llm, input, result.text);
+    if (title !== undefined) {
+      await runtime.recorder.appendMeta(runtime.session.id, title, 'auto');
+      viewer.note(`会话已自动命名：${title}`);
+    }
+  }
 
   return result;
 }

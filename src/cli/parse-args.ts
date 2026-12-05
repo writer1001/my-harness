@@ -6,7 +6,12 @@
  */
 export type CliParseResult =
   | { readonly type: 'help' }
-  | { readonly type: 'trace'; readonly action: 'list' | 'show'; readonly target?: string; readonly outputDir?: string }
+  | { readonly type: 'preview'; readonly mode: 'stream' | 'block' }
+  | { readonly type: 'trace'; readonly action: 'list'; readonly outputDir?: string }
+  | { readonly type: 'trace'; readonly action: 'show'; readonly target: string; readonly outputDir?: string }
+  | { readonly type: 'trace'; readonly action: 'rename'; readonly target: string; readonly newTitle: string; readonly outputDir?: string }
+  | { readonly type: 'trace'; readonly action: 'remove'; readonly targets: readonly string[]; readonly outputDir?: string }
+  | { readonly type: 'cache'; readonly action: 'stat' | 'clear'; readonly configPath?: string }
   | { readonly type: 'error'; readonly message: string }
   | { readonly type: 'repl'; readonly configPath?: string; readonly profile?: string; readonly outputDir?: string }
   | { readonly type: 'prompt'; readonly text: string; readonly configPath?: string; readonly profile?: string; readonly outputDir?: string }
@@ -83,16 +88,57 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
     };
   }
 
-  // 子命令 trace：有第二个位置参数 = 查看某个，没有 = 列出全部。
+  // 子命令 preview：输出效果目检（合成数据，不需配置；`preview block` 切一次性模式）。
+  if (command === 'preview') {
+    const sub = positionals[1];
+    if (sub === undefined) {return { type: 'preview', mode: 'stream' };}
+    if (sub === 'block') {return { type: 'preview', mode: 'block' };}
+    return { type: 'error', message: 'preview 只认一个可选参数：block（缺省=流式节奏）' };
+  }
+
+  // 子命令 trace：list / show / rename / remove。
+  // rename/remove 为保留词：标题恰为它们时用 ID/文件路径定位（开发阶段接受此取舍，换取无歧义解析）。
   if (command === 'trace') {
-    const target = positionals[1];
-    if (target === undefined) {
-      return { type: 'trace', action: 'list', ...(outputDir !== undefined ? { outputDir } : {}) };
+    const withDir = <T extends object>(rest: T): T & { outputDir?: string } => outputDir !== undefined ? { ...rest, outputDir } : rest;
+    const second = positionals[1];
+    if (second === undefined) {return withDir({ type: 'trace', action: 'list' } as const);}
+
+    if (second === 'rename') {
+      const target = positionals[2];
+      const newTitle = positionals[3];
+      if (target === undefined || newTitle === undefined) {
+        return { type: 'error', message: 'trace rename 需要 <标题|ID|文件> 与 <新标题>（含空格请引号成一段）' };
+      }
+      if (positionals.length > 4) {
+        return { type: 'error', message: 'trace rename 的新标题只接受一个参数（含空格请引号）' };
+      }
+      return withDir({ type: 'trace', action: 'rename', target, newTitle } as const);
     }
+
+    if (second === 'remove') {
+      const targets = positionals.slice(2);
+      if (targets.length === 0) {
+        return { type: 'error', message: 'trace remove 需要至少一个目标（空格分隔多个）' };
+      }
+      return withDir({ type: 'trace', action: 'remove', targets } as const);
+    }
+
     if (positionals.length > 2) {
-      return { type: 'error', message: 'trace 命令最多接受一个目标参数' };
+      return { type: 'error', message: 'trace 查看只接受一个目标参数' };
     }
-    return { type: 'trace', action: 'show', target, ...(outputDir !== undefined ? { outputDir } : {}) };
+    return withDir({ type: 'trace', action: 'show', target: second } as const);
+  }
+
+  // 子命令 cache：响应缓存的查看与清理（需 config：缓存目录由它定）。
+  if (command === 'cache') {
+    const action = positionals[1];
+    if (action !== 'stat' && action !== 'clear') {
+      return { type: 'error', message: 'cache 子命令只认 stat / clear' };
+    }
+    return {
+      type: 'cache', action,
+      ...(configPath !== undefined ? { configPath } : {}),
+    };
   }
 
   // 子命令 continue：恢复某次会话继续对话；第二个位置参数是会话 ID（必填）。

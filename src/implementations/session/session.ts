@@ -17,7 +17,7 @@ export interface SessionOptions {
 }
 
 export class Session {
-  /** 会话稳定标识：用于工具上下文、trace 文件命名。 */
+  /** 会话的稳定标识：用于工具上下文、trace 文件命名。 */
   readonly id: string;
 
   /** 窗口本体；private，外界只能经 append / getHistory / compact 访问。 */

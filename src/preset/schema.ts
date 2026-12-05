@@ -13,6 +13,7 @@ export const presetConfigSchema = z.object({
   temperature: z.number().min(0).optional(),
   topP: z.number().min(0).optional(),
   maxTokens: z.number().int().positive().optional(),
+  toolFreshTurns: z.number().int().min(0).optional().describe('覆盖 config.defaults.toolFreshTurns（折叠投影轮数）'),
   /** 上下文压缩配置；缺省不压缩 */
   context: z.object({
     enabled: z.boolean().optional(),

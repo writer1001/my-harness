@@ -1,4 +1,4 @@
-import { appendFile, mkdir, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { Message, TokenUsage } from '../types/index.js';
 import type { TodoItem } from '../implementations/tools/agent/todo-write-tool.js';
@@ -17,6 +17,8 @@ export interface TraceRunRecord {
   readonly toolCallsCount: number;
   readonly usage?: TokenUsage;
   readonly error?: string;
+  /** 末次发送被折叠的 toolCallId 水位（"模型所见"审计；投影本身是确定性重算，不靠它恢复）。 */
+  readonly folded?: readonly string[];
   readonly messages: readonly Message[];
 }
 
@@ -28,8 +30,23 @@ export interface TraceCompactRecord {
   readonly usage?: TokenUsage;
 }
 
-/** trace 的一条记录：run 或 compact（同一份聊天记录，混合追加）。 */
-export type TraceRecord = TraceRunRecord | TraceCompactRecord;
+/** 标题的来源：default=session_N 占位；auto=AI 首轮生成；manual=用户 rename。 */
+export type TraceTitleOrigin = 'default' | 'auto' | 'manual';
+
+/** meta 事件：会话标题的一条声明。文件只追加，改名=追加新 meta；读取方取**最后一条**生效。 */
+export interface TraceMetaRecord {
+  readonly type: 'meta';
+  readonly sessionId: string;
+  readonly title: string;
+  readonly at: string;
+  readonly origin: TraceTitleOrigin;
+}
+
+/** trace 的一条记录：meta / run / compact（同一份聊天日志，混合追加）。 */
+export type TraceRecord = TraceMetaRecord | TraceRunRecord | TraceCompactRecord;
+
+/** 默认序列名（未命名会话的占位形态），序号分配据此匹配。 */
+export const DEFAULT_TITLE_RE = /^session_(\d+)$/;
 
 export interface TraceRecorderOptions {
   readonly outputDir?: string;
@@ -56,10 +73,46 @@ export class TraceRecorder {
     await this.append(sessionId, { type: 'compact', summary, keepRecent, ...(usage !== undefined ? { usage } : {}) });
   }
 
-  /** 覆盖写 todo 当前清单（几十字节，覆盖无妨）。 */
+  /** 追加一条 meta（标题声明）；default 名在新会话首轮开写时落定。 */
+  async appendMeta(sessionId: string, title: string, origin: TraceTitleOrigin): Promise<void> {
+    await this.append(sessionId, { type: 'meta', sessionId, title, at: new Date().toISOString(), origin });
+  }
+
+  /**
+   * 分配下一个默认序列名 session_N：N = 各文件里已出现默认名的最大序号 +1。
+   * 定名必须**落盘**而非读取时现算——否则删掉 session_1 后所有会话显示名集体前移，
+   * 按名定位会指错。两进程同刻开新会话才可能撞名（自用场景接受，不做锁）。
+   */
+  async nextDefaultTitle(): Promise<string> {
+    let max = 0;
+    let names: string[];
+    try {
+      names = (await readdir(this.outputDir)).filter((name) => name.endsWith('.jsonl'));
+    } catch {return 'session_1';} // 目录不存在 = 全新环境
+    for (const name of names) {
+      let raw: string;
+      try {raw = await readFile(resolve(this.outputDir, name), 'utf8');}
+      catch {continue;} // 读不到的文件不占序号
+      // 直接对序列化形态做全局匹配（JSON.stringify 的键序与引号固定），免逐行 parse。
+      for (const hit of raw.matchAll(/"title":"(session_\d+)"/g)) {
+        const n = Number(DEFAULT_TITLE_RE.exec(hit[1] ?? '')?.[1]);
+        if (Number.isFinite(n) && n > max) {max = n;}
+      }
+    }
+    return `session_${max + 1}`;
+  }
+
+  /** 删除一个会话：trace 文件 + todo 侧车一起走；产物（output/）刻意不碰——账本归账本。 */
+  async removeTrace(sessionId: string): Promise<void> {
+    await rm(this.fileFor(sessionId), { force: true });
+    await rm(this.todoPath(sessionId), { force: true });
+  }
+
+  /** 覆盖写 todo 当前清单（几十字节，覆盖无妨）。目录 traces/todo/——侧车不是会话本体，
+   * 目录名故意不与 traces/<id>.jsonl（会话文件）混淆。 */
   async writeTodos(sessionId: string, todos: readonly TodoItem[]): Promise<void> {
     try {
-      await mkdir(resolve(this.outputDir, 'session'), { recursive: true });
+      await mkdir(resolve(this.outputDir, 'todo'), { recursive: true });
       await writeFile(this.todoPath(sessionId), `${JSON.stringify(todos)}\n`, 'utf8');
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -79,6 +132,6 @@ export class TraceRecorder {
   }
 
   private todoPath(sessionId: string): string {
-    return resolve(this.outputDir, 'session', `${sessionId}.todo.json`);
+    return resolve(this.outputDir, 'todo', `${sessionId}.todo.json`);
   }
 }

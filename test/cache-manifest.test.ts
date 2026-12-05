@@ -1,4 +1,4 @@
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -83,6 +83,27 @@ describe('ResponseCache', () => {
     const dir = '/tmp/whatever';
     expect(ResponseCache.fromConfig({ enabled: false, ttlMs: 1, maxEntries: 1, maxBytes: 1, dir })).toBeUndefined();
     expect(ResponseCache.fromConfig({ enabled: true, ttlMs: 1, maxEntries: 1, maxBytes: 1, dir })).toBeDefined();
+  });
+
+  it('stats 报条目与体积；clear 只删 *.json 并返回删除数；目录不存在均零', async () => {
+    const missing = cache(join(await tempDir(), 'no-such'));
+    expect(await missing.stats()).toEqual({ entries: 0, bytes: 0 });
+    expect(await missing.clear()).toBe(0);
+
+    const dir = await tempDir();
+    const c = cache(dir);
+    await c.set('k1', 'u1', '正文一');
+    await c.set('k2', 'u2', '正文二');
+    await writeFile(join(dir, 'keep.txt'), '非缓存文件', 'utf8');
+
+    const st = await c.stats();
+    expect(st.entries).toBe(2);
+    expect(st.bytes).toBeGreaterThan(0);
+
+    expect(await c.clear()).toBe(2);
+    expect(await c.stats()).toEqual({ entries: 0, bytes: 0 });
+    // 目录里非缓存形态的文件不受波及（只清条目，不清杂物）。
+    expect(await readFile(join(dir, 'keep.txt'), 'utf8')).toBe('非缓存文件');
   });
 });
 

@@ -9,13 +9,27 @@
  */
 import { Marked } from 'marked';
 import { markedTerminal } from 'marked-terminal';
-import { diag } from './logger.js';
+import { diag, stdoutStyle } from './logger.js';
 
 const stdoutIsTTY = process.stdout.isTTY === true;
 
-/** 独立 marked 实例（不污染全局单例），配 terminal 渲染器。 */
+/**
+ * 独立 marked 实例（不污染全局单例），配色并入 logger 调色板（cli 的规范：正文不上色，
+ * 只有元素上色）：链接=teal+下划线，URL 注脚/表格边框/引用线=slate，行内代码=sky，
+ * 删除=rose；标题只加粗——避免第三方默认色（cyan 链接等）与播报色系打架。
+ * 非 TTY 下这些样式函数经 logger 门控自动恒等，重定向仍得纯 Markdown。
+ */
 const marked = new Marked();
-marked.use(markedTerminal());
+marked.use(markedTerminal({
+  heading: (t) => stdoutStyle.bold(t),
+  firstHeading: (t) => stdoutStyle.bold(t),
+  link: (t) => stdoutStyle.teal(stdoutStyle.underline(t)),
+  href: (t) => stdoutStyle.slate(t),
+  table: (t) => stdoutStyle.slate(t),
+  blockquote: (t) => stdoutStyle.slate(t),
+  codespan: (t) => stdoutStyle.sky(t),
+  del: (t) => stdoutStyle.rose(t),
+}));
 
 let renderWarned = false;
 
@@ -57,11 +71,11 @@ export interface MarkdownStreamRendererOptions {
 export class MarkdownStreamRenderer {
   private readonly enabled: boolean;
   private readonly renderFn: (markdown: string) => string;
-  private pending: string[] = [];
-  private tail = '';
-  private inFence = false;
-  private fenceMarker = '';
-  private first = true;
+  private pending: string[] = [];   // 完整行、但所在块还没到边界的攒行区
+  private tail = '';                // 最后一行没等到 \n 的部分
+  private inFence = false;          // 当前是否在代码围栏内
+  private fenceMarker = '';         // 开栏标记（``` 还是 ~~~），闭合必须同字符
+  private first = true;             // 是否是首个输出块
 
   constructor(options: MarkdownStreamRendererOptions = {}) {
     this.enabled = options.enabled ?? stdoutIsTTY;

@@ -1,51 +1,116 @@
 /**
- * trace.ts —— `dsh trace` 子命令
+ * trace.ts —— `dsh trace` 子命令（list / show / rename / remove）
  *
- * 作用：查阅已落盘的 trace。list 列表格摘要；show 读并排版（跳过 compact 事件）。
- * 只读文件、不碰配置，不需要 API Key。
+ * 只读文件与追加 meta，不碰配置，不需要 API Key（traceDir 由 --outputdir 给，
+ * 默认 'traces'）。rename/remove 走统一的 resolveTraceTarget 定位纪律：
+ * ID 优先于标题；标题歧义（多个会话同名）一律拒绝并列出候选 ID——
+ * 宁可让用户多打一次 ID，不可静默操作错对象。
+ * remove 免确认直删（开发期决议）：连带删 todo 侧车，**不碰 output/ 产物**
+ * （trace 是历史，产物是答案，生命周期不同）。
  */
-import { stat } from 'node:fs/promises';
+import type { CliParseResult } from './parse-args.js';
 import type { Message } from '../types/index.js';
 import type { TraceRecord } from '../trace/recorder.js';
-import { listTraces, readTraceFile, resolveTracePath, type TraceListEntry } from '../trace/reader.js';
+import { listTraces, readTraceFile, resolveTraceTarget, type TraceListEntry } from '../trace/reader.js';
+import { TraceRecorder } from '../trace/recorder.js';
 import { displayWidth, padDisplay } from '../utils/display.js';
-import { writeAnswer, writeError } from '../utils/logger.js';
+import { renderMarkdown } from '../utils/markdown.js';
+import { cleanTitle, TITLE_MAX_WIDTH } from '../app/title.js';
+import { stdoutStyle, writeAnswer, writeError } from '../utils/logger.js';
 
-export async function runTraceCommand(
-  action: 'list'|'show', target: string|undefined, outputDir: string = 'traces',
-): Promise<void> {
-  if (action === 'list') {
-    const entries = await listTraces(outputDir);
-    if (entries.length === 0) {
-      writeAnswer('（没有 trace 记录）');
+type TraceParse = Extract<CliParseResult, { type: 'trace' }>;
+
+/** 定位成功的最小结果（reader 的 kind:'id' 分支）。 */
+interface Located { readonly sessionId: string; readonly filePath: string }
+
+export async function runTraceCommand(parsed: TraceParse): Promise<void> {
+  const outputDir = parsed.outputDir ?? 'traces';
+  switch (parsed.action) {
+    case 'list': {
+      const entries = await listTraces(outputDir);
+      if (entries.length === 0) {
+        writeAnswer('（没有 trace 记录）');
+        return;
+      }
+      writeAnswer(listTable(entries));
       return;
     }
-    writeAnswer(listTable(entries));
-    return;
+    case 'show': {
+      const hit = await locate(parsed.target, outputDir);
+      if (hit === undefined) {return;}
+      try {
+        const records = await readTraceFile(hit.filePath);
+        writeAnswer(formatRecords(records));
+      } catch (error: unknown) {
+        writeError(`读取 trace 失败：${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 1;
+      }
+      return;
+    }
+    case 'rename': {
+      const hit = await locate(parsed.target, outputDir);
+      if (hit === undefined) {return;}
+      const title = cleanTitle(parsed.newTitle);
+      if (title === undefined) {
+        writeError('新标题不能为空（或只含空白/引号）。');
+        process.exitCode = 1;
+        return;
+      }
+      if (displayWidth(title) > TITLE_MAX_WIDTH) {
+        writeError(`新标题超出显示宽 ${TITLE_MAX_WIDTH} 列（当前 ${displayWidth(title)}）。`);
+        process.exitCode = 1;
+        return;
+      }
+      const recorder = new TraceRecorder({ outputDir });
+      await recorder.appendMeta(hit.sessionId, title, 'manual');
+      writeAnswer(`已改名 → ${stdoutStyle.orchid(`“${title}”`)} ${stdoutStyle.slate(`(会话 ${hit.sessionId})`)}`);
+      return;
+    }
+    case 'remove': {
+      const recorder = new TraceRecorder({ outputDir });
+      let failed = 0;
+      for (const target of parsed.targets) {
+        const hit = await locate(target, outputDir);
+        if (hit === undefined) {failed += 1; continue;}
+        await recorder.removeTrace(hit.sessionId);
+        writeAnswer(`已删除 ${stdoutStyle.orchid(target)} ${stdoutStyle.slate('(trace 与 todo 侧车；output/ 产物保留)')}`);
+      }
+      if (failed > 0) {process.exitCode = 1;}
+      return;
+    }
+    default: {
+      // 可辨识联合穷尽；到达即分发 bug。
+      const exhaustive: never = parsed;
+      writeError(`内部错误：未知的 trace 分发 ${JSON.stringify(exhaustive)}`);
+      process.exitCode = 1;
+    }
   }
-  if (target === undefined) {
-    writeError('trace show 需要指定标题、会话 ID 或文件路径');
-    process.exitCode = 1;
-    return;
-  }
+}
 
-  try {
-    const path = await resolveShowTarget(target, outputDir);
-    const records = await readTraceFile(path);
-    writeAnswer(formatRecords(records));
-  } catch (error: unknown) {
-    writeError(`读取 trace 失败：${error instanceof Error ? error.message : String(error)}`);
+/** 定位到唯一会话；未找到/歧义时已报错，返回 undefined。 */
+async function locate(target: string, outputDir: string): Promise<Located | undefined> {
+  const resolved = await resolveTraceTarget(target, outputDir);
+  if (resolved === null) {
+    writeError(`未找到会话：${target}`);
     process.exitCode = 1;
+    return undefined;
   }
+  if (resolved.kind === 'ambiguous') {
+    writeError(`标题“${target}”对应 ${resolved.candidates.length} 个会话，请改用会话 ID：\n  ${resolved.candidates.join('\n  ')}`);
+    process.exitCode = 1;
+    return undefined;
+  }
+  return { sessionId: resolved.sessionId, filePath: resolved.filePath };
 }
 
 function listTable(entries: readonly TraceListEntry[]): string {
   const header = ['标题', '会话ID', '对话', '最后活跃'];
+  // 标题是列主角（teal），ID/计数/时间是注脚（slate）——表格配色同样守"每列各安其位"。
   const rows = entries.map((entry) => [
-    entry.title,
-    entry.sessionId,
-    `${entry.userMessages} 条`,
-    formatMinute(entry.modifiedAt),
+    stdoutStyle.teal(entry.title),
+    stdoutStyle.slate(entry.sessionId),
+    stdoutStyle.slate(`${entry.userMessages} 条`),
+    stdoutStyle.slate(formatMinute(entry.modifiedAt)),
   ]);
 
   const widths = [0, 0, 0, 0];
@@ -64,41 +129,34 @@ function listTable(entries: readonly TraceListEntry[]): string {
   return [render(header), ...rows.map(render)].join('\n');
 }
 
-async function resolveShowTarget(target: string, outputDir: string): Promise<string> {
-  if (target.endsWith('.jsonl')) {
-    return resolveTracePath(target, outputDir);
-  }
-  const byId = resolveTracePath(target, outputDir);
-  try {
-    await stat(byId);
-    return byId;
-  } catch {
-    const entries = await listTraces(outputDir);
-    const hit = entries.find((entry) => entry.title === target);
-    return hit !== undefined ? hit.filePath : byId;
-  }
-}
-
-/** 排版记录：只展示 run 事件（用户输入 + 最终回复），跳过 compact 事件。 */
-function formatRecords(records: readonly TraceRecord[]): string {
-  const lines: string[] = [];
+/**
+ * 排版记录（导出供 `dsh preview` 目检）：只展示 run 事件（meta/compact 不是一次问答）。
+ * 回复正文经 renderMarkdown——与实时对话同一张面孔；TTY 门外它自行透传原始 Markdown，
+ * 重定向仍拿到纯文本。"用户"行不渲染：提问里的 #/_ 不是排版意图。块布局：
+ * 头部摘要行（时间+轮次+工具数）→ 用户 → 回复:（独行领起，正文整块渲染，
+ * 避开启头标签把表格挤歪）→ 用量/错误行。
+ */
+export function formatRecords(records: readonly TraceRecord[]): string {
+  const blocks: string[] = [];
   for (const record of records) {
     if (record.type !== 'run') {
-      continue; // compact 事件不是一次问答，不展示
+      continue;
     }
-    lines.push(`运行时间: ${formatMinute(record.startedAt)}`);
+    const lines = [`—— 运行 ${formatMinute(record.startedAt)} · ${record.turns} 轮 · 工具 ${record.toolCallsCount ?? 0} 次 ——`];
     lines.push(`用户: ${extractUserInput(record.messages)}`);
     const reply = extractFinalReply(record.messages);
-    lines.push(`回复: ${reply !== '' ? reply : `（${record.finishReason === 'stop' ? '无回复' : '未收敛，无最终回复'}）`}`);
-
+    lines.push('回复:');
+    lines.push(reply !== ''
+      ? renderMarkdown(reply)
+      : `（${record.finishReason === 'stop' ? '无回复' : '未收敛，无最终回复'}）`);
     const usage = record.usage;
-    const usageText = usage !== undefined
-      ? `提示 ${usage.promptTokens} / 生成 ${usage.completionTokens} / 共 ${usage.totalTokens} token`
-      : '无';
-    lines.push(`工具调用: ${record.toolCallsCount ?? 0} 次 · 用量: ${usageText}`);
-    lines.push('');
+    lines.push(usage !== undefined
+      ? `用量: 提示 ${usage.promptTokens} / 生成 ${usage.completionTokens} / 共 ${usage.totalTokens} token`
+      : '用量: 无');
+    if (record.error !== undefined) {lines.push(`错误: ${record.error}`);}
+    blocks.push(lines.join('\n'));
   }
-  return lines.join('\n').trimEnd();
+  return blocks.join('\n\n');
 }
 
 function extractUserInput(messages: readonly Message[]): string {

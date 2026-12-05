@@ -4,11 +4,13 @@
  * main.ts —— 进程入口：解析 → 配置 → 装配 → 派发
  *
  * 只保留编排决策；装配与执行记账在 app/runtime，两种运行形态（prompt/repl）
- * 的呈现编排在 cli/repl。所有写 stdout/stderr 的动作仍归 utils/logger 单口。
+ * 的呈现编排在 cli/repl。所有写 stdout/stderr 的动作归 utils/logger 单口。
  */
 import { parseArgs } from './cli/parse-args.js';
 import { renderHelp } from './cli/help.js';
+import { runPreview } from './cli/preview.js';
 import { runPrompt, runRepl } from './cli/repl.js';
+import { runCacheCommand } from './cli/cache.js';
 import { runTraceCommand } from './cli/trace.js';
 import { loadConfig } from './config/loader.js';
 import { buildRuntime } from './app/runtime.js';
@@ -27,8 +29,27 @@ async function main(): Promise<void> {
     process.exitCode = 1;
     return;
   }
+  if (parsed.type === 'preview') {
+    await runPreview(parsed.mode);
+    return;
+  }
   if (parsed.type === 'trace') {
-    await runTraceCommand(parsed.action, parsed.target, parsed.outputDir ?? 'traces');
+    // trace 族不读 config（历史教训：纯文件操作免密钥依赖）；目录由 --outputdir 定。
+    await runTraceCommand(parsed);
+    return;
+  }
+
+  // cache 族需要 config（缓存目录由它定）——首个"不跑任务却要求配置"的命令。
+  if (parsed.type === 'cache') {
+    let cacheConfig;
+    try {
+      cacheConfig = (await loadConfig(parsed.configPath)).cache;
+    } catch (error: unknown) {
+      writeError(`配置错误：${error instanceof Error ? error.message : String(error)}`);
+      process.exitCode = 1;
+      return;
+    }
+    await runCacheCommand(parsed.action, cacheConfig);
     return;
   }
 

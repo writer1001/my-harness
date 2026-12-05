@@ -25,6 +25,7 @@ export interface LoadedPreset {
   readonly temperature?: number;
   readonly topP?: number;
   readonly maxTokens?: number;
+  readonly toolFreshTurns?: number;
   readonly context?: ContextConfig;
 }
 
@@ -82,6 +83,7 @@ export async function loadPreset<TCtx>(
     ...(parsed.data.temperature !== undefined ? { temperature: parsed.data.temperature } : {}),
     ...(parsed.data.topP !== undefined ? { topP: parsed.data.topP } : {}),
     ...(parsed.data.maxTokens !== undefined ? { maxTokens: parsed.data.maxTokens } : {}),
+    ...(parsed.data.toolFreshTurns !== undefined ? { toolFreshTurns: parsed.data.toolFreshTurns } : {}),
     ...(context !== undefined ? { context } : {}),
   };
 }

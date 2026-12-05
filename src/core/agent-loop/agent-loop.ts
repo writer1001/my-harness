@@ -11,6 +11,7 @@ import type {
 } from '../../types/index.js';
 import type { Session } from '../../implementations/session/index.js';
 import { createAssistantMessage, createToolMessage, createUserMessage, extractText } from './messages.js';
+import { projectForModel } from './fold.js';
 import { parseToolArguments } from '../../utils/arguments.js';
 import { addUsage } from '../../utils/usage.js';
 
@@ -38,6 +39,8 @@ export interface AgentLoopOptions {
   readonly tools?: readonly Tool[];
   readonly maxTurns: number;             // 必填：由装配层从 config.defaults 传入
   readonly modelDefaults?: ModelDefaults;
+  /** 折叠投影：保留全文的最近工具轮数（<=0 关闭）。只影响发送，不改 Session/Trace。 */
+  readonly freshTurns?: number;
 }
 
 export type AgentFinishReason = 'stop' | 'max_turns' | 'error';
@@ -49,6 +52,8 @@ export interface AgentRunResult {
   readonly error?: string;
   readonly usage?: TokenUsage;
   readonly toolCallsCount: number;
+  /** 末次发送时被折叠的工具调用 id（"模型所见"水位，落 trace 供审计/跨进程验证）。 */
+  readonly folded?: readonly string[];
 }
 
 export class AgentLoop {
@@ -57,6 +62,7 @@ export class AgentLoop {
   private readonly tools: readonly Tool[];
   private readonly defaultMaxTurns: number;
   private readonly modelDefaults: ModelDefaults;
+  private readonly freshTurns: number;
 
   constructor(options: AgentLoopOptions) {
     this.llm = options.llm;
@@ -64,6 +70,7 @@ export class AgentLoop {
     this.tools = options.tools ?? [];
     this.defaultMaxTurns = options.maxTurns;
     this.modelDefaults = options.modelDefaults ?? {};
+    this.freshTurns = options.freshTurns ?? 0;
   }
 
   async run(
@@ -75,25 +82,28 @@ export class AgentLoop {
     let text = '';
     let usageTotal: TokenUsage | undefined;
     let toolCallsCount = 0;
+    let lastFoldedIds: readonly string[] = [];
 
     for (let turn = 1; turn <= maxTurns; turn += 1) {
       const llmStart = Date.now();
       let response: ChatResponse;
+      // 发送前投影：旧工具结果折叠为 stub；id 清单持续覆盖，留下的即末次发送所见。
+      const plan = projectForModel(this.session.getHistory(), this.freshTurns);
+      lastFoldedIds = plan.foldedIds;
 
       try {
-        response = await this.llm.chat(this.session.getHistory(), this.chatOptions());
+        response = await this.llm.chat(plan.messages, this.chatOptions());
       } catch (error: unknown) {
         return {
           text: '', turns: turn, finishReason: 'error',
           error: error instanceof Error ? error.message : String(error),
           toolCallsCount,
           ...(usageTotal !== undefined ? { usage: usageTotal } : {}),
+          ...(lastFoldedIds.length > 0 ? { folded: lastFoldedIds } : {}),
         };
       }
       const turnUsage = response.usage;
-      if (turnUsage !== undefined) {
-        usageTotal = addUsage(usageTotal, turnUsage);
-      }
+      if (turnUsage !== undefined) {usageTotal = addUsage(usageTotal, turnUsage);}
 
       const assistantMessage = response.message;
       this.session.append(assistantMessage);
@@ -114,6 +124,7 @@ export class AgentLoop {
           text, turns: turn, finishReason: 'stop',
           toolCallsCount,
           ...(usageTotal !== undefined ? { usage: usageTotal } : {}),
+          ...(lastFoldedIds.length > 0 ? { folded: lastFoldedIds } : {}),
         };
       }
 
@@ -127,6 +138,7 @@ export class AgentLoop {
       text, turns: maxTurns, finishReason: 'max_turns',
       toolCallsCount,
       ...(usageTotal !== undefined ? { usage: usageTotal } : {}),
+      ...(lastFoldedIds.length > 0 ? { folded: lastFoldedIds } : {}),
     };
   }
 
@@ -141,6 +153,7 @@ export class AgentLoop {
     let lastText = '';
     let usageTotal: TokenUsage | undefined;
     let toolCallsCount = 0;
+    let lastFoldedIds: readonly string[] = [];
 
     for (let turn = 1; turn <= maxTurns; turn += 1) {
       const llmStart = Date.now();
@@ -148,9 +161,12 @@ export class AgentLoop {
       let finishReason: string | undefined;
       let turnUsage: TokenUsage | undefined;
       const pending = new Map<number, { id: string; name: string; argumentsRaw: string }>();
+      // 发送前投影（与 run 同机制）：旧工具结果折叠为 stub。
+      const plan = projectForModel(this.session.getHistory(), this.freshTurns);
+      lastFoldedIds = plan.foldedIds;
 
       try {
-        const stream = this.llm.chatStream(this.session.getHistory(), this.chatOptions());
+        const stream = this.llm.chatStream(plan.messages, this.chatOptions());
         for await (const chunk of stream) {
           if (chunk.type === 'text-delta') {
             text += chunk.delta;
@@ -175,6 +191,7 @@ export class AgentLoop {
           error: error instanceof Error ? error.message : String(error),
           toolCallsCount,
           ...(usageTotal !== undefined ? { usage: usageTotal } : {}),
+          ...(lastFoldedIds.length > 0 ? { folded: lastFoldedIds } : {}),
         };
       }
 
@@ -201,6 +218,7 @@ export class AgentLoop {
           text, turns: turn, finishReason: 'stop',
           toolCallsCount,
           ...(usageTotal !== undefined ? { usage: usageTotal } : {}),
+          ...(lastFoldedIds.length > 0 ? { folded: lastFoldedIds } : {}),
         };
       }
       for (const call of toolCalls) {
@@ -213,6 +231,7 @@ export class AgentLoop {
       text: lastText, turns: maxTurns, finishReason: 'max_turns',
       toolCallsCount,
       ...(usageTotal !== undefined ? { usage: usageTotal } : {}),
+      ...(lastFoldedIds.length > 0 ? { folded: lastFoldedIds } : {}),
     };
   }
 

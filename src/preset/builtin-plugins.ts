@@ -43,9 +43,13 @@ const webPlugin: ToolPlugin<ResolvedConfig> = {
       registry.register('web-crawl', (config) =>
         new CrawlTool({ apiKey: config.searchApiKey }),
       ),
-      registry.register('site-crawl', (config) =>
-        new SiteCrawlTool({ robotsDefault: config.crawlRobots }),
-      ),
+      registry.register('site-crawl', (config) => {
+        const cache = ResponseCache.fromConfig(config.cache);
+        return new SiteCrawlTool({
+          robotsDefault: config.crawlRobots,
+          ...(cache !== undefined ? { cache } : {}),
+        });
+      }),
     ];
     return () => {for (const dispose of disposers) {dispose();}};
   },

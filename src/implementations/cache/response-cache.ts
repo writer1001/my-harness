@@ -140,6 +140,37 @@ export class ResponseCache {
     catch {return 0;}
   }
 
+  /** 条目数与总体积（`dsh cache stat` 用）；目录不存在记 0。 */
+  async stats(): Promise<{ entries: number; bytes: number }> {
+    let entries = 0;
+    let bytes = 0;
+    try {
+      const dir = resolve(this.config.dir);
+      const files = (await readdir(dir)).filter((n) => n.endsWith('.json'));
+      for (const name of files) {
+        try {
+          bytes += (await stat(join(dir, name))).size;
+          entries += 1;
+        } catch {/* 边读边被清的条目跳过 */}
+      }
+    } catch {/* 目录不存在 = 空缓存 */}
+    return { entries, bytes };
+  }
+
+  /** 清空缓存目录下全部缓存条目（只删 *.json，不碰目录里其他文件）；返回删除数。 */
+  async clear(): Promise<number> {
+    let removed = 0;
+    try {
+      const dir = resolve(this.config.dir);
+      const files = (await readdir(dir)).filter((n) => n.endsWith('.json'));
+      for (const name of files) {
+        await rm(join(dir, name), { force: true }).catch(() => {});
+        removed += 1;
+      }
+    } catch {/* 目录不存在 = 无可清 */}
+    return removed;
+  }
+
   /**
    * 淘汰：条目数或总体积超上限就按最旧删。目录规模受 maxEntries 约束（默认 500），
    * 全量 stat 只有几毫秒，故每次写入后都查，两个上限都能及时生效——

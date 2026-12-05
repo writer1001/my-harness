@@ -18,6 +18,7 @@ export interface ResolvedDefaults {
   readonly temperature: number;
   readonly topP: number;
   readonly maxTokens: number;
+  readonly toolFreshTurns: number;   // 折叠投影：保留全文的最近工具轮数（0=关闭）
 }
 
 export interface ResolvedConfig {
@@ -28,6 +29,7 @@ export interface ResolvedConfig {
   readonly traceDir: string;
   readonly crawlRobots: RobotsPolicyMode;   // 缺省 respect（crawl 块省略时）
   readonly crawlCookiesPath?: string;       // 省略 = 不注入登录态
+  readonly traceAutoTitle: boolean;         // 首轮后 AI 自动命名（缺省开）
   readonly cache: CacheConfig;              // 已解析为绝对目录与毫秒/字节单位
 }
 
@@ -72,11 +74,13 @@ export async function loadConfig(
       temperature: fromFile.defaults.temperature,
       topP: fromFile.defaults.topP,
       maxTokens: fromFile.defaults.maxTokens,
+      toolFreshTurns: fromFile.defaults.toolFreshTurns,
     },
     profile: overrides.profile ?? fromFile.profile,
     searchApiKey: fromFile.search.apiKey,
     traceDir: overrides.traceDir ?? fromFile.traceDir,
     crawlRobots: fromFile.crawl?.robots ?? 'respect',
+    traceAutoTitle: fromFile.trace?.autoTitle ?? true,
     ...(fromFile.crawl?.cookiesPath !== undefined ? { crawlCookiesPath: fromFile.crawl.cookiesPath } : {}),
     cache,
   };

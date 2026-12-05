@@ -18,6 +18,7 @@ import { parseToolArgs } from '../support/tool-args.js';
 import { extractReadableText } from './fetch-tool.js';
 import { FetchPolicyError, safeFetch } from '../support/safe-fetch.js';
 import { AGENT_UA, RobotsCache } from '../support/robots.js';
+import { isCacheableContentType, ResponseCache } from '../../cache/index.js';
 import { sleep } from '../../../utils/sleep.js';
 
 export const siteCrawlParameters = z.object({
@@ -44,6 +45,7 @@ export interface SiteCrawlToolOptions {
   readonly robotsDefault?: RobotsPolicyMode; // 与 config crawl.robots 对齐
   readonly allowPrivate?: boolean;   // 仅供测试/内网演示
   readonly fetchImpl?: typeof fetch;
+  readonly cache?: ResponseCache;    // 逐页正文写入本地缓存（装配层注入）：被窗口折叠后模型可单页重取，零网络
 }
 
 /** 跟踪参数前缀：与页面内容无关，剥掉让同一页收敛为一个键。 */
@@ -78,6 +80,7 @@ export class SiteCrawlTool implements Tool {
   private readonly allowPrivate: boolean;
   private readonly doFetch: typeof fetch;
   private readonly robots: RobotsCache;
+  private readonly cache: ResponseCache | undefined;
 
   constructor(options: SiteCrawlToolOptions = {}) {
     this.budgetMs = options.timeoutMs ?? 120_000;
@@ -85,6 +88,7 @@ export class SiteCrawlTool implements Tool {
     this.allowPrivate = options.allowPrivate ?? false;
     this.doFetch = options.fetchImpl ?? fetch;
     this.robots = new RobotsCache({ fetchImpl: this.doFetch, allowPrivate: this.allowPrivate });
+    this.cache = options.cache;
   }
 
   async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {
@@ -158,6 +162,11 @@ export class SiteCrawlTool implements Tool {
       const $ = cheerio.load(html);
       const body = extractReadableText(html);
       pages.push({ url: finalUrl, depth: item.depth, body });
+      // 顺手入缓存（键与 web-fetch 无自定义头时完全一致）：本页结果日后被窗口折叠，
+      // 模型用 web-fetch 重取同一 URL 即本地命中——爬取产物不再是"阅后即焚"。
+      if (this.cache !== undefined && isCacheableContentType(contentType)) {
+        await this.cache.set(ResponseCache.key('web-fetch', [finalUrl, '']), finalUrl, body);
+      }
 
       // robots 子链接检查在入队前：禁入路径根本不请求（比抓完再丢更礼貌）。
       if (item.depth < max_depth) {
