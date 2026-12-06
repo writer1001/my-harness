@@ -14,3 +14,10 @@ export function formatBytes(bytes: number): string {
   if (mb < 1024) {return `${mb.toFixed(1)} MB`;}
   return `${(mb / 1024).toFixed(1)} GB`;
 }
+
+/** token 数 → 短格式：1234 → 1.2k，2000000 → 2.0M（面板列宽用；CLI 播报另有同语义的本地实现）。 */
+export function formatTokens(n: number): string {
+  if (n < 1_000) {return String(n);}
+  if (n < 1_000_000) {return `${(n / 1_000).toFixed(1)}k`;}
+  return `${(n / 1_000_000).toFixed(1)}M`;
+}

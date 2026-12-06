@@ -93,7 +93,7 @@ export class RenderTool implements Tool {
     this.robots = new RobotsCache({ allowPrivate: this.allowPrivate });
   }
 
-  async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {
+  async execute(args: unknown, context: ToolContext): Promise<ToolResult> {
     const parsed = parseToolArgs(renderParameters, args);
     if (!parsed.ok) {return parsed;}
     const { url, mode, wait_selector, frame_selector, extra_wait_ms = 0, timeout_ms = 30_000, max_chars = 50_000, filename, cookies, job } = parsed.data;
@@ -158,23 +158,23 @@ export class RenderTool implements Tool {
         channel: 'chromium',
         chromiumSandbox: process.getuid?.() !== 0, // root（WSL/容器）下沙箱不可用
       });
-      const context = await browser.newContext({
+      const browserCtx = await browser.newContext({
         userAgent: DESKTOP_CHROME_UA,
         viewport: { width: 1_280, height: 800 },
       });
-      context.setDefaultTimeout(timeout_ms);
+      browserCtx.setDefaultTimeout(timeout_ms);
 
       if (cookieText !== undefined) {
         const parsedCookies = parseNetscapeCookies(cookieText);
         if (parsedCookies.length > 0) {
-          await context.addCookies(parsedCookies.map((c) => ({
+          await browserCtx.addCookies(parsedCookies.map((c) => ({
             name: c.name, value: c.value, domain: c.domain, path: c.path,
             secure: c.secure, httpOnly: c.httpOnly, expires: c.expires,
           })));
         }
       }
 
-      const page = await context.newPage();
+      const page = await browserCtx.newPage();
       const blocked = mode === 'screenshot' ? BLOCKED_FOR_SHOT : BLOCKED_FOR_TEXT;
 
       // 每个网络请求都过一遍策略：协议白名单 + 私有地址（堵"页面 JS 打内网"通道）。
@@ -234,6 +234,7 @@ export class RenderTool implements Tool {
           at: new Date().toISOString(), via: 'web-render', url, path: rel, bytes,
           kind: 'images', contentType: 'image/png',
           ...(job !== undefined ? { job: sanitizeJob(job) } : {}),
+          session: context.sessionId,
         });
         return { ok: true, data: `${header}\n已整页截图 → ${rel}` };
       }

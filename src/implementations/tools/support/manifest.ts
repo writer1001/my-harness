@@ -20,6 +20,8 @@ export interface ManifestEntry {
   readonly kind: OutputKind;
   readonly job?: string;
   readonly contentType?: string;
+  /** 产生它的会话 ID（取自 ToolContext）——产物可回跳对话；旧行无此字段。 */
+  readonly session?: string;
 }
 
 export const MANIFEST_REL_PATH = 'output/manifest.jsonl';

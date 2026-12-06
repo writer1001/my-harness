@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { TraceRecorder } from '../src/trace/recorder.js';
-import { listTraces, readTraceFile, replayHistory, resolveTraceTarget } from '../src/trace/reader.js';
+import { listTraces, readTodos, readTraceFile, replayHistory, resolveTraceTarget } from '../src/trace/reader.js';
 import { createMessage } from '../src/implementations/session/index.js';
 import type { Message } from '../src/types/index.js';
 
@@ -109,6 +109,22 @@ describe('会话标题：meta 驱动的 list 与定位', () => {
     await expect(readFile(join(dir, 'todo', 's9.todo.json'), 'utf8')).rejects.toThrow();
     // 产物保留（remove 只管历史，不管答案）。
     expect(await readFile(outputFile, 'utf8')).toBe('{}\n');
+  });
+});
+
+describe('todo 侧车不变式：文件存在 ⇔ 清单非空', () => {
+  it('空清单不落盘；曾有后清空则删文件；缺失时 readTodos 视为无', async () => {
+    const dir = await tempDir();
+    const rec = new TraceRecorder({ outputDir: dir });
+    await rec.writeTodos('s7', []);
+    await expect(readFile(join(dir, 'todo', 's7.todo.json'), 'utf8')).rejects.toThrow(); // 没有 todo 就没有文件
+
+    await rec.writeTodos('s7', [{ content: '有事', status: 'pending' }]);
+    expect(await readTodos(dir, 's7')).toHaveLength(1);
+
+    await rec.writeTodos('s7', []);   // 清空 → 侧车随之消失，不留 `[]` 孤儿
+    await expect(readFile(join(dir, 'todo', 's7.todo.json'), 'utf8')).rejects.toThrow();
+    expect(await readTodos(dir, 's7')).toBeUndefined();
   });
 });
 

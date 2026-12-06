@@ -140,6 +140,42 @@ export class ResponseCache {
     catch {return 0;}
   }
 
+  /** 面板视图：条目元数据列表（storedAt 降序；坏文件跳过）。键校验在路由层——本方法只读自家目录。 */
+  async list(): Promise<Array<{ key: string; label: string; storedAt: number; expiresAt: number; bytes: number; fresh: boolean }>> {
+    try {
+      const dir = resolve(this.config.dir);
+      const names = (await readdir(dir)).filter((n) => n.endsWith('.json'));
+      const rows = await Promise.all(names.map(async (name) => {
+        const key = name.slice(0, -('.json'.length));
+        const record = await this.readRecord(key);
+        if (record === undefined) {return undefined;}
+        return {
+          key, label: record.label, storedAt: record.storedAt, expiresAt: record.expiresAt,
+          bytes: Buffer.byteLength(record.body, 'utf8'), fresh: Date.now() < record.expiresAt,
+        };
+      }));
+      return rows
+        .filter((row): row is NonNullable<typeof row> => row !== undefined)
+        .sort((a, b) => b.storedAt - a.storedAt);
+    } catch {return [];}
+  }
+
+  /** 原始正文（无视 TTL）——面板"看内容"的语义，不是模型取回路径（那条走 entry/304）。 */
+  async raw(key: string): Promise<{ body: string; label: string; storedAt: number; expiresAt: number } | undefined> {
+    const record = await this.readRecord(key);
+    if (record === undefined) {return undefined;}
+    return { body: record.body, label: record.label, storedAt: record.storedAt, expiresAt: record.expiresAt };
+  }
+
+  /** 单删一个条目（面板行级删除）；键形状先校验防路径注入，返回是否删了东西。 */
+  async remove(key: string): Promise<boolean> {
+    if (!/^[0-9a-f]{32}$/.test(key)) {return false;}
+    try {
+      await rm(join(resolve(this.config.dir), `${key}.json`), { force: true });
+      return true;
+    } catch {return false;}
+  }
+
   /** 条目数与总体积（`dsh cache stat` 用）；目录不存在记 0。 */
   async stats(): Promise<{ entries: number; bytes: number }> {
     let entries = 0;

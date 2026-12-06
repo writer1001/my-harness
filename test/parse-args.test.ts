@@ -65,6 +65,15 @@ describe('parseArgs', () => {
     expect(parseArgs(['preview', 'wat'])).toEqual({ type: 'error', message: expect.stringContaining('block') });
   });
 
+  it('panel 子命令与 --port', () => {
+    expect(parseArgs(['panel'])).toEqual({ type: 'panel' });
+    expect(parseArgs(['panel', '--port', '8080'])).toEqual({ type: 'panel', port: 8080 });
+    expect(parseArgs(['panel', '--port=99'])).toEqual({ type: 'panel', port: 99 });
+    expect(parseArgs(['panel', 'extra'])).toEqual({ type: 'error', message: expect.stringContaining('位置参数') });
+    expect(parseArgs(['panel', '--port', 'abc'])).toEqual({ type: 'error', message: expect.stringContaining('--port') });
+    expect(parseArgs(['panel', '--port', '70000'])).toEqual({ type: 'error', message: expect.stringContaining('1-65535') });
+  });
+
   it('continue 需要会话 ID', () => {
     expect(parseArgs(['continue'])).toEqual({
       type: 'error',

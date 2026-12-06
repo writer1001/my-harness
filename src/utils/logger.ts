@@ -48,6 +48,19 @@ interface ColorSpec { readonly hex: string; readonly fallback: BasePair; }
  * 前 6 色为项目主题色（teal/cream/sun/salmon/coral/steel，青-日-鲑鱼系），
  * 后 6 色为补齐色相环缺口的同气质扩展（薄荷/兰紫/玫红/天蓝/琥珀/石板灰）。
  * 注意：cream/sun 在浅色主题终端上对比度偏低，宜点缀不宜成段。
+ *
+ * 配色语义规范（全仓呈现面遵守：终端播报与面板网页同一口径）——颜色必须携带语义，
+ * 每行 ≤ 3 色，bold 优先于彩色，正文与数据永不上色：
+ *   teal   结构锚点：轮次标记、`agent >`、logo、表格首列、链接
+ *   slate  周边注脚：耗时/token/体量/会话ID/目录（非真彩环境退回 dim，层次不变）
+ *   green  成功与收敛：✓、“最终回答”
+ *   amber  进行中与临界：工具参数摘要（“正在干什么”）、轮次上限、诊断标签
+ *   rose   失败：✗、错误文案
+ *   orchid 会话元信息：上下文播报、标题
+ *   sky    中性计数：“N 个工具调用”、`you >` 这类非成败非注脚的统计
+ * 禁用：cream/sun/salmon/coral/mint/steel——存在是为补齐色相环，不是到处可用
+ * （test/architecture.test.ts 卡住这一条）。例外：代码围栏内的语法高亮用 marked-terminal
+ * 默认主题（蓝关键字/青数字等），那是内容级的自成体系语义，不占用本 UI 调色板。
  */
 const palette = {
   teal: { hex: '#08d9d6', fallback: BASE.cyan }, // 主题青：强调、链接感

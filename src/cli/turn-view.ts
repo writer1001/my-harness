@@ -5,21 +5,11 @@
  * 轮次号、模型耗时与 token、每个工具的参数摘要（搜索词/域名/文件名）、用时与体量。
  * 约定：只用缩进层级与颜色区分结构，不加框线字符以应对终端宽度可变、自动换行时
  * 对齐用的装饰字符碎；颜色在管道/重定向场景由 logger 的 isTTY 门控自动退化为纯文本。
- *
- * 配色规范（全仓播报通用，调色板定义在 utils/logger）——颜色必须携带语义，每行 ≤3 色：
- *   teal   结构锚点：轮次标记、发言者标记、logo（brand 色宁缺毋滥）
- *   slate  周边注脚：耗时/token/体量/会话ID（非真彩环境退回 dim，层次不变）
- *   green  成功/收敛：✓、"最终回答"
- *   amber  进行中/临界：工具参数摘要（"正在干什么"）、轮次上限、诊断标签
- *   rose   失败：✗、错误文案
- *   orchid 会话元信息：上下文播报、标题
- *   sky    中性计数："N 个工具调用"这类非成败非注脚的统计
- * 禁用：cream/sun/salmon/coral/mint/steel——存在是为补齐色相环，不是到处可用。
- * 例外：代码围栏内的语法高亮用 marked-terminal 默认主题（蓝关键字/青数字等），
- * 那是内容级的自成体系语义，不占用也不受限于本 UI 调色板。
+ * 配色语义（颜色必须携带语义、每行 ≤3 色、正文与数据永不上色）定义在 `utils/logger`
+ * 调色板处，本文件与其它呈现面（panel/views）都按那份语义表取色，不各自另立约定。
  */
 import type { AgentEvent, AgentRunResult } from '../core/agent-loop/index.js';
-import { formatBytes } from '../utils/format.js';
+import { formatBytes, formatTokens } from '../utils/format.js';
 import { stderrStyle, writeLine } from '../utils/logger.js';
 import type { ToolCallArguments } from '../types/index.js';
 
@@ -154,8 +144,4 @@ function truncate(text: string, max: number): string {
 
 function fmtMs(ms: number): string {
   return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
-}
-
-function formatTokens(n: number): string {
-  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 }

@@ -52,6 +52,10 @@ src/core/agent-loop/           orchestration: run / runStream + compact + fold (
 src/preset/                    ToolRegistry + plugins + loadPreset
 src/config/                    user config schema + loader
 src/cli/                       parse-args / help / banner / repl / answer / preview / trace / cache / turn-view
+src/panel/                     local work panel (dsh panel): api.ts (data assembly) +
+                               views.ts (SSR templates) + server.ts (node:http routes) +
+                               sanitize.ts (markdown → safe HTML); binds 127.0.0.1 and its
+                               file route is gated on the resolved path
 src/app/                       runtime assembly (buildRuntime) + session naming (title) + turn recording
 src/trace/                     recorder (meta/run/compact JSONL) + reader (replay + target resolution)
 src/shims/                   ambient .d.ts for untyped deps (mammoth)
@@ -61,9 +65,10 @@ test/                      vitest files (committed; covered by typecheck:all)
 
 ## Hard boundaries
 
-- `core/agent-loop` depends only on interfaces (`LLMProvider`, `Session`, `Tool`)
-  and the presentation contract (`AgentEvent`); never import a concrete provider
-  or tool. It emits facts via `onEvent` and writes no streams itself.
+- `core/agent-loop` speaks only in contracts: `LLMProvider` / `Tool` / `AgentEvent` come from
+  `types`, and the session contract plus `createMessage` from `implementations/session`
+  (which owns the append-only Session). It must never import a concrete provider, a tool
+  implementation, or the cache. It emits facts via `onEvent` and writes no streams itself.
 - Only `implementations/llm` may reference HTTP, auth, or vendor payload shape.
 - Only `utils/logger` may write to stdout/stderr. stdout = answer only;
   stderr = all diagnostics. This is what makes `> report.md` correct.
@@ -80,6 +85,18 @@ test/                      vitest files (committed; covered by typecheck:all)
 - Validate at boundaries (model args, wire JSON, config/preset files) with Zod;
   trust types inside the process. Do not add runtime validation for values the
   static types already guarantee.
+- Panel binds 127.0.0.1 only, and every request is checked twice: `Host` must be loopback
+  (DNS rebinding would otherwise hand an external domain this origin), and non-GET requests
+  carrying `Origin`/`Referer`/`Sec-Fetch-Site` must be same-origin — without that, any web page
+  open in this machine's browser could drive the panel's write endpoints (run = spend quota,
+  remove = delete files, config = rewrite secrets).
+- Its file route enforces `withinRoot(project root)` **and** a top-level directory whitelist
+  (output/input/docs/profiles), evaluated on the **resolved** path — never on the first segment
+  of the raw string: `output/../config.json` starts in a whitelisted directory but lands in the
+  project root, so reading secrets and deleting them would both pass a prefix-only check.
+  Cache keys are shape-validated before any path join; model-authored markdown is rendered only
+  through `panel/sanitize` (raw HTML escaped, link protocols whitelisted) and pages ship a CSP.
+  Panel never re-implements data logic: it calls the same trace/manifest/cache functions the CLI uses.
 - Fold projection (`toolFreshTurns`) is a pure, deterministic send-time view:
   Session and Trace keep full tool results; the stub never touches history and
   must not contain clock/random values (cross-process replays must be byte-identical
@@ -87,6 +104,9 @@ test/                      vitest files (committed; covered by typecheck:all)
 
 ## Conventions
 
+- Layering direction, the single stdout/stderr gate, the panel's resolved-path whitelist and
+  the "markdown only via sanitize" rule are asserted by `test/architecture.test.ts`;
+  relax a rule there only together with this file.
 - ESM everywhere (`"type": "module"`); relative imports use `.js` extensions.
 - `verbatimModuleSyntax` is on: type-only imports must use `import type`.
 - Strict flags are on (`noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`,

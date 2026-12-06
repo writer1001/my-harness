@@ -1,0 +1,139 @@
+/**
+ * architecture.test.ts —— AGENTS.md 硬边界的机器守卫
+ *
+ * 为什么需要：这些边界此前只写在文档里，靠 review 拦（本轮就出现过"文档说只依赖接口、
+ * 代码 import 了实现层"与"面板白名单只判原始串首段"两类漂移）。可机械检查的规则就该有测试，
+ * 否则文档会慢慢变成愿望清单。
+ * 口径是**黑名单式禁止方向**（只钉红线），不列全量依赖表——避免因无关搬迁而误报。
+ */
+import { readdir, readFile } from 'node:fs/promises';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+const SRC = fileURLToPath(new URL('../src', import.meta.url));
+
+/** 递归收集 src 下的 .ts（排除 .d.ts），返回相对 SRC 的路径。 */
+async function tsFiles(rel = ''): Promise<string[]> {
+  const out: string[] = [];
+  for (const entry of await readdir(join(SRC, rel), { withFileTypes: true })) {
+    const relPath = rel === '' ? entry.name : `${rel}/${entry.name}`;
+    if (entry.isDirectory()) {out.push(...await tsFiles(relPath)); continue;}
+    if (relPath.endsWith('.ts') && !relPath.endsWith('.d.ts')) {out.push(relPath);}
+  }
+  return out;
+}
+
+/** 本文件内 import 到的 src 内相对路径（包与 node 内置忽略）。 */
+function importedTargets(file: string, source: string): string[] {
+  const fromDir = dirname(file);
+  const targets: string[] = [];
+  for (const match of source.matchAll(/from\s+'([^']+)'/g)) {
+    const spec = match[1];
+    if (spec === undefined || !spec.startsWith('.')) {continue;}
+    const abs = resolve(SRC, fromDir, spec).replace(/\.js$/, '');
+    const rel = relative(SRC, abs).replaceAll('\\', '/');
+    if (!rel.startsWith('..')) {targets.push(rel);}
+  }
+  return targets;
+}
+
+/** 顶层目录 → 不得依赖的其他顶层目录（panel/cli/app 是三个呈现面，处在最上层）。 */
+const FORBIDDEN: Readonly<Record<string, readonly string[]>> = {
+  types: ['utils', 'config', 'trace', 'core', 'implementations', 'preset', 'app', 'cli', 'panel'],
+  utils: ['config', 'trace', 'core', 'implementations', 'preset', 'app', 'cli', 'panel'],
+  core: ['config', 'trace', 'preset', 'app', 'cli', 'panel'],
+  config: ['core', 'trace', 'implementations', 'preset', 'app', 'cli', 'panel'],
+  trace: ['config', 'core', 'preset', 'app', 'cli', 'panel'],
+  implementations: ['config', 'trace', 'core', 'preset', 'app', 'cli', 'panel'],
+  preset: ['app', 'cli', 'panel'],
+  app: ['panel'],
+  cli: ['panel'],
+};
+
+describe('依赖方向', () => {
+  it('没有反向依赖（下层不知道上层，types/utils 保持零上层知识）', async () => {
+    const violations: string[] = [];
+    for (const file of await tsFiles()) {
+      const banned = FORBIDDEN[file.split('/')[0] ?? ''];
+      if (banned === undefined) {continue;}             // panel 与 main.ts 在最上层，可向下取用
+      const source = await readFile(join(SRC, file), 'utf8');
+      for (const target of importedTargets(file, source)) {
+        if (banned.includes(target.split('/')[0] ?? '')) {violations.push(`${file} → ${target}`);}
+      }
+    }
+    expect(violations, `反向依赖：\n${violations.join('\n')}`).toEqual([]);
+  });
+
+  it('core 只碰 session 契约与消息工厂，不碰 provider/tool/cache', async () => {
+    const violations: string[] = [];
+    for (const file of await tsFiles()) {
+      if (!file.startsWith('core/')) {continue;}
+      const source = await readFile(join(SRC, file), 'utf8');
+      for (const target of importedTargets(file, source)) {
+        if (target.startsWith('implementations/') && !target.startsWith('implementations/session')) {
+          violations.push(`${file} → ${target}`);
+        }
+      }
+    }
+    expect(violations, `core 依赖了具体实现：\n${violations.join('\n')}`).toEqual([]);
+  });
+});
+
+describe('输出与配色纪律', () => {
+  it('只有 utils/logger 写 stdout/stderr', async () => {
+    const offenders: string[] = [];
+    for (const file of await tsFiles()) {
+      if (file === 'utils/logger.ts') {continue;}
+      const source = await readFile(join(SRC, file), 'utf8');
+      if (/process\.(stdout|stderr)\.write\(/.test(source)) {offenders.push(file);}
+    }
+    expect(offenders, `绕过 logger 直写 stdio：\n${offenders.join('\n')}`).toEqual([]);
+  });
+
+  it('补位色（cream/sun/salmon/coral/mint/steel）只在调色板里定义，不参与呈现', async () => {
+    const banned = ['cream', 'sun', 'salmon', 'coral', 'mint', 'steel'];
+    const offenders: string[] = [];
+    for (const file of await tsFiles()) {
+      if (file === 'utils/logger.ts') {continue;}
+      const source = await readFile(join(SRC, file), 'utf8');
+      // 只拦真正的取用形态：Style.xxx( 或 var(--xxx)；散文注释里提"禁用哪些色"是允许的
+      const used = banned.filter((c) => new RegExp(`Style\\.${c}\\(`).test(source));
+      if (used.length > 0) {offenders.push(`${file}: ${used.join(', ')}`);}
+    }
+    expect(offenders, `呈现层使用了禁用色：\n${offenders.join('\n')}`).toEqual([]);
+  });
+});
+
+describe('面板安全闸门', () => {
+  it('绑定回环，且 Host 与写请求来源都要校验', async () => {
+    const server = await readFile(join(SRC, 'panel/server.ts'), 'utf8');
+    expect(server).toMatch(/\.listen\(\s*port\s*,\s*'127\.0\.0\.1'\s*,/);
+    expect(server).not.toMatch(/\.listen\(\s*port\s*\)/);          // 不得省略 host
+    expect(server).not.toMatch(/\.listen\(\s*port\s*,\s*['"]0\.0\.0\.0/);
+    expect(server).toContain('LOOPBACK_HOSTS');
+    expect(server).toContain('rejectForeign');
+    expect(server).toMatch(/sec-fetch-site|'origin'/);
+  });
+
+  it('文件白名单判定只有一处，且作用在归一化落点上', async () => {
+    const api = await readFile(join(SRC, 'panel/api.ts'), 'utf8');
+    expect((api.match(/ALLOWED_TOP\.has\(/g) ?? []).length).toBe(1);
+    expect((api.match(/withinRoot\(ctx\.root/g) ?? []).length).toBe(1);
+    // 原始串第一段判定制（本轮缺陷根因）不得复活
+    expect(api).not.toMatch(/ALLOWED_TOP\.has\([^)]*relPath\.split/);
+  });
+
+  it('markdown 只能经 sanitize 渲染，页面带 CSP', async () => {
+    const offenders: string[] = [];
+    for (const file of await tsFiles('panel')) {
+      if (file === 'panel/sanitize.ts') {continue;}
+      const source = await readFile(join(SRC, file), 'utf8');
+      if (/from 'marked'/.test(source)) {offenders.push(file);}
+    }
+    expect(offenders, `面板绕过净化层 import marked：\n${offenders.join('\n')}`).toEqual([]);
+    const views = await readFile(join(SRC, 'panel/views.ts'), 'utf8');
+    expect(views).toContain('Content-Security-Policy');
+    expect(views).toContain("default-src 'none'");
+  });
+});

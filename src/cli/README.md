@@ -13,9 +13,9 @@
 | `preview.ts` | `dsh preview [block]`：输出效果离线目检（合成事件/正文喂同一套组件，零网络零模型；非 TTY 自动降级，不进断言集） |
 
 要点：
-- `CliParseResult` 九类分支：help / repl / prompt / trace(list/show/rename/remove) / cache(stat/clear) / preview(stream/block) / continue / error。
+- `CliParseResult` 十类分支：help / repl / prompt / trace(list/show/rename/remove) / cache(stat/clear) / preview(stream/block) / panel / continue / error。
   trace 的 rename/remove 为保留词（标题恰为它们时用 ID/路径定位，开发期取舍换无歧义解析）。
-- 选项：`--config` / `--profile` / `--outputdir`（空格与等号两种写法）。
+- 选项：`--config` / `--profile` / `--outputdir` / `--port`（空格与等号两种写法；port 需 1-65535）。
 - 播报行格式：`▸ 轮 n ↑prompt ↓completion 耗时 工具调用数/最终回答`，工具缩进行
   `工具名 参数摘要 耗时 ✓/✗ 体量`；参数摘要按工具名取最能说明意图的字段
   （搜索词/域名/文件名），长值截断；收尾一行 `✓ 完成 N 轮 · M 次工具 · 用时 · 总 token`。

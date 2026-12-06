@@ -108,12 +108,19 @@ export class TraceRecorder {
     await rm(this.todoPath(sessionId), { force: true });
   }
 
-  /** 覆盖写 todo 当前清单（几十字节，覆盖无妨）。目录 traces/todo/——侧车不是会话本体，
-   * 目录名故意不与 traces/<id>.jsonl（会话文件）混淆。 */
+  /**
+   * 覆盖写 todo 当前清单。不变式：**文件存在 ⇔ 清单非空**——空清单不落盘
+   * （没有任务就没有侧车文件，避免 traces/todo/ 塞满 `[]`），曾有后清空则删文件。
+   */
   async writeTodos(sessionId: string, todos: readonly TodoItem[]): Promise<void> {
     try {
+      const path = this.todoPath(sessionId);
+      if (todos.length === 0) {
+        await rm(path, { force: true });
+        return;
+      }
       await mkdir(resolve(this.outputDir, 'todo'), { recursive: true });
-      await writeFile(this.todoPath(sessionId), `${JSON.stringify(todos)}\n`, 'utf8');
+      await writeFile(path, `${JSON.stringify(todos)}\n`, 'utf8');
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : String(error);
       diag('trace', `写入 todo 失败：${reason}`);

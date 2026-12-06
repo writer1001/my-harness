@@ -40,7 +40,7 @@ export class FileWriteTool implements Tool {
     this.root = resolve(options.root ?? projectRoot());
   }
 
-  async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {
+  async execute(args: unknown, context: ToolContext): Promise<ToolResult> {
     const parsed = parseToolArgs(fileWriteParameters, args);
     if (!parsed.ok) {return parsed;}
     const { filename, content } = parsed.data;
@@ -60,6 +60,7 @@ export class FileWriteTool implements Tool {
         path: filename,
         bytes: Buffer.byteLength(content, 'utf8'),
         kind: classifyKind(basename(filename)),
+        session: context.sessionId,
       });
       return { ok: true, data: `Wrote ${content.length} characters to ${filename}` };
     } catch (error: unknown) {

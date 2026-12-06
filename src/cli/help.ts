@@ -40,6 +40,7 @@ export function renderHelp(): void {
       { label: 'dsh trace <标题|id|文件>', description: '查看某次会话的 trace 记录' },
       { label: 'dsh cache stat', description: '查看响应缓存条目数与体积（需 config）' },
       { label: 'dsh preview', description: '离线目检输出效果（合成数据，零网络零模型）' },
+      { label: 'dsh panel', description: '打开本地工作面板（会话/产物/缓存/todo）' },
     ]),
     ...renderSection('Commands', [
       { label: 'dsh', description: '进入交互式聊天，连续多轮对话' },
@@ -52,6 +53,7 @@ export function renderHelp(): void {
       { label: 'dsh cache stat', description: '响应缓存条目数/体积/目录（需 config）' },
       { label: 'dsh cache clear', description: '清空响应缓存目录下的全部条目（需 config）' },
       { label: 'dsh preview [block]', description: '渲染管线目检：缺省模拟流式节奏；block 一次性输出（即 `dsh prompt` 形态）' },
+      { label: 'dsh panel [--port N]', description: '本地工作面板（http://127.0.0.1:10101 起，Ctrl+C 停）：时间线/网页跑任务/产物播放/缓存/todo/设置页（需 config）' },
     ]),
     ...renderSection('Arguments', [
       { label: '<text>', description: '单次任务的完整任务内容；命令为 prompt 时必填' },
@@ -63,6 +65,7 @@ export function renderHelp(): void {
       { label: '--config <path>', description: '指定用户配置文件（JSON）；缺省读取工作目录的 config.json' },
       { label: '--profile <name>', description: '指定角色预设文件，会覆盖配置文件中的 profile' },
       { label: '--outputdir <dir>', description: '指定 trace 落盘目录，会覆盖配置文件中的 traceDir' },
+      { label: '--port <N>', description: '面板监听端口（缺省 10101，仅绑 127.0.0.1）' },
     ]),
   ];
   for (const line of lines) {

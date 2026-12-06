@@ -58,11 +58,12 @@ pnpm dsh trace rename <目标> <新标题>  # 手改名（优先于 AI 名；含
 pnpm dsh trace remove <目标> ...    # 删会话记录与 todo 侧车（不碰 output/ 产物）
 pnpm dsh cache stat                # 响应缓存条目数/体积（需 config）
 pnpm dsh cache clear               # 清空响应缓存（需 config）
+pnpm dsh panel                     # 本地工作面板（http://127.0.0.1:10101：会话时间线/网页跑任务/产物播放/素材/缓存/todo/设置）
 pnpm dsh continue <会话ID>          # 从 trace 重放恢复某会话继续对话
 pnpm dsh --help                    # 帮助
 ```
 
-两条等价入口：`pnpm dsh` 与根目录 `./dsh`。选项：`--config`、`--profile`、`--outputdir`。
+两条等价入口：`pnpm dsh` 与根目录 `./dsh`。选项：`--config`、`--profile`、`--outputdir`、`--port`（面板）。
 
 ## 2. 命令派发
 
@@ -73,6 +74,7 @@ pnpm dsh --help                    # 帮助
 | `preview` (stream/block) | 渲染管线目检（同一套组件，合成数据） | 否 |
 | `trace` (list/show/rename/remove) | 读追写 trace 文件（rename/remove 追加 meta/删文件，不碰产物） | 否（目录由 `--outputdir` 定） |
 | `cache` (stat/clear) | 响应缓存查看/清理（只删缓存目录内 *.json） | **是**（缓存目录由 config 定） |
+| `panel` | 本地工作面板（127.0.0.1:10101，Ctrl+C 停）：时间线懒加载/网页内跑任务（同步非流式）/改名删除/产物播放/缓存设置 | **是**（traceDir/cache/llmProviders 由它定） |
 | `prompt` | 装配后跑一次任务（首轮后 AI 命名） | 是 |
 | `repl` | 装配后进交互 | 是 |
 | `continue` | 重放 trace 后进交互（不重新命名） | 是 |
@@ -99,17 +101,16 @@ pnpm dsh --help                    # 帮助
 
 ```
 main.ts                         瘦入口：解析 → 配置 → 派发
- └─ app/runtime/              装配（buildRuntime）+ 一轮任务记账（runAndRecord）
-     ├─ cli/                 parse-args / help / banner / repl / trace / turn-view（过程播报）
-     ├─ config/              schema + loader（JSONC；核心必填，crawl/cache 可省略）
-     ├─ preset/              registry + plugin + builtin-plugins + load
-     │    └─► implementations/tools/
-     ├─ core/agent-loop/     编排 + 独立压缩（compact.ts）
-     │    ├─► implementations/session/   窗口
-     │    ├─► implementations/llm/       基类+工厂+路由+脚本驱动
-     │    └─► implementations/tools/     工具（只经 Tool 接口）
-     ├─ trace/               recorder + reader
-     └─ types/               全类型（含 RobotsPolicyMode / CacheConfig 契约）
+ ├─ app/runtime/               装配（buildRuntime）+ 一轮任务记账（runAndRecord）
+ │    ├─► cli/                 parse-args / help / banner / repl / trace / turn-view（过程播报）
+ │    ├─► config/              schema + loader（JSONC；核心必填，crawl/cache 可省略）
+ │    ├─► preset/              registry + plugin + builtin-plugins + load（装配 tools/cache）
+ │    ├─► core/agent-loop/     编排 + 独立压缩（compact）+ 发送期折叠（fold）
+ │    │    └─► implementations/session/   窗口与消息工厂（核心层唯一许可，见 §6）
+ │    └─► trace/               recorder + reader
+ ├─ panel/                     本地工作面板（main 直接派发）：复用 app/runtime、cli 的呈现函数与 trace/manifest/cache
+ ├─ implementations/           session 窗口 / llm 后端（唯一知道 HTTP 与 wire）/ tools 工具 / cache
+ └─ types/                     全类型（含 RobotsPolicyMode / CacheConfig 契约）
 
 implementations/tools/ 按域分目录：web / download / fs / agent / support（横切护栏：
 safe-fetch、robots、path-safety、private-ip）与共用设施（tool-args、read-cap）；
@@ -132,6 +133,7 @@ zod-to-schema、cookies 等）。
 | `traces/session/` | todo 清单（continue 恢复用） |
 | `output/` | 产物目录：零散按类型入 `output/<类型>/`，批量入 `output/jobs/<任务>/<类型>/`，账本 `manifest.jsonl` |
 | `input/` | 用户导入素材，input-read 只读 |
+| `src/panel/` | 工作面板（`dsh panel`）：会话时间线/产物播放/缓存/todo，只绑 127.0.0.1 |
 | `package.json` | ESM；运行依赖 zod + cheerio + linkedom + @mozilla/readability + jsonc-parser + marked + marked-terminal + playwright + unpdf + mammoth |
 | `tsconfig.json` | strict 全家桶；rootDir=src、outDir=dist |
 
@@ -150,6 +152,7 @@ zod-to-schema、cookies 等）。
 | preset | 插件化与组合解析 |
 | config | 配置与校验 |
 | cli | 命令解析与呈现 |
+| panel | 本地工作面板（网页读写 trace/产物/缓存/todo） |
 | trace | 落盘、查阅、重放与恢复 |
 
 ## 7. 质量命令

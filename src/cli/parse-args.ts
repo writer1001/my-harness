@@ -7,6 +7,7 @@
 export type CliParseResult =
   | { readonly type: 'help' }
   | { readonly type: 'preview'; readonly mode: 'stream' | 'block' }
+  | { readonly type: 'panel'; readonly configPath?: string; readonly port?: number }
   | { readonly type: 'trace'; readonly action: 'list'; readonly outputDir?: string }
   | { readonly type: 'trace'; readonly action: 'show'; readonly target: string; readonly outputDir?: string }
   | { readonly type: 'trace'; readonly action: 'rename'; readonly target: string; readonly newTitle: string; readonly outputDir?: string }
@@ -21,6 +22,7 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
   let configPath: string | undefined; // 收集 --config 给的路径
   let profile: string | undefined;    // 收集 --profile 给的角色名
   let outputDir: string | undefined;  // 收集 --outputdir 给的 trace 目录
+  let port: number | undefined;       // 收集 --port 给的面板端口
   const positionals: string[] = [];   // 收集不带 -- 的「位置参数」
 
   // 用手写 for 循环（而非 for...of）：因为带值选项要看下一个 token。
@@ -34,23 +36,36 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
       return { type: 'help' };
     }
 
-    // ② 带值的选项：--config / --profile / --outputdir，统一「取下一个 token」。
-    if (token === '--config' || token === '--profile' || token === '--outputdir') {
+    // ② 带值的选项：--config / --profile / --outputdir / --port，统一「取下一个 token」。
+    if (token === '--config' || token === '--profile' || token === '--outputdir' || token === '--port') {
       const value = argv[index + 1];
       if (value === undefined || value.startsWith('--')) {
         return { type: 'error', message: `${token} 后必须跟一个值` };
       }
       if (token === '--config') {configPath = value;}
       else if (token === '--profile') {profile = value;}
+      else if (token === '--port') {
+        port = Number.parseInt(value, 10);
+        if (!Number.isFinite(port) || port < 1 || port > 65_535) {
+          return { type: 'error', message: `--port 需要 1-65535 的数字，得到 "${value}"` };
+        }
+      }
       else {outputDir = value;}
       index += 1;
       continue;
     }
 
-    // ③ 支持 --config=路径 / --profile=名 / --outputdir=目录 的等号写法。
+    // ③ 支持 --config=路径 / --profile=名 / --outputdir=目录 / --port=N 的等号写法。
     if (token.startsWith('--config=')) {configPath = token.slice('--config='.length); continue;}
     if (token.startsWith('--profile=')) {profile = token.slice('--profile='.length); continue;}
     if (token.startsWith('--outputdir=')) {outputDir = token.slice('--outputdir='.length); continue;}
+    if (token.startsWith('--port=')) {
+      port = Number.parseInt(token.slice('--port='.length), 10);
+      if (!Number.isFinite(port) || port < 1 || port > 65_535) {
+        return { type: 'error', message: `--port 需要 1-65535 的数字，得到 "${token.slice('--port='.length)}"` };
+      }
+      continue;
+    }
 
     // ④ 其它 -- 开头的都是不认识的选项。
     if (token.startsWith('--')) {
@@ -85,6 +100,18 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
       ...(configPath !== undefined ? { configPath } : {}),
       ...(profile !== undefined ? { profile } : {}),
       ...(outputDir !== undefined ? { outputDir } : {}),
+    };
+  }
+
+  // 子命令 panel：起本地工作面板（需 config 定 traceDir/cache；端口缺省 10101）。
+  if (command === 'panel') {
+    if (positionals.length > 1) {
+      return { type: 'error', message: 'panel 不接受额外位置参数（端口请用 --port）' };
+    }
+    return {
+      type: 'panel',
+      ...(configPath !== undefined ? { configPath } : {}),
+      ...(port !== undefined ? { port } : {}),
     };
   }
 

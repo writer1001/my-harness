@@ -85,6 +85,27 @@ describe('ResponseCache', () => {
     expect(ResponseCache.fromConfig({ enabled: true, ttlMs: 1, maxEntries: 1, maxBytes: 1, dir })).toBeDefined();
   });
 
+  it('list/raw（面板视图）：元数据降序、raw 无视 TTL 可读', async () => {
+    const dir = await tempDir();
+    const c = cache(dir, { ttlMs: 60_000 });
+    await c.set('k1', 'http://a', '正文一');
+    await new Promise((r) => setTimeout(r, 5));
+    await c.set('k2', 'http://b', '正文二');
+
+    const rows = await c.list();
+    expect(rows.map((r) => r.key)).toEqual(['k2', 'k1']);            // storedAt 降序
+    expect(rows[0]).toMatchObject({ label: 'http://b', fresh: true });
+    expect(rows[0]?.bytes).toBeGreaterThan(0);
+
+    // 过期后 get 拿不到，raw（面板查看）仍可读——两者语义不同。
+    const shortLived = cache(await tempDir(), { ttlMs: 1 });
+    await shortLived.set('k3', 'http://x', '旧正文');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(await shortLived.get('k3')).toBeUndefined();
+    expect((await shortLived.raw('k3'))?.body).toBe('旧正文');
+    expect((await shortLived.list())[0]).toMatchObject({ key: 'k3', fresh: false });
+  });
+
   it('stats 报条目与体积；clear 只删 *.json 并返回删除数；目录不存在均零', async () => {
     const missing = cache(join(await tempDir(), 'no-such'));
     expect(await missing.stats()).toEqual({ entries: 0, bytes: 0 });

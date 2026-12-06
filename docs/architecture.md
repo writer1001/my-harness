@@ -48,7 +48,7 @@ parseArgs → CliParseResult（可辨识联合，6 分支）
 | 领域落地 | `implementations/session、llm、tools、cache` | 窗口、模型后端（基类+工厂+路由+脚本驱动）、工具动作、响应缓存；tools 内按域分子目录（web/download/fs/agent/support） | types、utils |
 | 编排层 | `core/agent-loop/` | 只依赖接口编排；压缩为独立纯函数 | 仅 types 接口、session 接口 |
 | 装配层 | `preset/`、`config/` | 能力与配置组合成可运行 Agent | types、utils、tools |
-| 进程边界 | `app/`、`cli/`、`trace/`、`main.ts` | 装配、命名与执行记账（app）、命令行与呈现、落盘 | 各层 |
+| 进程边界 | `app/`、`cli/`、`panel/`、`trace/`、`main.ts` | 装配、命名与执行记账（app）、命令行与呈现、本地工作面板（panel）、落盘 | 各层 |
 
 `AgentLoop` 只依赖 `LLMProvider` / `Session` / `Tool`，永远不 import 具体 Provider 或工具类；
 具体实现仅在 `app/runtime.buildRuntime` 装配（main.ts 只做解析→配置→派发）。压缩由
@@ -94,6 +94,16 @@ parseArgs → CliParseResult（可辨识联合，6 分支）
 - **compactSession（压缩）**：超阈值把更早消息总结成摘要、改写窗口；摘要不进 Trace，continue 时由 compact 事件重建。
 - **产出清单（manifest）**：`output/manifest.jsonl`，每个成功产物一行（URL/路径/字节/类型/作业），
   用于去重（同 URL 已下过即复用）与盘点；写失败只降级为诊断，绝不打断下载。
+- **工作面板（panel）**：`dsh panel` 起的 127.0.0.1 网页（node:http，零新依赖零构建）：
+  会话时间线（骨架 SSR + 工具结果两段式懒加载 + 折叠徽标 + 右缘圆点轨道）、**面板内跑任务**
+  （POST /api/run 同步非流式，现场 buildRuntime+重放续跑，等价网页版 prompt/continue）、
+  产物播放（只列在盘、job→kind 分组同目录树、来源=产生会话回跳、不显来源工具；img/audio/video/pdf
+  交给浏览器，panelPath 双闸作用在**归一化后的落点**，Range 支持拖动）、素材/todo 管理、**设置页**
+  （config.json 全字段：providers 只读掩码，其余 jsonc 局部回写）；列表页统一字段筛选与
+  分页（GET query，无 JS 可用）。操作与 CLI 同源同语义（run/rename/remove/clear 调同一批函数）。
+  安全边界三条：只绑 127.0.0.1 且逐请求校 Host 与非 GET 来源（挡页面驱动的 CSRF 与 DNS 重绑）；
+  模型 markdown 只能经 `panel/sanitize` 净化入页（原始 HTML 转义、链接协议白名单）并叠页面 CSP；
+  文件路由白名单判定不得基于原始串首段（`output/../config.json` 必须 403）。
 - **折叠投影（fold / stub）**：发送前把超出"新鲜窗口"（config `defaults.toolFreshTurns`，缺省 1 轮）
   的大工具结果替换为 stub（元信息+首段引文+按来源分级的重取指引：web 类"重发即缓存命中"、
   本地类"可重读"、shell 类"已失效，结论应在回答里"）。三条纪律：只作用于发送（Session/Trace

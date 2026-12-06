@@ -45,7 +45,8 @@ index.ts   对外出口（只导出工具类与 Args/Options/Parameters 契约�
 要点：
 - 产物布局（写文件类工具统一遵守）：零散产物 `output/<类型>/`，批量任务传 `job` 则
   `output/jobs/<任务>/<类型>/`；类型由 MIME（优先）+ 扩展名推导，共用 `support/output-layout`，
-  显式 `filename` 仍可覆盖；每次成功写一行 `output/manifest.jsonl` 供去重与盘点。
+  显式 `filename` 仍可覆盖；每次成功写一行 `output/manifest.jsonl` 供去重与盘点；
+  账本行带 `session`（取自 ToolContext）——面板可把产物回跳到产生它的对话。
 - 能力三元组（search、shell、llm）：定义/提供/消费分离，换后端不改工具。
 - 路径安全：`safeRelativeFilename`（四道 refine）+ `resolveWithin`（二次核对），越界返回 undefined。
 - SSRF：协议白名单 + `isPrivateTarget`（字面量 + DNS 解析后判定）；会跟随重定向的工具

@@ -35,6 +35,10 @@ export interface BuiltRuntime {
 export interface BuildRuntimeOptions {
   readonly profile?: string;
   readonly restoreSessionId?: string;
+  /** 注入现成 provider（面板测试/离线装配）；缺省由 config.llmProviders 建路由。 */
+  readonly llm?: LLMProvider;
+  /** profiles 目录覆盖（面板测试用）；缺省 loadPreset 内部规则。 */
+  readonly presetDir?: string;
 }
 
 export async function buildRuntime(config: ResolvedConfig, options: BuildRuntimeOptions = {}): Promise<BuiltRuntime> {
@@ -63,8 +67,11 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
       profileName = options.profile;
     }
 
-    const preset = await loadPreset(profileName, { registry, context: config });
-    const llm = new LLMProviderRouter(config.llmProviders.map((provider) => createLLMProvider(provider)));
+    const preset = await loadPreset(profileName, {
+      registry, context: config,
+      ...(options.presetDir !== undefined ? { presetDir: options.presetDir } : {}),
+    });
+    const llm = options.llm ?? new LLMProviderRouter(config.llmProviders.map((provider) => createLLMProvider(provider)));
 
     const todoTool = preset.tools.find(isTodoStore);
     if (todoTool !== undefined && restoreTodos !== undefined) {

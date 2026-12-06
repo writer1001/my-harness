@@ -12,9 +12,11 @@ import { runPreview } from './cli/preview.js';
 import { runPrompt, runRepl } from './cli/repl.js';
 import { runCacheCommand } from './cli/cache.js';
 import { runTraceCommand } from './cli/trace.js';
+import { startPanel } from './panel/server.js';
 import { loadConfig } from './config/loader.js';
 import { buildRuntime } from './app/runtime.js';
-import { writeError } from './utils/logger.js';
+import { projectRoot } from './utils/project-root.js';
+import { writeAnswer, writeError } from './utils/logger.js';
 
 async function main(): Promise<void> {
   const parsed = parseArgs(process.argv.slice(2));
@@ -33,6 +35,34 @@ async function main(): Promise<void> {
     await runPreview(parsed.mode);
     return;
   }
+  // panel 族需要 config（traceDir/缓存目录由它定）；监听循环会撑住进程直到 Ctrl+C。
+  if (parsed.type === 'panel') {
+    let panelConfig;
+    try {
+      panelConfig = await loadConfig(parsed.configPath);
+    } catch (error: unknown) {
+      writeError(`配置错误：${error instanceof Error ? error.message : String(error)}`);
+      process.exitCode = 1;
+      return;
+    }
+    const wantedPort = parsed.port ?? 10101;
+    try {
+      const handle = await startPanel({
+        traceDir: panelConfig.traceDir,
+        root: projectRoot(),
+        cache: panelConfig.cache,
+        config: panelConfig,
+        configPath: parsed.configPath ?? 'config.json',
+      }, wantedPort);
+      writeAnswer(`面板已启动：http://127.0.0.1:${handle.port}（Ctrl+C 停止）`);
+    } catch (error: unknown) {
+      const code = error instanceof Error && 'code' in error ? String((error as NodeJS.ErrnoException).code) : '';
+      writeError(code === 'EADDRINUSE' ? `端口 ${wantedPort} 已被占用，用 --port 换一个` : `面板启动失败：${error instanceof Error ? error.message : String(error)}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+
   if (parsed.type === 'trace') {
     // trace 族不读 config（历史教训：纯文件操作免密钥依赖）；目录由 --outputdir 定。
     await runTraceCommand(parsed);

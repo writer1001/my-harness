@@ -91,7 +91,7 @@ export class MediaDownloadTool implements Tool {
       spawnYtDlp(binary, args, timeoutMs, guard, this.guardPollMs));
   }
 
-  async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {
+  async execute(args: unknown, context: ToolContext): Promise<ToolResult> {
     const parsed = parseToolArgs(mediaDownloadParameters, args);
     if (!parsed.ok) {return parsed;}
     const { url, audio_only = false, max_height, max_mb = 512, allow_playlist = false, job } = parsed.data;
@@ -164,6 +164,7 @@ export class MediaDownloadTool implements Tool {
       await appendManifest(this.root, {
         at: new Date().toISOString(), via: 'media-download', url, path: rel, bytes, kind,
         ...(job !== undefined ? { job: sanitizeJob(job) } : {}),
+        session: context.sessionId,
       });
     }
 

@@ -10,6 +10,7 @@
   `run`（一轮问答的消息增量 + 统计 + `folded` 折叠水位——末次发送被折的 toolCallId，
   "模型所见"的审计记录；投影本身是确定性重算，不靠它恢复）、`compact`（压缩摘要 + keepRecent）。
 - 侧车目录 `traces/todo/<id>.todo.json`——命名区别意与会话文件 `traces/<id>.jsonl` 混淆。
+  不变式：**文件存在 ⇔ 清单非空**（空清单不落盘、曾有后清空则删文件；无任务就没有侧车）。
 - 只追加纪律：改名=追加 meta，永不改写既有行。程序运行不删文件；
   `dsh trace remove` 是用户显式维护（连带删 traces/todo/<id>.todo.json），
   **不碰 output/ 产物**——账本与答案的生命周期不同。

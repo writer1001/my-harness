@@ -64,7 +64,7 @@ export class FileDownloadTool implements Tool {
     this.robots = new RobotsCache({ fetchImpl: this.doFetch });
   }
 
-  async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {
+  async execute(args: unknown, context: ToolContext): Promise<ToolResult> {
     const parsed = parseToolArgs(fileDownloadParameters, args);
     if (!parsed.ok) {return parsed;}
     const { url, filename, job, max_mb = 200, overwrite = false } = parsed.data;
@@ -165,6 +165,7 @@ export class FileDownloadTool implements Tool {
         // 记清洗后的 job，与目录名保持一致（账本和货架同名）。
         ...(job !== undefined ? { job: sanitizeJob(job) } : {}),
         ...(contentType !== '' ? { contentType } : {}),
+        session: context.sessionId,
       });
       return { ok: true, data: `已下载 ${formatBytes(written)}（${contentType || '未知类型'}）→ ${relPath}` };
     } catch (error: unknown) {
