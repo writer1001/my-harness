@@ -1,8 +1,9 @@
 /**
- * executor.ts —— 命令执行的「服务定义」（能力三元组之「定义」）
+ * executor.ts —— 命令执行的接口定义
  *
- * 定义「执行一条 shell 命令」的契约与规范化结果。实现方（本地/沙箱）各自提供；
- * 消费者（shell-tool）只依赖接口，不感知后端。
+ * 能力三元组里的定义一角：约定"执行一条命令"的输入、输出与超时行为，规范化结果
+ * 不掺厂商或平台细节。具体在哪执行由提供侧决定——今天是本机，将来换沙箱只加一个
+ * 实现；消费者依赖本文件，不感知后端。
  */
 
 /** 一次命令执行的规范化结果。 */
@@ -19,7 +20,7 @@ export interface ExecuteOptions {
   readonly timeoutMs: number;    // 单次截止
 }
 
-/** 命令执行后端契约：只负责「执行 + 收集输出」，排版归 shell-tool。 */
+/** 命令执行后端的契约：只负责执行与收集输出，排版归 shell-tool。 */
 export interface CommandExecutor {
   execute(command: string, options: ExecuteOptions): Promise<CommandResult>;
 }

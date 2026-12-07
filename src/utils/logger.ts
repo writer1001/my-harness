@@ -44,37 +44,39 @@ const BASE = {
 interface ColorSpec { readonly hex: string; readonly fallback: BasePair; }
 
 /**
- * 调色板（单一事实来源，两条流共用）：
- * 前 6 色为项目主题色（teal/cream/sun/salmon/coral/steel，青-日-鲑鱼系），
- * 后 6 色为补齐色相环缺口的同气质扩展（薄荷/兰紫/玫红/天蓝/琥珀/石板灰）。
- * 注意：cream/sun 在浅色主题终端上对比度偏低，宜点缀不宜成段。
+ * 调色板（单一事实来源，两条流共用）。呈现假定暗底：终端多为深色，面板主题已定死深色。
+ * 例外：代码围栏内的语法高亮沿用 marked-terminal 默认主题，那是内容自带的语义体系，
+ * 不占用也不受限于本调色板。
  *
- * 配色语义规范（全仓呈现面遵守：终端播报与面板网页同一口径）——颜色必须携带语义，
- * 每行 ≤ 3 色，bold 优先于彩色，正文与数据永不上色：
- *   teal   结构锚点：轮次标记、`agent >`、logo、表格首列、链接
- *   slate  周边注脚：耗时/token/体量/会话ID/目录（非真彩环境退回 dim，层次不变）
- *   green  成功与收敛：✓、“最终回答”
- *   amber  进行中与临界：工具参数摘要（“正在干什么”）、轮次上限、诊断标签
- *   rose   失败：✗、错误文案
- *   orchid 会话元信息：上下文播报、标题
- *   sky    中性计数：“N 个工具调用”、`you >` 这类非成败非注脚的统计
+ * 配色语义规范（全仓呈现面同一口径：终端播报与面板网页同源）——颜色必须携带语义，
+ * 每行 ≤ 3 色，bold 优先于彩色，正文与数据永不上色。常设呈现只用青-紫-蓝冷色系，
+ * **暖色是警报专用**：屏幕上出现橙红，就意味着有东西需要注意——这比到处点缀暖色信息量大。
+ *   teal   品牌锚点：logo、`▸ 轮 N`、链接、表格标题列、spinner 帧
+ *   sky    播报主角：工具名、`you >`、中性计数"N 个工具调用"
+ *   orchid 会话元信息：标题、改名、`· 上下文`
+ *   green  成功与收敛：✓、"最终回答"
+ *   slate  注脚：耗时/token/体量/会话ID——浅雾蓝，仍是低注意力色，但偏冷不脏
+ *   amber  ⚠ 警告与临界专用：轮次上限、diag 标签——日常播报不许碰
+ *   rose   ⚠ 失败专用：✗、错误文案
  * 禁用：cream/sun/salmon/coral/mint/steel——存在是为补齐色相环，不是到处可用
- * （test/architecture.test.ts 卡住这一条）。例外：代码围栏内的语法高亮用 marked-terminal
- * 默认主题（蓝关键字/青数字等），那是内容级的自成体系语义，不占用本 UI 调色板。
+ * （test/architecture.test.ts 卡住这一条）。
  */
 const palette = {
-  teal: { hex: '#08d9d6', fallback: BASE.cyan }, // 主题青：强调、链接感
-  cream: { hex: '#eaffd0', fallback: BASE.green }, // 米白绿：极浅点缀
-  sun: { hex: '#fce38a', fallback: BASE.yellow }, // 日光黄：提醒、待办
-  salmon: { hex: '#f38181', fallback: BASE.red }, // 鲑红：温和的负反馈
-  coral: { hex: '#f08a5d', fallback: BASE.red }, // 珊瑚橙：进行中、警告
-  steel: { hex: '#3090a1', fallback: BASE.cyan }, // 钢青：次级结构信息
-  mint: { hex: '#95e1d3', fallback: BASE.cyan }, // 薄荷：teal 的浅伴色
-  orchid: { hex: '#aa96da', fallback: BASE.magenta }, // 兰紫：摘要/元信息
-  rose: { hex: '#e05c6b', fallback: BASE.red }, // 玫红：强调错误
-  sky: { hex: '#7dc4e4', fallback: BASE.blue }, // 天蓝：普通信息
-  amber: { hex: '#ffbf69', fallback: BASE.yellow }, // 琥珀：耗时、临界值
-  slate: { hex: '#8d99ae', fallback: BASE.dim }, // 石板灰：弱化注脚
+  // 语义色：暗底上全部取高明度，既不沉底也不糊成一片
+  teal: { hex: '#45e0d3', fallback: BASE.cyan }, // 亮水青
+  sky: { hex: '#7cc7ff', fallback: BASE.cyan }, // 浅天蓝
+  orchid: { hex: '#c0a8ff', fallback: BASE.magenta }, // 浅鸢尾紫
+  green: { hex: '#7ee787', fallback: BASE.green }, // 薄荷绿（冷向）
+  slate: { hex: '#a6b8d4', fallback: BASE.dim }, // 浅雾蓝
+  amber: { hex: '#fbc860', fallback: BASE.yellow }, // 亮琥黄：仅警告
+  rose: { hex: '#ff8d8d', fallback: BASE.red }, // 浅珊瑚红：仅失败
+  // 禁用色：补色环用，不参与呈现
+  cream: { hex: '#eaffd0', fallback: BASE.green }, // 米白绿：浅色底才成立
+  sun: { hex: '#fce38a', fallback: BASE.yellow },
+  salmon: { hex: '#f38181', fallback: BASE.red },
+  coral: { hex: '#f08a5d', fallback: BASE.red },
+  steel: { hex: '#3090a1', fallback: BASE.cyan }, // 暗底上沉底
+  mint: { hex: '#95e1d3', fallback: BASE.cyan },
 } as const satisfies Record<string, ColorSpec>;
 
 /** 调色板键名，供类型收窄（Record<PaletteName, …>）。 */
@@ -98,13 +100,12 @@ function makePalette(isTTY: boolean): Record<PaletteName, (text: string) => stri
   return Object.fromEntries(styles) as Record<PaletteName, (text: string) => string>;
 }
 
-/** 正文样式（bold/dim/下划线 + 常用色 + 调色板）。 */
+/** 正文样式（bold/dim/下划线 + 基础色 + 调色板；green 只在调色板定义，不重复列基础色）。 */
 export const stdoutStyle = {
   bold: makeStyle(stdoutIsTTY, '\u001b[1m', '\u001b[22m'),
   dim: makeStyle(stdoutIsTTY, '\u001b[2m', '\u001b[22m'),
   underline: makeStyle(stdoutIsTTY, '\u001b[4m', '\u001b[24m'),
   red: makeStyle(stdoutIsTTY, '\u001b[31m', '\u001b[39m'),
-  green: makeStyle(stdoutIsTTY, '\u001b[32m', '\u001b[39m'),
   yellow: makeStyle(stdoutIsTTY, '\u001b[33m', '\u001b[39m'),
   blue: makeStyle(stdoutIsTTY, '\u001b[34m', '\u001b[39m'),
   magenta: makeStyle(stdoutIsTTY, '\u001b[35m', '\u001b[39m'),
@@ -117,7 +118,6 @@ export const stderrStyle = {
   bold: makeStyle(stderrIsTTY, '\u001b[1m', '\u001b[22m'),
   dim: makeStyle(stderrIsTTY, '\u001b[2m', '\u001b[22m'),
   red: makeStyle(stderrIsTTY, '\u001b[31m', '\u001b[39m'),
-  green: makeStyle(stderrIsTTY, '\u001b[32m', '\u001b[39m'),
   yellow: makeStyle(stderrIsTTY, '\u001b[33m', '\u001b[39m'),
   magenta: makeStyle(stderrIsTTY, '\u001b[35m', '\u001b[39m'),
   cyan: makeStyle(stderrIsTTY, '\u001b[36m', '\u001b[39m'),
@@ -138,8 +138,8 @@ export function writeRaw(text: string): void {
 }
 
 /**
- * 诊断（stderr），格式 `[scope] 内容`。
- * 若 spinner 正在驻留，先清掉它、写完诊断行后再重绘，让 spinner 停到最底行。
+ * 诊断（stderr），格式 `[scope] 内容`，scope 标签用琥黄——诊断是警报家族，
+ * 与常设冷色播报区分开。若 spinner 正在驻留，先清掉它、写完再重绘，让 spinner 停到最底行。
  */
 export function diag(scope: string, message: string): void {
   clearSpinnerLine();
@@ -147,7 +147,7 @@ export function diag(scope: string, message: string): void {
   repaintSpinner();
 }
 
-/** 错误（stderr，套玫红），其余同 diag。 */
+/** 错误（stderr，套浅珊瑚红），其余同 diag。 */
 export function writeError(message: string): void {
   clearSpinnerLine();
   process.stderr.write(`${stderrStyle.rose(message)}\n`);
@@ -179,7 +179,7 @@ function clearSpinnerLine(): void {
 }
 
 /** 画一帧：`\r` 回行首、写帧符号 + 消息，下一帧覆盖上一帧形成动画。
- * 帧符号用主题青、消息石板灰——spinner 是环境音不是信息，颜色要轻。 */
+ * 帧符号用品牌青、消息用注脚蓝——spinner 是环境音不是信息，颜色要轻。 */
 function paintSpinner(): void {
   if (!stderrIsTTY) {return;}
   const frame = SPINNER_FRAMES[spinnerFrame % SPINNER_FRAMES.length] ?? '.';
@@ -187,11 +187,7 @@ function paintSpinner(): void {
 }
 
 /** 若 spinner 在跑，立即重画一次（diag/writeError 写完后恢复驻留）。 */
-function repaintSpinner(): void {
-  if (spinnerTimer !== undefined) {
-    paintSpinner();
-  }
-}
+function repaintSpinner(): void {if (spinnerTimer !== undefined) {paintSpinner();}}
 
 /** 启动 spinner：先停旧的，再每 128ms 刷一帧。 */
 export function startSpinner(message: string): void {

@@ -1,8 +1,9 @@
 /**
- * router.ts —— LLM 后端故障转移（failover）
+ * router.ts —— 多后端故障转移
  *
- * 实现 LLMProvider，持有多个后端实例，按数组顺序尝试：当前后端抛错且（流式）尚未
- * 产出增量时，自动切下一个；全部失败则抛最后一个错误。
+ * 实现同一个 Provider 契约，内部按配置顺序持有若干后端。当前后端网络错误、非 2xx
+ * 或缺凭据时换下一个，全部失败才抛最后一个错误。流式调用一旦开始吐出内容就不再
+ * 切换——中途换后端会让用户看到重复输出，宁可报错也不重复。
  */
 import type { ChatOptions, ChatResponse, LLMProvider, Message, StreamChunk } from '../../types/index.js';
 import { diag } from '../../utils/logger.js';

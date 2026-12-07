@@ -1,9 +1,9 @@
 /**
  * file-write-tool.ts —— 向项目内写文本文件
  *
- * 供模型写生成产物（报告/译文，建议放 output/）或修改代码。根目录为项目根
- * （可配置）；路径仍受 path-safety 两道护栏约束，防写出项目根。
- * 成功写一行产出清单——账本覆盖"生成的"与"下载的"两类产物，期末盘点不漏项。
+ * 供模型产出报告、译文之类的文件，或修改代码；产物建议放输出目录。路径走与其他
+ * 文件工具相同的闸门，限在项目根内。每次成功在产物账本记一行：生成的与下载的产物
+ * 进同一本账，盘点时不漏项。
  */
 import { mkdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';

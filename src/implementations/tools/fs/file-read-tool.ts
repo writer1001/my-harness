@@ -1,9 +1,9 @@
 /**
  * file-read-tool.ts —— 读项目内的文本文件
  *
- * 供模型读取代码、配置、资料等。根目录为项目根（可配置）；路径仍受
- * path-safety 两道护栏约束（相对名 + 目录内），防写出项目根。
- * 体积闸门与截断口径与 document-read / input-read 共用（read-cap / truncateText）。
+ * 供模型读代码、配置与资料。根目录是项目根，装配时可注入。路径走共用的文件闸门：
+ * 先拒绝绝对路径、盘符与上级目录段，解析之后还要核对落点确实在根内。体积预检与
+ * 截断口径和 document-read、input-read 共用同一套。
  */
 import { resolve } from 'node:path';
 import { z } from 'zod';

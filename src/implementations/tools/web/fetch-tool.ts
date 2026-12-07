@@ -1,10 +1,12 @@
 /**
- * fetch-tool.ts —— 网页/API 抓取工具
+ * fetch-tool.ts —— 网页与 API 抓取
  *
- * 作用：按给定 URL 发 HTTP 请求，把响应体清洗成纯文本返回。
- * 关键设计点：响应截断（控 token）、可重试（限流/网关）、SSRF 防护集中在
- * safeFetch（协议 + 地址 + 重定向逐跳）；robots.txt 由装配层配置决定是否
- * 检查（respect 时：路径禁入则拒、Crawl-delay 同域节流；拉不到 fail-open）。
+ * 按 URL 发请求，把响应清洗成纯文本回喂。网络侧的安全与体积控制都不在这里重写：
+ * 协议、地址与逐跳重定向归 safeFetch，读进内存的体积归 safe-body。正文提取后仍会
+ * 超长截断，但那只控制 token——存储与闸门发生在截断之前。
+ *
+ * 礼貌策略由装配层注入的 robots 开关决定：respect 时路径禁入即拒，同域按站要求的
+ * 间隔节流，拉不到规则文件则放行。缓存命中与再验证的语义见 cache 模块。
  */
 import { Readability } from '@mozilla/readability';
 import { load } from 'cheerio';
@@ -16,6 +18,7 @@ import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { truncateText } from '../../../utils/truncate.js';
 import { parseToolArgs } from '../support/tool-args.js';
 import { FetchPolicyError, safeFetch } from '../support/safe-fetch.js';
+import { MAX_TEXT_BODY, readCappedText } from '../support/safe-body.js';
 import { AGENT_UA, RobotsCache } from '../support/robots.js';
 import { sleep } from '../../../utils/sleep.js';
 import { isCacheableContentType, ResponseCache } from '../../cache/response-cache.js';
@@ -46,6 +49,7 @@ export interface FetchToolOptions {
   readonly robotsDefault?: RobotsPolicyMode; // 礼貌策略（装配层由 config crawl.robots 注入），默认 respect
   readonly allowPrivate?: boolean;   // 仅供测试本地服务器；对外装配不开放
   readonly cache?: ResponseCache;    // 文本响应磁盘缓存（装配层注入；未开启则不传）
+  readonly maxBodyBytes?: number;    // 响应体体积闸门，默认 MAX_TEXT_BODY；测试用小值验证拒读路径
 }
 
 export class FetchTool implements Tool {
@@ -62,6 +66,7 @@ export class FetchTool implements Tool {
   private readonly allowPrivate: boolean;
   private readonly robots: RobotsCache;
   private readonly cache: ResponseCache | undefined;
+  private readonly maxBodyBytes: number;
   /** origin → 下次允许请求的时刻（Crawl-delay 节流；实例常驻登记簿，跨调用生效）。 */
   private readonly nextAllowedAt = new Map<string, number>();
 
@@ -74,6 +79,7 @@ export class FetchTool implements Tool {
     this.allowPrivate = options.allowPrivate ?? false;
     this.robots = new RobotsCache({ fetchImpl: this.doFetch, allowPrivate: this.allowPrivate });
     this.cache = options.cache;
+    this.maxBodyBytes = options.maxBodyBytes ?? MAX_TEXT_BODY;
   }
 
   async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {
@@ -104,10 +110,11 @@ export class FetchTool implements Tool {
 
     // 缓存查询在 robots 之后：新鲜命中不发网络；过期但有服务器指纹则带条件头再验证。
     // 仅 GET 参与（HEAD 结果与 GET 不同形）。
-    const cacheKey = this.cache !== undefined && use_cache && method === 'GET'
+    const cache = this.cache;
+    const cacheKey = cache !== undefined && use_cache && method === 'GET'
       ? ResponseCache.key('web-fetch', [url, stableHeaders(headers)])
       : undefined;
-    const stale = cacheKey !== undefined ? await this.cache!.entry(cacheKey) : undefined;
+    const stale = cache !== undefined && cacheKey !== undefined ? await cache.entry(cacheKey) : undefined;
     if (stale !== undefined && stale.fresh) {
       return { ok: true, data: annotateHit(stale.body, max_chars, offset, '本地缓存命中') };
     }
@@ -117,7 +124,7 @@ export class FetchTool implements Tool {
 
     let attempt = 0;
 
-    // 重试循环：只有 return 才能退出，故无「自然结束」的兜底死代码。
+      // 重试循环只有 return 一个出口，不存在循环体自然耗尽后的兜底死代码。
     for (;;) {
       try {
         const signal = AbortSignal.timeout(this.timeoutMs); // 每次现建超时信号，不留跨调用状态
@@ -128,8 +135,8 @@ export class FetchTool implements Tool {
         }, this.doFetch, 5, this.allowPrivate);
 
         // 304：服务器确认内容未变——只花一个空头，刷新时间窗后复用旧副本。
-        if (response.status === 304 && cacheKey !== undefined && stale !== undefined) {
-          await this.cache!.touch(cacheKey);
+        if (response.status === 304 && cache !== undefined && cacheKey !== undefined && stale !== undefined) {
+          await cache.touch(cacheKey);
           return { ok: true, data: annotateHit(stale.body, max_chars, offset, '缓存再验证命中(304)') };
         }
 
@@ -148,8 +155,11 @@ export class FetchTool implements Tool {
           return { ok: false, error: `HTTP ${response.status} ${response.statusText}` };
         }
 
-        // 成功：读 body → 按类型提取 → 超长截断 → 返回。
-        const raw = await response.text();
+        // 成功：体积闸门下读 body → 按类型提取 → 超长截断 → 返回。
+        // 整读被 safe-body 拦下：超限的对方响应不该把本进程撑爆。
+        const bodyRead = await readCappedText(response, this.maxBodyBytes);
+        if (!bodyRead.ok) {return { ok: false, error: bodyRead.error };}
+        const raw = bodyRead.text;
         const contentType = response.headers.get('content-type') ?? '';
         const body = isHtmlContent(contentType, raw) ? extractReadableText(raw) : raw;
 
@@ -158,11 +168,11 @@ export class FetchTool implements Tool {
           : truncateText(body, max_chars);
 
         // 只存文本类 2xx 正文（存提取后的结果，命中时零解析成本）；顺带记下服务器指纹。
-        if (this.cache !== undefined && cacheKey !== undefined) {
+        if (cache !== undefined && cacheKey !== undefined) {
           const etag = response.headers.get('etag') ?? undefined;
           const lastModified = response.headers.get('last-modified') ?? undefined;
           if (isCacheableContentType(contentType)) {
-            await this.cache.set(cacheKey, url, body, {
+            await cache.set(cacheKey, url, body, {
               ...(etag !== undefined ? { etag } : {}),
               ...(lastModified !== undefined ? { lastModified } : {}),
             });

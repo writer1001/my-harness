@@ -1,12 +1,13 @@
 /**
- * file-download-tool.ts —— 直链文件下载（音频/视频/文档/压缩包等二进制资源）
+ * file-download-tool.ts —— 直链文件下载
  *
- * 与 web-fetch 的分工：web-fetch 把响应读成文本（二进制会成乱码），本工具把响应体
- * 流式写盘，支撑大文件。护栏：safeFetch（逐跳 SSRF）+ robots 检查（先于一切网络
- * 动作与清单复用；开关同 fetch/render 归 config crawl.robots）+ path-safety（落盘限
- * 项目根内）+ 大小上限（超限中断并清理半成品）+ HTML 拒绝（网页请走 web-fetch）。
- * 产物归位：未显式指定文件名时按 output-layout 规则落位（output/<类型>/ 或
- * output/jobs/<作业>/<类型>/），并写 output/manifest.jsonl 记账；同 URL 已下过则直接复用。
+ * 音频、视频、文档、压缩包这类二进制资源不能走 web-fetch：那会把字节读成文本，
+ * 二进制就成了乱码。这个工具把响应流式写盘，整份文件从不进内存，所以大文件也安全，
+ * 超出设定上限时中断并删掉半成品。拿到的是网页而非直链则直接拒绝，指引改用抓取。
+ *
+ * 护栏全部复用横切组件，本工具不重写任何一条：逐跳校验地址的取回函数、先于一切网络
+ * 动作与账本复用的站点规则判定、只在项目根内落盘的路径闸门。落点由布局规则决定，
+ * 成功后记一笔账，同一地址已经下过就直接复用而不重抓。
  */
 import { mkdir, open, rm, stat } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';

@@ -1,8 +1,8 @@
 /**
- * 大语言模型提供商（LLM Provider）抽象层。
+ * 模型 Provider 的抽象。
  *
- * Provider 是唯一知道厂商 HTTP API 细节的地方。Agent 循环仅依赖此接口，
- * 因此更换模型（兼容 OpenAI 的、本地的、Mock 的）永远不需要修改循环本身。
+ * Provider 是全进程唯一知道厂商接口细节的地方。循环只依赖这个接口，因此换成兼容
+ * OpenAI 风格的后端、本地模型或测试替身，都不必动循环一个字。
  */
 
 import type { Message, TokenUsage } from './message.js';

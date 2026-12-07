@@ -70,7 +70,7 @@ export function latestTitle(records: readonly TraceRecord[]): string | undefined
 }
 
 /**
- * 把用户给的「文件路径 / 会话 ID / 标题」解析成会话 ID。
+ * 把用户给的三种形态——文件路径、会话 ID、标题——统一解析成会话 ID。
  * 优先级固定，避免歧义：
  *   ① .jsonl 结尾 → 视为路径，取文件名（去后缀）；
  *   ② 存在同名 <outputDir>/<x>.jsonl → 视为会话 ID；
@@ -143,7 +143,7 @@ export function extractAssistantTurns(records: readonly TraceRecord[]): Message[
   return turns;
 }
 
-/** 把「会话 ID 或文件路径」组装成 trace 文件路径。 */
+/** 会话 ID 或文件路径进，trace 文件路径出。 */
 export function resolveTracePath(sessionID: string, outputDir = 'traces'): string {
   if (sessionID.endsWith('.jsonl')) {
     return resolve(sessionID);

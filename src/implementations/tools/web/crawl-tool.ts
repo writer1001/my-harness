@@ -1,16 +1,19 @@
 /**
- * crawl-tool.ts —— 整站爬取工具（Tavily crawl / map）
+ * crawl-tool.ts —— 云端整站爬取
  *
- * 作用：一次调用遍历整站——map 模式只回站点的 URL 结构清单（快、便宜，适合先看
- * 地图），crawl 模式逐页抓正文（去重、深度广度、robots、正文清洗均在云端完成）。
- * 与 web-fetch 的分工：单页用 web-fetch，多页/整站用 web-crawl。
- * 关键设计点：每页正文按字符数截断（控上下文）、结果用 Zod 校验 wire 形状、缺 Key 构造期 fail-fast。
+ * 一次调用遍历整站。只取地址结构时走快而省的地图模式，要逐页正文时走抓取模式，
+ * 后者的去重、深度广度控制、站点规则与正文清洗都在云端完成。单页交给 web-fetch，
+ * 多页或整站才用它。
+ *
+ * 每页正文按字符数截断再拼进结果，用来约束一次注入的总量；响应回来先过形状校验，
+ * 凭据缺失在构造期就失败，不让配置错误拖到对话中途才爆。
  */
 import { z } from 'zod';
 import type { JSONSchema, Tool, ToolContext, ToolResult } from '../../../types/index.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { truncateText } from '../../../utils/truncate.js';
 import { parseToolArgs } from '../support/tool-args.js';
+import { MAX_API_BODY, MAX_ERROR_DETAIL, readCappedText } from '../support/safe-body.js';
 
 /** 每页正文注入模型的最大字符数；整站结果靠它约束总 token 规模。 */
 const MAX_PAGE_CHARS = 2_000;
@@ -92,11 +95,13 @@ export class CrawlTool implements Tool {
       });
 
       if (!response.ok) {
-        const detail = await response.text().catch(() => '');
-        return { ok: false, error: `Crawl API 错误 ${response.status}: ${detail.slice(0, 300)}` };
+        const detail = await readCappedText(response, MAX_ERROR_DETAIL);
+        return { ok: false, error: `Crawl API 错误 ${response.status}: ${(detail.ok ? detail.text : '').slice(0, 300)}` };
       }
 
-      const raw: unknown = await response.json();
+      const bodyRead = await readCappedText(response, MAX_API_BODY);
+      if (!bodyRead.ok) {return { ok: false, error: bodyRead.error };}
+      const raw: unknown = JSON.parse(bodyRead.text);
       return mode === 'map'
         ? formatMap(url, limit, raw)
         : formatCrawl(url, max_depth, limit, raw);

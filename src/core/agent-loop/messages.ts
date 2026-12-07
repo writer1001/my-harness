@@ -1,8 +1,9 @@
 /**
- * 把编排循环里发生的事件，投影成 Session 用的规范化 Message。
+ * messages.ts —— 把循环事件投影成消息
  *
- * 约定：所有构造都经 `createMessage`，保证可选字段只在「确实有值」时才落，
- * 消息对象里不会出现值为 undefined 的字段。
+ * 循环内部发生的文本、工具调用、工具结果，统一经消息工厂规范化成 Message 再进
+ * 窗口：可选字段只在有值时才进对象，消息里不会出现值为 undefined 的字段。
+ * 这条约定是报文层与测试都依赖的，工厂保证了它结构上不可能被绕过。
  */
 
 import type { Message, ToolCall, ToolResultPart } from '../../types/index.js';

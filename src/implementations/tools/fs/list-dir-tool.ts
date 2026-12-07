@@ -1,7 +1,8 @@
 /**
  * list-dir-tool.ts —— 列目录
  *
- * 帮助模型了解项目结构：默认列项目根，可指定子目录；区分子目录与文件。
+ * 帮模型摸清项目结构：默认列项目根，可指定子目录，输出区分目录与文件。目录参数
+ * 允许指向根本身，落点仍过闸门。
  */
 import { readdir, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';

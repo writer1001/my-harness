@@ -1,12 +1,12 @@
 /**
- * schema.ts —— 用户配置文件的「形状声明」
+ * schema.ts —— 用户配置文件的形状
  *
- * 作用：用 Zod 描述 config.json 的形状。所有全局配置字段必填——
- * 默认值只在 config.json 里，代码不再放任何默认常量。形状不符即报错。
- * 厂商标识只作 type 字段的值，不作字段名/键名。
- * 词汇归属：crawl.robots 与 cache 块的 schema 住在本文件（用户配置的形状是
- * config 的职责）；其运行时类型契约在 types/（RobotsPolicyMode / CacheConfig），
- * 实现层（tools/robots、cache/ResponseCache）只消费类型，装配层不再反向依赖实现。
+ * 用 Zod 描述 config.json。全局字段一律必填，默认值只存在于配置文件里，代码不
+ * 另存一份——同一个参数出现两处真相，迟早漂移成两处不一致。厂商名只作 type 字段
+ * 的取值，不作字段名，新增厂商不引入新形状。
+ *
+ * 站点策略与缓存块的校验形状也住在这里；它们的运行时类型在契约层，配置与工具
+ * 各自向下引用同一套词汇，彼此不互引。
  */
 import { z } from 'zod';
 import type { RobotsPolicyMode } from '../types/index.js';

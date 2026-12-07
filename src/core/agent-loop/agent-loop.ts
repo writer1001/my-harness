@@ -1,10 +1,12 @@
 /**
- * agent-loop.ts —— 编排引擎（思考 → 行动 → 观察）
+ * agent-loop.ts —— 循环编排：思考、行动、观察
  *
- * 一句话职责：把一次用户输入，驱动到「模型给出不含工具调用的最终回答」为止。
- * 只依赖三个接口（LLMProvider / Session / Tool）。上下文压缩不在此层。
- * 过程可见性：经 run/runStream 传入的事件回调向呈现层播报结构化事实
- * （每轮耗时/token、每次工具的参数与结果体量），本模块自身不写任何流。
+ * 一次运行把用户输入驱动到模型给出不含工具调用的最终回答为止。它只认三个注入
+ * 契约：模型能对话、窗口能追加、工具能执行；对面是哪家后端、装了哪些工具由装配层
+ * 决定。上下文压缩发生在循环开始之前，也不归这里。
+ *
+ * 本层一行流都不写。每轮每工具的结构化事实——耗时、token、参数、结果体量、成败
+ * ——经 onEvent 回调交给呈现适配器，终端与网页面板因此共用同一个循环。
  */
 import type {
   ChatOptions, ChatResponse, LLMProvider, Message, Tool, ToolCall, ToolCallArguments, TokenUsage,
@@ -258,7 +260,7 @@ export class AgentLoop {
 
     try {
       const result = await tool.execute(call.arguments, { sessionId: this.session.id });
-      // 失败回喂附加停止重试提示，作为「止损」的文案级缓解。
+      // 失败回喂时附一句"停止重试"的提示，做文案级的止损。
       if (result.ok) {
         onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: true, bytes: result.data.length });
         return createToolMessage(call.id, result.data, false);

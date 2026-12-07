@@ -1,7 +1,10 @@
 /**
- * shell-tool.ts —— 面向模型的命令执行工具（能力三元组之「消费者」）
+ * shell-tool.ts —— 面向模型的命令执行
  *
- * 只做三件事：Zod 校验参数、委托给 CommandExecutor、把结果排版成模型可读文本。
+ * 能力三元组里的消费一角：校验参数、委托给注入的执行后端、把结果排版成模型好读的
+ * 文本，仅此三件事。工作目录限在项目根内；命令内容本身不做过滤——这个工具的定位
+ * 是执行能力而不是沙箱，边界靠角色名单把关：某个角色能不能用 shell，由 profile
+ * 决定，不由模型决定。
  */
 import { z } from 'zod';
 import type { JSONSchema, Tool, ToolContext, ToolResult } from '../../../../types/index.js';

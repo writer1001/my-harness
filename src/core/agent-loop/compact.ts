@@ -1,6 +1,18 @@
+/**
+ * compact.ts —— 窗口过长时的压缩
+ *
+ * 历史超过阈值时，把更早的消息交给模型总结成一段摘要，改写窗口，保留最近几条原文。
+ * 这是过程外的操作：不经过循环的追加入口，直接改写窗口，所以它有独立的事件类型进
+ * 历史，重放时按该事件重建。是否启用、阈值、保留条数、摘要提示词全部由角色文件声明，
+ * 本文件只留一条兜底的中文提示词。
+ *
+ * 摘要调用的用量交回调用方并入本轮账目；失败不阻断对话——压缩是锦上添花，
+ * 把原因带回交给呈现层即可。
+ */
+
 import { randomUUID } from 'node:crypto';
 import type { ContextConfig, LLMProvider, Message, TokenUsage } from '../../types/index.js';
-import { type Session,isOriginalSystem  } from '../../implementations/session/index.js';
+import { type Session, isOriginalSystem } from '../../implementations/session/index.js';
 import { extractText } from './messages.js';
 
 const DEFAULT_SUMMARIZE_PROMPT = '把以下对话压缩成简要摘要，保留关键事实、用户目标与未完成事项，用中文。';

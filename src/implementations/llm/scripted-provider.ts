@@ -1,11 +1,9 @@
 /**
- * scripted-provider.ts —— 脚本驱动的 LLMProvider（mock / replay 共用）
+ * scripted-provider.ts —— 不联网的假后端
  *
- * 不连 API、不联网：按预先排好的 assistant 消息序列逐次返回，用于离线跑
- * agent-loop 流程。数据来源有两种：
- *   mock   —— 手写脚本（buildAssistantMessage / buildToolCall 构造）；
- *   replay —— 从 trace 提取的 assistant 序列（trace/reader 的 extractAssistantTurns）。
- * 脚本耗尽后重复最后一条，保证循环不会因「无脚本可用」而异常退出。
+ * 按预先排好的 assistant 消息序列逐次返回，让整条循环流程不碰 API、不需要凭据
+ * 就能跑完。脚本来源有两种：测试手写，或从历史记录提取后回放。序列耗尽后重复
+ * 最后一条，循环不会因无脚本可用而异常退出。
  */
 import { randomUUID } from 'node:crypto';
 import type { ChatOptions, ChatResponse, LLMProvider, Message, StreamChunk, ToolCall } from '../../types/index.js';

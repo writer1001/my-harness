@@ -11,6 +11,7 @@ import { renderHelp } from './cli/help.js';
 import { runPreview } from './cli/preview.js';
 import { runPrompt, runRepl } from './cli/repl.js';
 import { runCacheCommand } from './cli/cache.js';
+import { runPrune } from './cli/prune.js';
 import { runTraceCommand } from './cli/trace.js';
 import { startPanel } from './panel/server.js';
 import { loadConfig } from './config/loader.js';
@@ -66,6 +67,16 @@ async function main(): Promise<void> {
   if (parsed.type === 'trace') {
     // trace 族不读 config（历史教训：纯文件操作免密钥依赖）；目录由 --outputdir 定。
     await runTraceCommand(parsed);
+    return;
+  }
+
+  // prune 同 trace 族：纯文件治理不读 config，目录靠 --outputdir；缺省预览，--apply 才删。
+  if (parsed.type === 'prune') {
+    await runPrune({
+      apply: parsed.apply, orphans: parsed.orphans,
+      ...(parsed.outputDir !== undefined ? { outputDir: parsed.outputDir } : {}),
+      ...(parsed.keepDays !== undefined ? { keepDays: parsed.keepDays } : {}),
+    });
     return;
   }
 

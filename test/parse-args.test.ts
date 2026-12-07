@@ -74,6 +74,21 @@ describe('parseArgs', () => {
     expect(parseArgs(['panel', '--port', '70000'])).toEqual({ type: 'error', message: expect.stringContaining('1-65535') });
   });
 
+  it('prune 子命令：缺省预览，旗标与 --keep-days 两种写法', () => {
+    expect(parseArgs(['prune'])).toEqual({ type: 'prune', apply: false, orphans: false });
+    expect(parseArgs(['prune', '--apply'])).toEqual({ type: 'prune', apply: true, orphans: false });
+    expect(parseArgs(['prune', '--orphans', '--apply'])).toEqual({ type: 'prune', apply: true, orphans: true });
+    expect(parseArgs(['prune', '--keep-days', '7'])).toEqual({ type: 'prune', apply: false, orphans: false, keepDays: 7 });
+    expect(parseArgs(['prune', '--keep-days=0'])).toEqual({ type: 'prune', apply: false, orphans: false, keepDays: 0 });
+    expect(parseArgs(['prune', '--outputdir', 't'])).toEqual({ type: 'prune', apply: false, orphans: false, outputDir: 't' });
+    expect(parseArgs(['prune', '--keep-days', '-3'])).toEqual({ type: 'error', message: expect.stringContaining('--keep-days') });
+    expect(parseArgs(['prune', '--keep-days', 'x'])).toEqual({ type: 'error', message: expect.stringContaining('--keep-days') });
+    expect(parseArgs(['prune', 'extra'])).toEqual({ type: 'error', message: expect.stringContaining('位置参数') });
+    // prune 旗标误用于别的子命令：报错而非静默忽略
+    expect(parseArgs(['trace', '--apply'])).toEqual({ type: 'error', message: expect.stringContaining('只对 prune') });
+    expect(parseArgs(['prompt', 'hi', '--orphans'])).toEqual({ type: 'error', message: expect.stringContaining('只对 prune') });
+  });
+
   it('continue 需要会话 ID', () => {
     expect(parseArgs(['continue'])).toEqual({
       type: 'error',

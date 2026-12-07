@@ -1,8 +1,9 @@
 /**
- * builtin-plugins.ts —— 内置插件
+ * builtin-plugins.ts —— 内置能力的分组
  *
- * 把项目里的工具分组成「插件」挂进登记簿。
- * （web = 抓取+渲染+搜索+整站爬取；files = 读写+直链/媒体下载+素材；code = shell+列目录+搜文件+任务清单）
+ * 项目里的工具按能力域分成三组挂进登记簿：web 管页面内容的获取，files 管资源
+ * 文件与本地读写，code 管命令执行与项目自查。分组的依据是"哪类任务会想同时用到
+ * 它们"，角色文件因此可以按组勾选，不必逐个列长名单。
  */
 import type { ResolvedConfig } from '../config/loader.js';
 import { ResponseCache } from '../implementations/cache/index.js';

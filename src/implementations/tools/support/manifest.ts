@@ -13,7 +13,7 @@ import { diag } from '../../../utils/logger.js';
 
 export interface ManifestEntry {
   readonly at: string;               // ISO 时间
-  readonly via: string;              // 产生它的工具名（file-download / media-download / web-render）
+  readonly via: string;              // 产生它的工具名
   readonly url: string;
   readonly path: string;             // 相对项目根
   readonly bytes: number;
@@ -41,9 +41,8 @@ export async function appendManifest(root: string, entry: ManifestEntry): Promis
 /** 读全量清单；文件缺失/坏行返回可解析的部分（清单是缓存性质，坏了不炸）。 */
 export async function readManifest(root: string): Promise<readonly ManifestEntry[]> {
   let raw: string;
-  try {
-    raw = await readFile(resolve(root, MANIFEST_REL_PATH), 'utf8');
-  } catch {return [];}
+  try {raw = await readFile(resolve(root, MANIFEST_REL_PATH), 'utf8');}
+  catch {return [];}
   const entries: ManifestEntry[] = [];
   for (const line of raw.split('\n')) {
     if (line.trim() === '') {continue;}

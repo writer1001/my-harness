@@ -1,11 +1,9 @@
 /**
- * message-factory.ts —— 消息规范化的"唯一入口"
+ * message-factory.ts —— 消息构造的唯一入口
  *
- * 作用：构造一条规范化、不可变的 Message。
- *
- * 为什么所有消息都要经它：Message.content 恒为 readonly MessagePart[]。
- * 这个函数是唯一"把关点"，把裸字符串统一转成片段数组，于是下游永远是数组，
- * 永远不用写 `typeof content === 'string'` 这种判断。
+ * Message 的内容恒为片段数组。这个工厂把裸字符串包成单个文本片段，可选字段只在
+ * 有值时进对象。所有构造都从这里走，下游就永远不必判断内容到底是字符串还是数组
+ * ——把不变式做进构造函数，比在文档里提醒可靠。
  */
 import { randomUUID } from 'node:crypto';
 import type { Message, MessageContent, MessagePart, MessageRole, ToolCall } from '../../types/index.js';
@@ -44,7 +42,7 @@ export function createSystemMessage(content: string): Message {
   return createMessage({ role: 'system', content });
 }
 
-/** 压缩摘要的标记值：用它区分「原始 system 指令」与「压缩摘要」。 */
+/** 压缩摘要的标记值：靠它把最初的系统指令与压缩后补进去的摘要区分开。 */
 export const SUMMARY_KIND = 'summary' as const;
 
 /** 是否是原始 system 且不是压缩摘要。 */

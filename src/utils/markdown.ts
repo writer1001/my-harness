@@ -25,7 +25,7 @@ marked.use(markedTerminal({
   firstHeading: (t) => stdoutStyle.bold(t),
   link: (t) => stdoutStyle.teal(stdoutStyle.underline(t)),
   href: (t) => stdoutStyle.slate(t),
-  table: (t) => stdoutStyle.slate(t),
+  table: (t) => t,
   blockquote: (t) => stdoutStyle.slate(t),
   codespan: (t) => stdoutStyle.sky(t),
   del: (t) => stdoutStyle.rose(t),

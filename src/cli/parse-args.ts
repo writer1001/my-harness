@@ -1,8 +1,9 @@
 /**
- * parse-args.ts —— 命令行的「翻译器」
+ * parse-args.ts —— 把命令行翻译成"用户想走哪条路"
  *
- * 作用：把「命令行的一串字符串」翻译成「用户想走哪条路」的结构化结果。
- * 它是 main() 的第一步，也是「可辨识联合」典型的例子。
+ * main() 的第一步：argv 进、可辨识联合出，不做任何副作用。这个联合类型即本模块
+ * 的产出契约——派发端按 type 穷尽 switch；新增子命令就是在类型里加一支、在 main
+ * 里加一臂。选项两种写法（空格分写与等号连写）在此归一。
  */
 export type CliParseResult =
   | { readonly type: 'help' }
@@ -13,6 +14,7 @@ export type CliParseResult =
   | { readonly type: 'trace'; readonly action: 'rename'; readonly target: string; readonly newTitle: string; readonly outputDir?: string }
   | { readonly type: 'trace'; readonly action: 'remove'; readonly targets: readonly string[]; readonly outputDir?: string }
   | { readonly type: 'cache'; readonly action: 'stat' | 'clear'; readonly configPath?: string }
+  | { readonly type: 'prune'; readonly apply: boolean; readonly orphans: boolean; readonly keepDays?: number; readonly outputDir?: string }
   | { readonly type: 'error'; readonly message: string }
   | { readonly type: 'repl'; readonly configPath?: string; readonly profile?: string; readonly outputDir?: string }
   | { readonly type: 'prompt'; readonly text: string; readonly configPath?: string; readonly profile?: string; readonly outputDir?: string }
@@ -23,7 +25,10 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
   let profile: string | undefined;    // 收集 --profile 给的角色名
   let outputDir: string | undefined;  // 收集 --outputdir 给的 trace 目录
   let port: number | undefined;       // 收集 --port 给的面板端口
-  const positionals: string[] = [];   // 收集不带 -- 的「位置参数」
+  let keepDays: number | undefined;   // 收集 --keep-days 给的天数阈值（prune）
+  let applyFlag = false;              // --apply：prune 的真删开关，缺省只预览
+  let orphansFlag = false;            // --orphans：prune 切到产物账实核对模式
+  const positionals: string[] = [];   // 收集不带 -- 的位置参数
 
   // 用手写 for 循环（而非 for...of）：因为带值选项要看下一个 token。
   for (let index = 0; index < argv.length; index += 1) {
@@ -36,14 +41,20 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
       return { type: 'help' };
     }
 
-    // ② 带值的选项：--config / --profile / --outputdir / --port，统一「取下一个 token」。
-    if (token === '--config' || token === '--profile' || token === '--outputdir' || token === '--port') {
+    // ② 带值的选项：--config / --profile / --outputdir / --port / --keep-days，统一取下一个 token 作值。
+    if (token === '--config' || token === '--profile' || token === '--outputdir' || token === '--port' || token === '--keep-days') {
       const value = argv[index + 1];
       if (value === undefined || value.startsWith('--')) {
         return { type: 'error', message: `${token} 后必须跟一个值` };
       }
       if (token === '--config') {configPath = value;}
       else if (token === '--profile') {profile = value;}
+      else if (token === '--keep-days') {
+        keepDays = Number.parseInt(value, 10);
+        if (!Number.isInteger(keepDays) || keepDays < 0 || String(keepDays) !== value.trim()) {
+          return { type: 'error', message: `--keep-days 需要非负整数，得到 "${value}"` };
+        }
+      }
       else if (token === '--port') {
         port = Number.parseInt(value, 10);
         if (!Number.isFinite(port) || port < 1 || port > 65_535) {
@@ -66,6 +77,17 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
       }
       continue;
     }
+    if (token.startsWith('--keep-days=')) {
+      keepDays = Number.parseInt(token.slice('--keep-days='.length), 10);
+      if (!Number.isInteger(keepDays) || keepDays < 0 || String(keepDays) !== token.slice('--keep-days='.length).trim()) {
+        return { type: 'error', message: `--keep-days 需要非负整数，得到 "${token.slice('--keep-days='.length)}"` };
+      }
+      continue;
+    }
+
+    // ③.5 布尔旗标：只对 prune 有意义，误用给别的子命令时在尾部统一报错。
+    if (token === '--apply') {applyFlag = true; continue;}
+    if (token === '--orphans') {orphansFlag = true; continue;}
 
     // ④ 其它 -- 开头的都是不认识的选项。
     if (token.startsWith('--')) {
@@ -76,8 +98,13 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
     positionals.push(token);
   }
 
-  // 遍历结束，开始认领位置参数里的第一个词（即「子命令」）。
+  // 遍历结束，开始认领位置参数里的第一个词，即子命令。
   const command = positionals[0];
+
+  // prune 专用旗标误用于别的子命令：报错而不是静默忽略。
+  if (command !== 'prune' && (applyFlag || orphansFlag || keepDays !== undefined)) {
+    return { type: 'error', message: '--apply / --orphans / --keep-days 只对 prune 子命令有意义' };
+  }
 
   // 没有子命令 → 进交互模式（repl）。
   if (command === undefined) {
@@ -112,6 +139,18 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
       type: 'panel',
       ...(configPath !== undefined ? { configPath } : {}),
       ...(port !== undefined ? { port } : {}),
+    };
+  }
+
+  // 子命令 prune：历史/产物批量治理（缺省预览；--apply 真删；--orphans 切产物账实核对）。
+  if (command === 'prune') {
+    if (positionals.length > 1) {
+      return { type: 'error', message: 'prune 不接受位置参数（选项请用 --keep-days / --apply / --orphans）' };
+    }
+    return {
+      type: 'prune', apply: applyFlag, orphans: orphansFlag,
+      ...(keepDays !== undefined ? { keepDays } : {}),
+      ...(outputDir !== undefined ? { outputDir } : {}),
     };
   }
 

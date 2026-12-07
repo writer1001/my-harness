@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { isPrivateHost, isPrivateTarget } from '../src/implementations/tools/support/private-ip.js';
 
 describe('isPrivateHost', () => {
@@ -7,6 +7,38 @@ describe('isPrivateHost', () => {
     expect(isPrivateHost('localhost')).toBe(true);
     expect(isPrivateHost('::1')).toBe(true);
     expect(isPrivateHost('[::1]')).toBe(true);
+  });
+
+  it('拦截 IPv6 壳内嵌 IPv4 的换皮写法（漏洞回归：只看前缀会判成公网）', () => {
+    expect(isPrivateHost('::ffff:127.0.0.1')).toBe(true);
+    expect(isPrivateHost('[::ffff:127.0.0.1]')).toBe(true);  // URL.hostname 带方括号
+    expect(isPrivateHost('0:0:0:0:0:ffff:7f00:1')).toBe(true);  // 全展开的十六进制段
+    expect(isPrivateHost('::ffff:7f00:1')).toBe(true);
+    expect(isPrivateHost('::127.0.0.1')).toBe(true);        // 早期 IPv4-兼容格式
+    expect(isPrivateHost('::ffff:10.1.2.3')).toBe(true);
+    expect(isPrivateHost('::ffff:192.168.0.1')).toBe(true);
+    // 公网内嵌必须继续放行，不能顺手把判定扩成"凡 v6 皆内网"
+    expect(isPrivateHost('::ffff:8.8.8.8')).toBe(false);
+    expect(isPrivateHost('2001:4860:4860::8888')).toBe(false);
+  });
+
+  it('隧道封装也拆回 v4 再判（6to4 / Teredo）', () => {
+    // 6to4：2002 前缀后的 32 位就是内嵌 v4
+    expect(isPrivateHost('2002:7f00:1::')).toBe(true);          // 藏 127.0.0.1
+    expect(isPrivateHost('2002:0a00:0001::1')).toBe(true);      // 藏 10.0.0.1
+    expect(isPrivateHost('2002:0808:0808::')).toBe(false);      // 藏 8.8.8.8，继续放行
+    // Teredo：服务端在第三四段；客户端按位取反存在第五六段，两段都得拆
+    expect(isPrivateHost('2001:0000:7f00:0001:ffff:ffff:8000:1')).toBe(true);   // 服务端 127.0.0.1
+    expect(isPrivateHost('2001:0000:0808:0808:f5ff:fffe:8000:1')).toBe(true);   // 客户端取反回 10.0.0.1
+    expect(isPrivateHost('2001:0000:0808:0808:fefd:fcbc:8000:1')).toBe(false);  // 服务端与客户端（1.2.3.4）均公网
+  });
+
+  it('补拦 CGNAT 与 this-host 段；zone 编号不影响链路局部判定', () => {
+    expect(isPrivateHost('100.64.0.1')).toBe(true);        // 运营商级 NAT，云元数据常在此
+    expect(isPrivateHost('100.127.255.255')).toBe(true);
+    expect(isPrivateHost('100.128.0.1')).toBe(false);      // /10 之外仍是公网
+    expect(isPrivateHost('0.1.2.3')).toBe(true);           // Linux 上 0/8 语义偏本机
+    expect(isPrivateHost('fe80::1%eth0')).toBe(true);      // 带接口编号的链路局部
   });
 
   it('拦截内网网段', () => {
@@ -30,6 +62,7 @@ describe('isPrivateTarget', () => {
   it('字面量私有地址直接拦截', async () => {
     expect(await isPrivateTarget('localhost')).toBe(true);
     expect(await isPrivateTarget('10.0.0.1')).toBe(true);
+    expect(await isPrivateTarget('[::ffff:127.0.0.1]')).toBe(true);  // 字面量层就拦下，不进 DNS
   });
 
   it('公网 IP 字面量放行（不查 DNS）', async () => {
@@ -38,5 +71,33 @@ describe('isPrivateTarget', () => {
 
   it('域名解析失败返回 false（交 fetch 报错）', async () => {
     expect(await isPrivateTarget('nonexistent.invalid')).toBe(false);
+  });
+});
+
+// 域名解析拦截要 mock dns 才能离线钉死：doMock + 动态 import，每次拿新模块实例。
+describe('isPrivateTarget 域名解析拦截', () => {
+  async function withLookup(addresses: readonly { address: string; family: number }[]) {
+    vi.resetModules();
+    vi.doMock('node:dns/promises', () => ({ lookup: async () => addresses }));
+    const mod = await import('../src/implementations/tools/support/private-ip.js');
+    vi.doUnmock('node:dns/promises');
+    return mod;
+  }
+
+  it('域名解析到内网地址 → 判私有', async () => {
+    const { isPrivateTarget: target } = await withLookup([{ address: '10.1.2.3', family: 4 }]);
+    expect(await target('internal.test')).toBe(true);
+  });
+
+  it('解析结果里混着 IPv6 映射内网 → 同样拦', async () => {
+    const { isPrivateTarget: target } = await withLookup([{ address: '::ffff:127.0.0.1', family: 6 }]);
+    expect(await target('tricky.test')).toBe(true);
+  });
+
+  it('多条解析任一命中即拦；全公网则放行', async () => {
+    const mix = await withLookup([{ address: '93.184.216.34', family: 4 }, { address: '192.168.1.5', family: 4 }]);
+    expect(await mix.isPrivateTarget('mix.test')).toBe(true);
+    const clean = await withLookup([{ address: '93.184.216.34', family: 4 }, { address: '142.250.0.1', family: 4 }]);
+    expect(await clean.isPrivateTarget('clean.test')).toBe(false);
   });
 });

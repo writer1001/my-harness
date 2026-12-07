@@ -1,10 +1,9 @@
 /**
- * safe-fetch.ts —— 带 SSRF 逐跳校验的 fetch
+ * safe-fetch.ts —— 带逐跳 SSRF 校验的 fetch
  *
- * 解决的问题：fetch 的自动重定向（redirect:'follow'）会让"只校验原始 URL"的
- * SSRF 防护失效——站点可 302 跳到 127.0.0.1 等内网地址绕过检查（TOCTOU 之外
- * 的更直接通道）。此处改为手动跟随：每一跳都先验「绝对 URL + 协议白名单 + 公网地址」
- * 再发请求，重定向链上限 maxRedirects 跳。web-fetch 与 file-download 共用。
+ * 把重定向交给 fetch 自动跟，"只校原始 URL"的防护就形同虚设：任意站点可以一个 302
+ * 把自己弹到内网地址。所以这里改为手动接管重定向链：每一跳都先验绝对 URL、协议白名单与
+ * 公网地址再发包，跳数有上限。web-fetch、file-download、site-crawl 与 robots 探测共用。
  */
 import { isPrivateTarget } from './private-ip.js';
 
@@ -23,31 +22,19 @@ export async function safeFetch(
   maxRedirects = 5,
   allowPrivate = false,
 ): Promise<Response> {
-  if (!URL.canParse(input)) {
-    throw new FetchPolicyError('Invalid arguments: url must be an absolute URL');
-  }
-  let next = new URL(input);
+  if (!URL.canParse(input)) {throw new FetchPolicyError('Invalid arguments: url must be an absolute URL');}
 
+  let next = new URL(input);
   for (let hop = 0; ; hop += 1) {
     // 每一跳的三道校验：协议白名单 → 私有地址（含域名解析后判定）。
-    if (next.protocol !== 'http:' && next.protocol !== 'https:') {
-      throw new FetchPolicyError(`Invalid arguments: unsupported protocol "${next.protocol}"`);
-    }
-    if (!allowPrivate && await isPrivateTarget(next.hostname)) {
-      throw new FetchPolicyError('Invalid arguments: requests to localhost or private networks are not allowed');
-    }
-
+    if (next.protocol !== 'http:' && next.protocol !== 'https:') {throw new FetchPolicyError(`Invalid arguments: unsupported protocol "${next.protocol}"`);}
+    if (!allowPrivate && await isPrivateTarget(next.hostname)) {throw new FetchPolicyError('Invalid arguments: requests to localhost or private networks are not allowed');}
     const response = await fetchImpl(next.toString(), { ...init, redirect: 'manual' });
-    if (response.status < 300 || response.status >= 400) {
-      return response;
-    }
+    if (response.status < 300 || response.status >= 400) {return response;}
+
     const location = response.headers.get('location');
-    if (location === null) {
-      return response;
-    }
-    if (hop >= maxRedirects) {
-      throw new FetchPolicyError(`Invalid arguments: redirect chain exceeds ${maxRedirects} hops`);
-    }
+    if (location === null) {return response;}
+    if (hop >= maxRedirects) {throw new FetchPolicyError(`Invalid arguments: redirect chain exceeds ${maxRedirects} hops`);}
     next = new URL(location, next);
   }
 }

@@ -62,14 +62,16 @@ pnpm dsh trace rename <目标> <新标题>  # 手改名，含空格请加引号
 pnpm dsh trace remove <目标> ...    # 删记录与任务清单，不碰产物
 pnpm dsh cache stat                # 缓存条目数与体积
 pnpm dsh cache clear               # 清空缓存
+pnpm dsh prune                     # 批量治理：按龄清超期会话，缺省预览，--apply 才删
+pnpm dsh prune --orphans           # 产物账实核对：报未入账文件与幽灵账行
 pnpm dsh preview                   # 离线目检输出效果，不联网不调模型
 pnpm dsh --help                    # 帮助
 ```
 
 根目录的 `./dsh` 与 `pnpm dsh` 等价。通用选项是 `--config`、`--profile`、`--outputdir`，
-面板另有 `--port`，空格与等号两种写法都认。
+面板另有 `--port`，prune 另有 `--keep-days`、`--apply`、`--orphans`，空格与等号两种写法都认。
 
-各子命令是否要求配置文件：帮助、目检、`trace` 族不需要；`prompt`、`repl`、`continue`、
+各子命令是否要求配置文件：帮助、目检、`trace` 族、`prune` 不需要；`prompt`、`repl`、`continue`、
 `panel`、`cache` 族需要——后者即使不跑任务，也要靠配置定位缓存目录。
 
 ## 3. 一次任务经过哪些模块

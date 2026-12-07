@@ -1,17 +1,18 @@
 /**
- * robots.ts —— Robots Exclusion 协议（RFC 9305 + 事实标准扩展）
+ * robots.ts —— robots.txt 的解析与按站点缓存
  *
- * robots.txt 是站点声明"哪些路径不要爬"的文本文件。本模块负责：
- *   parseRobots —— 纯解析：按 UA 分组、allow/disallow 最长前缀匹配、Crawl-delay；
- *   RobotsCache —— 按 origin 拉取并缓存策略（TTL 30 分钟），拉不到一律 fail-open
- *   （个人工具可用性优先；搜索引擎工业实践对 4xx 同样放行）。
- * UA 匹配采用"命中组合并"（全局组 + 专属组规则同池取最长），比 RFC 9305 的
- * "最具体单组"更保守——礼貌宁可过严。
- * 是否启用由 config crawl.robots 决定（respect/ignore），不是模型可改的参数——
- * 礼貌开关归用户，不归模型。策略取值本身是契约（types/crawl.ts），config 层
- * 据此声明校验 schema，本模块只做解析与缓存。
+ * robots.txt 是站点声明"哪些路径不要爬"的文本文件。本模块分两块：parseRobots 做纯解析，
+ * 按 UA 分组、allow/disallow 取最长前缀命中、读 Crawl-delay；RobotsCache 按 origin 拉取并缓存。
+ * 拉不到时一律 fail-open 放行：个人工具以可用性为先，搜索引擎工业实践对 4xx 同样放行。
+ * 两类失败区别对待：4xx/5xx 是站点确实答复，缓存半小时；瞬时错误与策略拒绝不缓存，
+ * 下次重拉——避免一次抽风把整站锁在"永久放行"。
+ *
+ * UA 匹配采用命中组合并：全局组与专属组的规则同池取最长，比 RFC 9305 的"最具体单组"
+ * 更保守，礼貌宁可过严。是否启用策略由用户配置 crawl.robots 决定，从不出现在工具参数里：
+ * 礼貌开关归用户不归模型。取值本身是契约（types/crawl.ts），本模块只做解析与缓存。
  */
 import { safeFetch } from './safe-fetch.js';
+import { MAX_ROBOTS_BODY, readCappedText } from './safe-body.js';
 
 /** 发给 robots.txt 与站点的 agent 标识（robots 匹配用，非浏览器 UA）。 */
 export const AGENT_UA = 'dsh-agent/0.1';
@@ -114,10 +115,8 @@ export function parseRobots(text: string, userAgent: string = AGENT_UA): RobotsP
 
 /**
  * 按 origin 缓存 robots 策略。fetchImpl 注入便于离线测试；allowPrivate 透自宿主工具。
- * robots.txt 拉取本身也经 safeFetch：私址且不放行时在**发包前**被策略拒绝（防拿礼貌
- * 检查当 SSRF 探针）；重定向逐跳同样受控。
- * 失败语义：4xx/5xx 是站点确定答复（缓存）；瞬时错误/策略拒绝 fail-open 但**不缓存**，
- * 下次重拉，避免一次抽风把整站锁在"永久放行"半小时。
+ * robots 探测也是网络请求：私址且不放行时在发包前就被策略拒绝，拿礼貌检查当 SSRF 探针的
+ * 路子同样堵死；正文还过体积闸门，超限按"拉不到"处理。
  */
 export class RobotsCache {
   private readonly entries = new Map<string, { at: number; promise: Promise<RobotsPolicy> }>();
@@ -156,6 +155,9 @@ export class RobotsCache {
       signal: AbortSignal.timeout(this.timeoutMs),
     }, this.fetchImpl, 5, this.allowPrivate);
     if (!response.ok) {return ALLOW_ALL;}
-    return parseRobots(await response.text());
+    // 正文同样过体积闸门：拒收则当"拉不到"处理，fail-open 且不缓存。
+    const body = await readCappedText(response, MAX_ROBOTS_BODY);
+    if (!body.ok) {throw new Error('robots.txt 超过体积上限');}
+    return parseRobots(body.text);
   }
 }

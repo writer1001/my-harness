@@ -1,8 +1,8 @@
 /**
- * input-read-tool.ts —— 读 input/ 目录里的文本文件（用户导入素材）
+ * input-read-tool.ts —— 读用户导入的素材
  *
- * input/ 是用户导入素材的只读目录。安全策略共用 path-safety；
- * 体积闸门与截断口径与 file-read / document-read 一致（read-cap / truncateText）。
+ * input 目录是用户自己放文件的地方，工具对它只读，路径限制在这个目录之内。体积
+ * 预检与截断口径同其他读取工具。
  */
 import { join, resolve } from 'node:path';
 import { z } from 'zod';

@@ -234,13 +234,22 @@ describe('panel 路由', () => {
     expect(await raw(port, 'POST', '/api/cache/clear', { host: loop }), '无来源头').toBe(200);
   });
 
-  it('呈现层安全：每页带 CSP；文件响应带 nosniff', async () => {
+  it('呈现层安全：每页带 CSP；文件响应带 nosniff；主题定死深色且继承新调色板', async () => {
     const { base } = await fixture();
     const home = await (await fetch(`${base}/`)).text();
     expect(home).toContain('<meta http-equiv="Content-Security-Policy"');
     expect(home).toContain("default-src 'none'");
     const file = await fetch(`${base}/api/file?p=output/text/note.md`);
     expect(file.headers.get('x-content-type-options')).toBe('nosniff');
+    // 深色单轨：浅色主题与旧色板不得复活；新色值与 logger 调色板同源
+    expect(home).not.toContain('prefers-color-scheme');
+    expect(home).not.toContain('--bg:#ffffff');
+    expect(home).toContain('--teal:#45e0d3');
+    expect(home).toContain('--sky:#7cc7ff');
+    expect(home).toContain('--mut:#a6b8d4');
+    // 药丸行：工具名是主角（sky），参数摘要去色——旧琥珀不得回到 plabel
+    expect(home).toContain('.pillhead b{font-weight:600;color:var(--sky)}');
+    expect(home).not.toContain('.plabel{color:var(--amber)');
   });
 
   it('产物页=现存清单（已删行隐藏）；md 查看页渲染；缓存页与条目、清缓存', async () => {

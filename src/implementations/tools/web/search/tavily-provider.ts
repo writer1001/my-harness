@@ -1,8 +1,8 @@
 /**
  * tavily-provider.ts —— 需 Key 的检索后端（免费额度）
  *
- * 走 Tavily REST API（POST + Bearer）。核心点：缺 Key 在"构造期"就抛错，
- * 让配置错误在装配阶段失败，而不是进对话中途才炸。
+ * 走 Tavily 的 REST 接口。缺凭据在构造期就抛错——
+ * 配置错误死在装配阶段，不拖到对话中途才炸。
  */
 import type {
   SearchProvider,
@@ -10,6 +10,7 @@ import type {
   SearchProviderResult,
   SearchResultItem,
 } from './search-provider.js';
+import { MAX_API_BODY, MAX_ERROR_DETAIL, readCappedText } from '../../support/safe-body.js';
 
 interface TavilyApiResult {
   title: string;
@@ -68,11 +69,14 @@ export class TavilySearchProvider implements SearchProvider {
     });
 
     if (!response.ok) {
-      const detail = await response.text().catch(() => '');
-      throw new Error(`Search API Error: HTTP ${response.status} ${response.statusText} ${detail}`);
+      const detail = await readCappedText(response, MAX_ERROR_DETAIL);
+      throw new Error(`Search API Error: HTTP ${response.status} ${response.statusText} ${detail.ok ? detail.text : ''}`);
     }
 
-    const data = (await response.json()) as TavilyApiResponse;
+    // 响应体同样过闸门再解析：固定端点不等于免检，失败时降级为错误而非崩溃。
+    const raw = await readCappedText(response, MAX_API_BODY);
+    if (!raw.ok) {throw new Error(`Search API Error: ${raw.error}`);}
+    const data = JSON.parse(raw.text) as TavilyApiResponse;
 
     // answer / published_date 均可能为 null，归一化为 undefined 再放入，避免下游把 null 当 string 用。
     const answer = data.answer ?? undefined;

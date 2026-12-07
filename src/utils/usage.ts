@@ -1,7 +1,7 @@
 /**
  * usage.ts —— token 用量累积
  *
- * 解决的问题：循环多轮与上下文压缩的用量需合并统计，把「两段用量求和」抽成共享纯函数，
+ * 解决的问题：循环多轮与上下文压缩的用量需合并统计，把两段用量求和抽成共享纯函数，
  * 供 agent-loop 与 main 装配层复用。
  */
 import type { TokenUsage } from '../types/index.js';

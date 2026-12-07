@@ -1,3 +1,15 @@
+/**
+ * loader.ts —— 配置读入并解析成运行期形状
+ *
+ * 用户配置的单一入口：文件、JSONC 解析、形状校验，最后产出解析完毕的配置对象。
+ * 人手填的单位在这里换算成内部单位——小时成毫秒、兆成字节、相对目录成绝对路径，
+ * 之后没有任何一层需要再解析一次。
+ *
+ * 读哪里、谁覆盖谁也在这一层定死：命令行指定则用之，否则读工作目录的 config.json，
+ * 缺文件直接报错要求新建——开发期不支持无配置运行。命令行对角色与历史目录的覆盖
+ * 在解析之后应用，优先级最高。
+ */
+
 import { readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { userConfigSchema, type UserConfig } from './schema.js';

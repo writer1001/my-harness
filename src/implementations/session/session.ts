@@ -1,9 +1,12 @@
 /**
- * session.ts —— 对话历史窗口（发给模型的上下文）
+ * session.ts —— 对话窗口
  *
- * 作用：存下这次会话给模型看的消息，对话过程内只允许追加、只允许读快照。
- * 注意：真实聊天记录的唯一权威是 Trace（磁盘）；Session 是可被压缩的窗口，
- * 压缩属对话过程之外，直接经 compact 改写，不经过 append。
+ * 存放发给模型看的那份对话。循环之内只许追加、只许取快照；唯一的例外是压缩——
+ * 过程外的 compact 入口直接改写窗口，不经过追加。两者分工由此清楚：追加是过程内
+ * 的事实，压缩是对过程的改写。
+ *
+ * 窗口不是历史真相。磁盘上只追加的记录才是；窗口可以被压缩，也随时可以从记录
+ * 重放重建。
  */
 import { randomUUID } from 'node:crypto';
 import type { Message } from '../../types/index.js';
@@ -32,7 +35,7 @@ export class Session {
 
   /**
    * 对话过程内的唯一写入口。
-   * 安全护栏：tool 消息必须带 toolCallId，否则无法追溯「结果对应哪次调用」。
+   * 安全护栏：tool 消息必须带 toolCallId，否则结果对应哪次调用就无从追溯。
    */
   append(message: Message): void {
     if (message.role === 'tool' && message.toolCallId === undefined) {

@@ -27,7 +27,7 @@ const LOGO: readonly string[] = [
   ' ██████      ██████   ██    ██',
 ];
 
-/** 渲染欢迎框到 stdout（配色守 turn-view 规范：logo 唯一 teal 大块，框线/注脚 slate，信息不上色）。 */
+/** 渲染欢迎框到 stdout（配色守 logger 调色板规范：logo 唯一 teal 大块，框线/注脚 slate，信息不上色）。 */
 export function renderWelcome(info: WelcomeInfo): void {
   // 右栏：信息（放进框里）
   const infoLines: readonly string[] = [
@@ -39,7 +39,7 @@ export function renderWelcome(info: WelcomeInfo): void {
   ];
   const infoWidth = infoLines.reduce((max, line) => Math.max(max, displayWidth(line)), 0);
   const infoBar = '─'.repeat(infoWidth + 2);
-  // 框线用石板灰：边界是容器不是内容。
+  // 框线用注脚蓝（slate）：边界是容器不是内容。
   const boxedInfo: readonly string[] = [
     stdoutStyle.slate(`╭${infoBar}╮`),
     ...infoLines.map((line) => `${stdoutStyle.slate('│')} ${padDisplay(line, infoWidth)} ${stdoutStyle.slate('│')}`),

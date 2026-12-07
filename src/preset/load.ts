@@ -1,8 +1,9 @@
 /**
- * load.ts —— profile 装载与解析（resolve）
+ * load.ts —— 把角色文件变成可用的 preset
  *
- * 作用：把 profiles/<name>.json 变成 LoadedPreset（systemPrompt + 工具实例 + 覆盖项）。
- * 读文件 → 校验形状 → 把工具名解析成实例；任何一步失败即抛错（fail-fast）。
+ * 名字到实体的通路：先做白名单校验挡住路径注入，读文件解析注释，校验形状，
+ * 最后把名单里每个工具名经登记簿换成实例。任何一步失败都当场抛出——角色是装配
+ * 的输入，装配出一个半坏的角色比装配失败更危险。
  */
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';

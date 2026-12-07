@@ -15,7 +15,7 @@ interface HelpRow {
 
 /**
  * 渲染一个分区。
- * 列宽 = 本分区最长标签长度 + 2。标签虽加粗，但列宽按「未加粗纯文本」算：
+ * 列宽 = 本分区最长标签长度 + 2。标签虽加粗，但列宽按不含 ANSI 的纯文本算：
  * ANSI 序列占 length 却不占显示宽度，若对加粗后的串 padEnd 会破坏对齐。
  */
 function renderSection(title: string, rows: readonly HelpRow[]): string[] {
@@ -41,6 +41,7 @@ export function renderHelp(): void {
       { label: 'dsh cache stat', description: '查看响应缓存条目数与体积（需 config）' },
       { label: 'dsh preview', description: '离线目检输出效果（合成数据，零网络零模型）' },
       { label: 'dsh panel', description: '打开本地工作面板（会话/产物/缓存/todo）' },
+      { label: 'dsh prune', description: '批量清理超期会话记录（预览；--apply 执行）' },
     ]),
     ...renderSection('Commands', [
       { label: 'dsh', description: '进入交互式聊天，连续多轮对话' },
@@ -52,6 +53,7 @@ export function renderHelp(): void {
       { label: 'dsh trace remove <目标> …', description: '删除会话记录与 todo 侧车（不碰 output/ 产物；多目标空格分隔）' },
       { label: 'dsh cache stat', description: '响应缓存条目数/体积/目录（需 config）' },
       { label: 'dsh cache clear', description: '清空响应缓存目录下的全部条目（需 config）' },
+      { label: 'dsh prune [--keep-days N] [--apply] [--orphans]', description: '批量治理：清超期会话与无主清单（缺省预览，--apply 才删；永不碰 output/ 产物）；--orphans 改做产物账实核对' },
       { label: 'dsh preview [block]', description: '渲染管线目检：缺省模拟流式节奏；block 一次性输出（即 `dsh prompt` 形态）' },
       { label: 'dsh panel [--port N]', description: '本地工作面板（http://127.0.0.1:10101 起，Ctrl+C 停）：时间线/网页跑任务/产物播放/缓存/todo/设置页（需 config）' },
     ]),
@@ -66,6 +68,9 @@ export function renderHelp(): void {
       { label: '--profile <name>', description: '指定角色预设文件，会覆盖配置文件中的 profile' },
       { label: '--outputdir <dir>', description: '指定 trace 落盘目录，会覆盖配置文件中的 traceDir' },
       { label: '--port <N>', description: '面板监听端口（缺省 10101，仅绑 127.0.0.1）' },
+      { label: '--keep-days <N>', description: 'prune 的超期阈值天数（缺省 30；0=全清）' },
+      { label: '--apply', description: 'prune 从预览切到真删除' },
+      { label: '--orphans', description: 'prune 切到产物账实核对模式（清未入账文件）' },
     ]),
   ];
   for (const line of lines) {

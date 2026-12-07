@@ -1,8 +1,8 @@
 /**
- * factory.ts —— 检索后端工厂：把「配置」解析成「具体后端实例」
+ * factory.ts —— 检索后端工厂：把配置里的选型信息变成具体后端实例
  *
- * 这是显式 resolve 步骤：选型集中于此，不散落在 Tool 或别处。
- * 后端统一为需 API Key 的 Tavily；apiKey 是单一必填项，不再是多后端凭据集合。
+ * 选型集中在这一步，不散落在工具或别处。目前唯一的后端是需凭据的 Tavily，
+ * 凭据是单一必填项——历史上这里曾是多家后端的凭据集合，现已收敛为一条。
  */
 import { TavilySearchProvider } from './tavily-provider.js';
 import type { SearchProvider } from './search-provider.js';

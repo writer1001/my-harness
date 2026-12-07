@@ -11,6 +11,4 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-export function projectRoot(): string {
-  return ROOT;
-}
+export function projectRoot(): string {return ROOT;}

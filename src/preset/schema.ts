@@ -1,8 +1,8 @@
 /**
- * schema.ts —— profile 文档的「形状声明」
+ * schema.ts —— 角色文件的形状
  *
- * 作用：定义 profiles/<name>.json 允许有哪些字段。
- * systemPrompt / tools 为必填；其余为覆盖 config.defaults 或声明上下文压缩。
+ * 系统提示与工具名单必填；其余是可选的模型参数覆盖与窗口压缩声明。校验发生在
+ * 文件内容进入运行时之前，形状不符当场报错，不让半套角色流进装配。
  */
 import { z } from 'zod';
 

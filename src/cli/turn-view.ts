@@ -56,8 +56,8 @@ export function createTurnViewer(preBreak: () => void = () => {}): TurnViewer {
       const ms = event.ms > 0 ? event.ms : (info !== undefined ? Date.now() - info.start : 0);
       const mark = event.ok ? stderrStyle.green('✓') : stderrStyle.rose('✗');
       const size = event.ok && event.bytes > 0 ? ` ${stderrStyle.slate(formatBytes(event.bytes))}` : '';
-      // 工具名加粗不上色（锚点靠字重），"在干什么"的 label 才是琥珀（进行中语义）。
-      const head = `  ${stderrStyle.bold(event.name)}${label !== '' ? ` ${stderrStyle.amber(label)}` : ''}`
+      // 工具名是播报主角（sky+粗）；参数摘要不上色——暖色只留给警告，日常行里不出现橙黄。
+      const head = `  ${stderrStyle.sky(stderrStyle.bold(event.name))}${label !== '' ? ` ${label}` : ''}`
         + ` ${stderrStyle.slate(fmtMs(ms))} ${mark}${size}`;
       line(!event.ok && event.error !== undefined
         ? `${head} ${stderrStyle.rose(truncate(event.error, ERROR_MAX))}`
@@ -65,7 +65,7 @@ export function createTurnViewer(preBreak: () => void = () => {}): TurnViewer {
     },
 
     note(text: string): void {
-      line(`${stderrStyle.orchid('· 上下文')} ${stderrStyle.slate(text)}`);
+      line(`${stderrStyle.orchid('· 上下文')} ${stderrStyle.bold(stderrStyle.slate(text))}`);
     },
 
     finish(result: AgentRunResult, elapsedMs: number): void {
@@ -74,7 +74,7 @@ export function createTurnViewer(preBreak: () => void = () => {}): TurnViewer {
   };
 }
 
-/** 总结行（导出便于单测）：收敛绿、轮次上限琥珀、失败玫红；数据段石板灰。 */
+/** 总结行（导出便于单测）：收敛绿、轮次上限琥珀、失败玫红；数据段注脚蓝。 */
 export function summaryLine(result: AgentRunResult, elapsedMs: number): string {
   const stats = `${result.turns} 轮 · ${result.toolCallsCount} 次工具 · ${fmtMs(elapsedMs)}`
     + (result.usage !== undefined

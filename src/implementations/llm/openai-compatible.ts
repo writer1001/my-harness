@@ -1,9 +1,9 @@
 /**
- * openai-compatible.ts —— OpenAI 兼容后端的公共实现
+ * openai-compatible.ts —— OpenAI 风格后端的公共基类
  *
- * DeepSeek 与 ModelScope 都走 OpenAI 风格 /chat/completions 端点，wire 翻译、
- * SSE 解析、响应校验完全一致，差异只在默认 baseUrl / model。
- * 本基类承载全部通用逻辑；具体后端只提供默认值，经工厂返回实例。
+ * 各兼容后端共用同一个会话端点，报文翻译、流式解析、响应校验完全一致，差异只剩
+ * 默认地址与模型名。所以通用逻辑全部收进这个基类，具体后端只声明自己的默认值；
+ * 新接一家是继承，不是复制收发代码。
  */
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -41,8 +41,8 @@ const completionsResponseSchema = z.object({
 });
 
 /**
- * 流式响应的「单个 data 行」schema。
- * 与阻塞式的区别：一行只是增量（delta），且 usage 早期可能是 null。
+ * 流式响应里单个 data 行的 schema。与阻塞式的区别：一行只是增量，
+ * 且用量统计在早期行里可能整个缺席。
  */
 const streamChunkSchema = z.object({
   choices: z.array(
@@ -162,7 +162,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
-    let buffer = ''; // 放「上一块没结束的行」
+    let buffer = ''; // 存上一块里没收到行尾的残段
 
     for (;;) {
       const { done, value } = await reader.read();

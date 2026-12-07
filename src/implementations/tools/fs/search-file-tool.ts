@@ -1,8 +1,8 @@
 /**
  * search-file-tool.ts —— 按文件名搜索
  *
- * 帮助模型定位文件：递归遍历，忽略 node_modules/.git/dist 等目录，
- * 按文件名子串（忽略大小写）匹配，返回相对项目根的路径。
+ * 帮模型定位文件：从项目根内递归遍历，文件名做不区分大小写的子串匹配，返回相对
+ * 根的路径。依赖与构建产物一类的目录直接跳过——那不是要找的东西，扫了纯属浪费。
  */
 import { readdir } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';

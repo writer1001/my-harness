@@ -1,3 +1,10 @@
+/**
+ * factory.ts —— 按配置里的类型字段选后端
+ *
+ * 选型集中在这一个函数：新增后端继承公共基类、在这里加一个分支即可，装配层不必
+ * 认识任何具体实现类。类型不认识时报错带上收到的值，配置写错能当场定位。
+ */
+
 import type { LLMProvider } from '../../types/index.js';
 import DeepSeekProvider from './deepseek-provider.js';
 import { ModelScopeProvider } from './modelscope-provider.js';

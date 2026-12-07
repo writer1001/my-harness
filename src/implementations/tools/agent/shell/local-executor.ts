@@ -1,7 +1,9 @@
 /**
- * local-executor.ts —— 本地命令执行后端（能力三元组之「提供」）
+ * local-executor.ts —— 本机执行后端
  *
- * 用 node:child_process 的 spawn + shell 执行，支持超时终止与流式收集输出。
+ * 能力三元组里的提供一角：命令在本机直接跑，支持超时强杀，标准输出与错误分列回传。
+ * 这里刻意经 shell 执行——模型给的本来就是一条命令行，语义就是 shell 的语义；
+ * 与"包装外部二进制时数组直启防注入"是两回事，那种场合没有理由经过 shell。
  */
 import { spawn } from 'node:child_process';
 import type { CommandExecutor, CommandResult, ExecuteOptions } from './executor.js';

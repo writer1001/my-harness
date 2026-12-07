@@ -1,13 +1,16 @@
 /**
- * site-crawl-tool.ts —— 自建整站爬取循环（不经第三方 API）
+ * site-crawl-tool.ts —— 自建整站爬取循环
  *
- * 与 web-crawl（Tavily 云端爬）的分工：web-crawl 省事省额度、结果已清洗；
- * 本工具把"发现→去重→礼貌→抓取→抽取"整个循环跑在本地，适合无外购服务、
- * 或需要精确控制（自定义协议头/内网演示/教学演示爬虫原理）的场合。
- * 循环骨架：frontier（FIFO 队列）+ visited（规范化 URL 集合）。URL 规范化剥掉
- * fragment 与跟踪参数（utm_ 前缀、spm 等），否则同一页的多种写法会被当不同页重复抓。
- * 礼貌：respect 时逐页查 robots；同域请求间隔不小于 delay_ms（有 Crawl-delay 取其大）。
- * 实例无跨调用状态：队列与集合都是 execute 的局部量。
+ * 与云端整站爬取的分工是"省事与掌控"之别：云端那条把发现、去重、清洗都托管出去，
+ * 省额度也省代码；这里把发现、去重、礼貌、抓取、抽取整个循环跑在本地，适合没有外购
+ * 服务、或需要精细控制请求头的场合，也适合把爬虫原理摊开看。
+ *
+ * 循环骨架是一个先进先出的待爬队列加一个已访问集合。判断"这页见过没有"之前先规范化
+ * 地址：把锚点和常见跟踪参数剥掉，否则同一张页面换个写法就会被当成新页反复抓。深度、
+ * 广度、总数三条限幅共同收束规模，防止顺着链接无限扩散。
+ *
+ * 礼貌是硬约束：遵守模式下逐页查站点规则，同域两次请求之间留出间隔，站点若要求更长
+ * 则从其要求。队列与集合都是每次执行的局部量，工具实例跨调用不攒状态。
  */
 import { z } from 'zod';
 import * as cheerio from 'cheerio';
@@ -15,6 +18,7 @@ import type { JSONSchema, RobotsPolicyMode, Tool, ToolContext, ToolResult } from
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { truncateText } from '../../../utils/truncate.js';
 import { parseToolArgs } from '../support/tool-args.js';
+import { MAX_TEXT_BODY, readCappedText } from '../support/safe-body.js';
 import { extractReadableText } from './fetch-tool.js';
 import { FetchPolicyError, safeFetch } from '../support/safe-fetch.js';
 import { AGENT_UA, RobotsCache } from '../support/robots.js';
@@ -155,7 +159,9 @@ export class SiteCrawlTool implements Tool {
       const contentType = response.headers.get('content-type') ?? '';
       if (!contentType.includes('html') && !contentType.includes('text')) {skipped += 1; continue;}
 
-      const html = await response.text();
+      const pageRead = await readCappedText(response, MAX_TEXT_BODY);
+      if (!pageRead.ok) {skipped += 1; continue;} // 单页超闸门：跳这页，不终止整轮
+      const html = pageRead.text;
       // 重定向基准：response.url 是逐跳跟随后的终点（stub 构造的响应 url 为空串，退回请求 URL）；
       // 相对链接若仍按原请求 URL 解析，301 到新主机后会把链接拼在旧域下。
       const finalUrl = response.url !== '' ? response.url : item.url;

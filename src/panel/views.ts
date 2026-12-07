@@ -4,8 +4,9 @@
  * 无框架无构建：数据装配全在 api/server，浏览器 JS 只做渐进增强
  * （懒加载、圆点轨道、按钮美化与状态提示）；关掉 JS 页面仍是完整可用的
  * 表格与表单——筛选/翻页/运行任务全是朴素 GET/POST，303 重定向驱动。
- * 配色沿用 logger 调色板语义（teal=锚点、slate=注脚、green/amber/rose=状态、
- * orchid=元信息），版式对齐 DeepSeek：用户右浅蓝气泡、工具灰色药丸、右缘圆点导航。
+ * 配色即 logger 调色板语义的网页投影（teal=锚点、sky=工具名、orchid=元信息、slate=注脚，
+ * amber/rose 只留给警告与失败）；主题定死深色，不做浅色适配、不跟随系统外观。
+ * 版式对齐 DeepSeek：用户右气泡、工具药丸、右缘圆点导航。
  */
 import { formatBytes, formatTokens } from '../utils/format.js';
 import { safeHref } from './sanitize.js';
@@ -54,10 +55,12 @@ export function layout(title: string, active: string, body: string, opts: { wide
 }
 
 const CSS = `
-:root{--bg:#ffffff;--fg:#1f2328;--mut:#8d99ae;--line:#e5e7eb;--card:#f6f7f9;--pill:#f0f1f4;
---teal:#0a9ea0;--green:#2e9e5b;--amber:#c77e19;--rose:#cf4a56;--orchid:#7d63ad;--user:#e8f2fe;--userfg:#144a7c}
-@media(prefers-color-scheme:dark){:root{--bg:#16181d;--fg:#dde1e7;--mut:#7d8695;--line:#2a2e36;--card:#1e2127;--pill:#23262d;
---teal:#22c3c6;--green:#43b877;--amber:#e2a445;--rose:#e5707c;--orchid:#b39ddb;--user:#1d3a5f;--userfg:#bcd7f5}}
+/* 主题定死深色（不跟随系统浅色）：使用与验收场景都在暗底。
+   变量与终端调色板同名同值——teal/sky/orchid/green 与注脚 mut 为常设冷色，
+   amber/rose 只出现在警告与失败的状态点上。 */
+:root{--bg:#16181d;--fg:#dde1e7;--mut:#a6b8d4;--line:#2a2e36;--card:#1e2127;--pill:#23262d;
+--teal:#45e0d3;--sky:#7cc7ff;--orchid:#c0a8ff;--green:#7ee787;--amber:#fbc860;--rose:#ff8d8d;
+--user:#1d3a5f;--userfg:#bcd7f5}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
 .wrap{max-width:760px;margin:0 auto;padding:0 20px}
@@ -109,8 +112,8 @@ form.runform button{align-self:flex-end}
 .md img{max-width:100%}
 .pill{background:var(--pill);border:1px solid var(--line);border-radius:12px;margin:8px 0;overflow:hidden}
 .pillhead{padding:7px 12px;font-size:13px;cursor:pointer;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
-.pillhead b{font-weight:600}
-.plabel{color:var(--amber)} .pbytes{color:var(--mut);font-size:12px}
+.pillhead b{font-weight:600;color:var(--sky)}
+.plabel{color:var(--fg)} .pbytes{color:var(--mut);font-size:12px}
 .folded{color:var(--orchid);font-size:11.5px;border:1px solid var(--orchid);border-radius:4px;padding:0 4px}
 .pillbody{display:none;border-top:1px dashed var(--line);padding:8px 12px}
 .pill.open .pillbody,.pill .open-note{display:block}

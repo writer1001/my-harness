@@ -15,6 +15,7 @@ this file only states rules an editor must obey.
 pnpm install          # first time
 pnpm dsh              # interactive REPL from source, no build
 pnpm dsh prompt "…"   # one-shot task
+pnpm dsh prune        # batch cleanup of stale sessions (preview by default; --apply deletes)
 pnpm typecheck        # tsc --noEmit over src; run before claiming done
 pnpm typecheck:all    # same gate over test/
 pnpm build            # tsc emit to dist/
@@ -39,6 +40,7 @@ src/core/agent-loop/            orchestration, window compaction, send-time fold
 src/preset/                     tool registry, plugins, role loading
 src/config/                     user config schema and loader
 src/cli/                        argument parsing, terminal presentation, subcommand handlers
+                                (trace browsing, cache stats, prune batch cleanup)
 src/panel/                      local web panel: data assembly, templates, routes, HTML sanitising
 src/app/                        runtime assembly, session naming, turn recording
 src/trace/                      append-only history writer and reader
