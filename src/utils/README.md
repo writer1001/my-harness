@@ -1,31 +1,44 @@
-# utils/ —— 纯函数与进程输出门
+# utils/ —— 纯函数与输出闸门
 
-叶子模块：纯函数 + 全项目唯一 stdout/stderr 出口。
+叶子层：绝大多数文件是没有副作用的函数，加上一条全进程唯一的规矩——谁都不许直接往标准输出或
+标准错误写东西，只能经过这里。`> report.md` 之所以能拿到一份干净正文，靠的就是这一条。
 
-| 文件 | 性质 | 职责 |
+| 文件 | 性质 | 内容 |
 |---|---|---|
-| `logger.ts` | 输出门（I/O 副作用） | stdout/stderr 出口 + 基础样式 + 真彩调色板（COLORTERM 探测，非真彩回退基础 8 色）+ spinner |
-| `display.ts` | 纯函数 | 可视列宽（中英文对齐） |
-| `zod-to-schema.ts` | 纯函数 | Zod → JSON Schema |
-| `truncate.ts` | 纯函数 | truncateText（回喂模型的截断标注统一口径） |
-| `format.ts` | 纯函数 | formatBytes（字节体量统一口径） |
-| `jsonc.ts` | 纯函数 | parseJsonc（配置文件允许注释） |
-| `project-root.ts` | 纯函数 | projectRoot（import.meta.url 推导） |
-| `arguments.ts` | 纯函数 | parseToolArguments（模型参数串 → 对象） |
-| `usage.ts` | 纯函数 | addUsage / mergeUsage（token 用量累积） |
-| `cookies.ts` | 纯函数 | parseNetscapeCookies（登录态文件解析） |
-| `markdown.ts` | 呈现 | renderMarkdown / MarkdownStreamRenderer（终端 Markdown 渲染） |
+| `logger.ts` | 唯一的 I/O 出口 | 两条流的写入函数、终端样式、颜色调色板、等待动画 |
+| `display.ts` | 纯函数 | 可视列宽，中英文混排对齐用 |
+| `truncate.ts` | 纯函数 | 截断并附标注，回喂模型时的统一口径 |
+| `format.ts` | 纯函数 | 字节体量与 token 数量的显示口径 |
+| `jsonc.ts` | 纯函数 | 允许注释的配置解析 |
+| `project-root.ts` | 纯函数 | 由源码位置推导项目根 |
+| `arguments.ts` | 纯函数 | 把模型给的参数串变成对象 |
+| `usage.ts` | 纯函数 | 用量累加与合并 |
+| `cookies.ts` | 纯函数 | 登录态文件解析 |
+| `zod-to-schema.ts` | 纯函数 | 校验规则转成发给模型的声明 |
+| `markdown.ts` | 呈现 | 终端 Markdown 渲染与流式增量渲染 |
 
-要点：
-- 输出纪律：正文走 stdout、诊断走 stderr，且只经 logger。
-- 配色规范：调色板只是能力，语义分配（teal=结构锚点、slate=注脚、amber=进行中、rose=失败、
-  orchid=元信息、sky=中性计数；每行 ≤3 色、正文不上色）定义在 cli/turn-view.ts 头注释，
-  markdown/preview/trace/cache 各呈现面遵守；代码高亮例外（内容级语义，用默认主题）。
-- 调色板（teal/salmon/amber 等 12 色）定义在 logger 单一来源：stdoutStyle/stderrStyle 各按自己流的
-  TTY 态实例化；真彩门另看 COLORTERM，不支持回退基础色——宁可土也不吐乱码；非 TTY 一律恒等。
-- 领域性护栏不住这里：SSRF 判定（private-ip）、HTML 正文清洗（html-cleaner）已随工具
-  入 `implementations/tools/support|web`——它们是抓取域的实现细节，非通用纯函数。
-- `projectRoot`：由源码位置推导（src/utils → src → 根），不依赖 cwd/环境变量。
-- Markdown 渲染只在正文写 stdout 且 stdout 连终端时发生；重定向时原样透传；渲染失败降级原样并告警一次。
+## 输出纪律
 
-易错点：logger 之外直接 console.log；列宽按带 ANSI 的串算。
+正文走标准输出，诊断、进度、错误一律走标准错误。样式与动画的开关取决于目标流是否连着终端：被
+重定向就退化成纯文本，绝不让转义序列混进文件。
+
+## 颜色语义
+
+调色板在这里定义，但**能不能用某个颜色是语义决定的**，规范与色表同处一地，终端与网页两个呈现面
+都按它取色：颜色必须携带含义，每行不超过三种，加粗优先于上色，正文与数据永不上色。结构性锚点用
+青色，周边注脚用灰，成功用绿，进行中与临界用琥珀，失败用玫红，会话元信息用紫，中性计数用天蓝。
+其余几个色相是为补齐色环而存在，不参与呈现，这一点有测试守着。代码块内部的语法高亮是例外，那是
+内容自带的语义体系，不受界面配色约束。
+
+## 项目根
+
+由源码自身位置推导，不依赖当前工作目录也不依赖环境变量，因此从任何地方调用命令结果都一致。
+
+## 什么不该住在这里
+
+带领域判断的护栏不属于这一层。内网地址判定、HTML 正文清洗这类逻辑已经下沉到工具的支持模块——
+它们是抓取域的实现细节，不是通用函数。放进叶子层会让通用层悄悄知道抓取的存在。
+
+## 易错点
+
+在本层之外直接写标准输出或标准错误；按含转义序列的字符串算列宽；把领域逻辑塞进纯函数层。

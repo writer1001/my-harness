@@ -1,24 +1,31 @@
-# types/ —— 类型契约层
+# types/ —— 契约层
 
-纯类型层：只定义「数据/接口长什么样」，不含运行时逻辑。
+只回答"数据长什么样"，不含任何运行时逻辑。所有跨模块共享的类型都从这里进出，内部文件怎么拆分
+都不影响引用方。
 
-| 文件 | 定义 |
+| 文件 | 内容 |
 |---|---|
-| `message.ts` | 消息与内容片段全部类型 |
-| `tool.ts` | 工具契约、工具上下文、工具结果、JSON Schema |
-| `llm.ts` | 模型 Provider 契约、聊天选项/响应、流式碎片 |
-| `context.ts` | 上下文压缩配置 `ContextConfig` |
-| `crawl.ts` | 爬取礼貌策略取值 `RobotsPolicyMode`（respect/ignore） |
-| `cache.ts` | 已解析响应缓存形状 `CacheConfig` |
+| `message.ts` | 消息与内容片段 |
+| `tool.ts` | 工具契约、调用上下文、执行结果 |
+| `llm.ts` | 模型后端契约、收发选项、流式分片 |
+| `context.ts` | 窗口压缩策略 |
+| `crawl.ts` | 站点规则的取值 |
+| `cache.ts` | 缓存的运行期形状 |
 | `index.ts` | 统一出口 |
 
-要点：
-- `Message.content` 恒为 `readonly MessagePart[]`；tool 消息必须带 `toolCallId` 回链。
-- `Tool` = 自描述（name/description/parameters）+ 执行；`parameters` 由 Zod 派生。
-- `ToolResult<T>` 是可辨识联合：`{ok:true,data}` | `{ok:false,error}`。
-- `LLMProvider` 两方法 `chat`/`chatStream`；`StreamChunk` 四碎片。
-- `ContextConfig`：enabled / maxMessages / keepRecent / summarizePrompt?（压缩用）。
-- `RobotsPolicyMode` / `CacheConfig` 住在契约层：config 的校验 schema 与工具选项都向下
-  引用它们，装配层与实现层不再互引（依赖方向修正）。
+## 几个值得说明的选择
 
-易错点：忘记 `content` 恒为数组；tool 消息漏 `toolCallId`；拼接 flow 忽略 index。
+**消息内容恒为片段数组。** 文本、工具调用、工具结果是同一层级的三种片段，于是"一段话里既有文字
+又有调用"不需要特例，多模态内容也能自然放进去。工具消息必须带调用编号回链到产生它的那次调用。
+
+**执行结果是带判别的联合。** 成功携带数据，失败携带原因，调用方必须先收窄再取值，不存在"既可能
+有值又可能没值"的第三种状态。
+
+**共享词汇下沉到这里。** 站点策略的取值与缓存形状原本是配置层与实现层互相引用出来的，现在放在
+契约层，两边各自向下依赖，方向不再倒转。这是修过一次依赖方向之后定下的规矩：凡是被两层同时需要
+的配置类词汇，都住在这里。
+
+## 易错点
+
+把运行时逻辑写进这一层，契约就变成了第二个实现处；绕过出口直接引内部文件，文件重组时就会散架；
+忘记消息内容恒为数组这一条，拿它当字符串处理。

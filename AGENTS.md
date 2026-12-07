@@ -1,161 +1,154 @@
 # AGENTS.md
 
-Guidance for AI agents (and tools) reading or editing this repository.
+Guidance for AI agents and tools reading or editing this repository.
 
 ## What this project is
 
-A minimal TypeScript/ESM agent harness. Natural-language input drives an LLM
-(DeepSeek / ModelScope, failover router) that may call tools (search, fetch,
-render, crawl, download, file read/write, shell, todo), with config-driven
-role switching ("presets").
+A minimal TypeScript/ESM agent harness. Natural-language input drives an LLM that may call tools
+— search, fetch, render, crawl, download, file read/write, shell, todo — and whose behaviour
+switches by configuration-driven role files. Conceptual reasoning lives in `docs/architecture.md`;
+this file only states rules an editor must obey.
 
 ## Commands
 
 ```sh
-pnpm install          # install deps (first time)
-pnpm dsh              # run source directly via tsx (interactive REPL)
+pnpm install          # first time
+pnpm dsh              # interactive REPL from source, no build
 pnpm dsh prompt "…"   # one-shot task
-pnpm typecheck        # tsc --noEmit over src (run before claiming done)
-pnpm typecheck:all    # tsc also over test/ (tsconfig.test.json)
-pnpm build            # tsc emit → dist/ (rootDir src)
-pnpm test             # vitest
+pnpm typecheck        # tsc --noEmit over src; run before claiming done
+pnpm typecheck:all    # same gate over test/
+pnpm build            # tsc emit to dist/
+pnpm test             # vitest run
 ```
 
-The root `./dsh` wrapper resolves its own location and runs src/main.ts with
-the project-local tsx; node comes from PATH. No build step required.
-External binaries on demand: `yt-dlp` + `ffmpeg` (media-download), Chromium via
-`pnpm exec playwright install chromium` (web-render).
+The root `./dsh` wrapper resolves its own location and runs `src/main.ts` with the project-local
+runner, so it needs no build and does not change the caller's working directory. Some media tools
+need binaries on PATH, and dynamic-page rendering needs a browser install; both report what is
+missing instead of failing silently.
 
 ## Repository layout
 
 ```
-src/types/                 type contract only, no runtime code
-                           (message/tool/llm/context/crawl-policy/cache-shape)
-src/utils/                 pure helpers + the single stdout/stderr gate (logger)
-                           + markdown render / truncate / format / cookies /
-                           sleep / arguments / usage / jsonc / project-root / display
-src/implementations/session/   Session (append-only) + createMessage
-src/implementations/llm/       OpenAI-compatible base + factory + router + scripted
-src/implementations/tools/     tools, grouped by domain:
-                                 web/      fetch, render, crawl, site-crawl, search, html-cleaner
-                                 download/ file-download, media-download, bulk-fetch
-                                 fs/       read, write, list, search-file, input-read,
-                                           document-read, file-info
-                                 agent/    shell, todo-write
-                                 support/  shared guards (safe-fetch, robots, path-safety,
-                                           private-ip, output-layout, manifest, tool-args, read-cap)
-                               barrel index.ts exports tool classes + Args/Options only;
-                               guards are imported by deep path
-src/implementations/cache/     ResponseCache (disk cache with ETag revalidation)
-src/core/agent-loop/           orchestration: run / runStream + compact + fold (send-time
-                               projection: stale tool results → deterministic stubs)
-src/preset/                    ToolRegistry + plugins + loadPreset
-src/config/                    user config schema + loader
-src/cli/                       parse-args / help / banner / repl / answer / preview / trace / cache / turn-view
-src/panel/                     local work panel (dsh panel): api.ts (data assembly) +
-                               views.ts (SSR templates) + server.ts (node:http routes) +
-                               sanitize.ts (markdown → safe HTML); binds 127.0.0.1 and its
-                               file route is gated on the resolved path
-src/app/                       runtime assembly (buildRuntime) + session naming (title) + turn recording
-src/trace/                     recorder (meta/run/compact JSONL) + reader (replay + target resolution)
-src/shims/                   ambient .d.ts for untyped deps (mammoth)
-src/main.ts                    thin entry: parse → config → build → dispatch
-test/                      vitest files (committed; covered by typecheck:all)
+src/types/                      type contracts only, no runtime code
+src/utils/                      pure helpers, plus the single stdout/stderr gate
+src/implementations/session/    conversation window and message factory
+src/implementations/llm/        provider base, factory, failover router, scripted provider
+src/implementations/tools/      tools by domain: web/, download/, fs/, agent/, support/
+src/implementations/cache/      on-disk response cache
+src/core/agent-loop/            orchestration, window compaction, send-time fold projection
+src/preset/                     tool registry, plugins, role loading
+src/config/                     user config schema and loader
+src/cli/                        argument parsing, terminal presentation, subcommand handlers
+src/panel/                      local web panel: data assembly, templates, routes, HTML sanitising
+src/app/                        runtime assembly, session naming, turn recording
+src/trace/                      append-only history writer and reader
+src/main.ts                     thin entry: parse, load config, dispatch
+test/                           vitest files, committed, covered by typecheck:all
 ```
+
+`tools/index.ts` exports tool classes and their argument types. Cross-cutting guards are reached
+by their deep path on purpose, so that importing the barrel never pulls a guard into a place that
+could bypass it.
 
 ## Hard boundaries
 
-- `core/agent-loop` speaks only in contracts: `LLMProvider` / `Tool` / `AgentEvent` come from
-  `types`, and the session contract plus `createMessage` from `implementations/session`
-  (which owns the append-only Session). It must never import a concrete provider, a tool
-  implementation, or the cache. It emits facts via `onEvent` and writes no streams itself.
-- Only `implementations/llm` may reference HTTP, auth, or vendor payload shape.
-- Only `utils/logger` may write to stdout/stderr. stdout = answer only;
-  stderr = all diagnostics. This is what makes `> report.md` correct.
-- Network calls with model-controlled URLs go through `tools/support/safe-fetch`
-  (per-hop SSRF) or provider-side fixed endpoints; robots policy is decided by
-  config (`crawl.robots`), never by a model-visible parameter. The policy value
-  type lives in `types/crawl.ts` so config and tools depend downward, not on
-  each other.
-- Output file placement goes through `tools/support/output-layout` +
-  `tools/support/manifest`; tools never invent their own directory scheme.
-- Cross-tool boilerplate has a single source: arg validation via
-  `tools/support/tool-args`, truncation notice via `utils/truncate`, byte
-  formatting via `utils/format`, stat-before-read via `tools/support/read-cap`.
-- Validate at boundaries (model args, wire JSON, config/preset files) with Zod;
-  trust types inside the process. Do not add runtime validation for values the
-  static types already guarantee.
-- Panel binds 127.0.0.1 only, and every request is checked twice: `Host` must be loopback
-  (DNS rebinding would otherwise hand an external domain this origin), and non-GET requests
-  carrying `Origin`/`Referer`/`Sec-Fetch-Site` must be same-origin — without that, any web page
-  open in this machine's browser could drive the panel's write endpoints (run = spend quota,
-  remove = delete files, config = rewrite secrets).
-- Its file route enforces `withinRoot(project root)` **and** a top-level directory whitelist
-  (output/input/docs/profiles), evaluated on the **resolved** path — never on the first segment
-  of the raw string: `output/../config.json` starts in a whitelisted directory but lands in the
-  project root, so reading secrets and deleting them would both pass a prefix-only check.
-  Cache keys are shape-validated before any path join; model-authored markdown is rendered only
-  through `panel/sanitize` (raw HTML escaped, link protocols whitelisted) and pages ship a CSP.
-  Panel never re-implements data logic: it calls the same trace/manifest/cache functions the CLI uses.
-- Fold projection (`toolFreshTurns`) is a pure, deterministic send-time view:
-  Session and Trace keep full tool results; the stub never touches history and
-  must not contain clock/random values (cross-process replays must be byte-identical
-  so provider prefix caching survives `continue`).
+- `core/agent-loop` speaks only in contracts: `LLMProvider`, `Tool` and `AgentEvent` come from
+  `types`, and the window contract with its message factory comes from `implementations/session`.
+  It must never import a concrete provider, a tool implementation, or the cache. It reports facts
+  through `onEvent` and writes no stream itself.
+- Only `implementations/llm` may reference HTTP, credentials, or vendor payload shape.
+- Only `utils/logger` may write to stdout or stderr. stdout carries the answer and nothing else;
+  stderr carries every diagnostic. That single split is what makes redirecting output to a file
+  produce a clean document.
+- Network calls whose target comes from the model go through the shared redirect-following fetcher
+  that validates every hop. Whether site rules are obeyed is a user configuration value and must
+  never become a model-visible parameter. The value's type lives in `types` so that `config` and
+  `tools` both depend downward instead of on each other.
+- Output placement goes through the layout helper and the manifest writer. A tool never invents
+  its own directory scheme.
+- Boilerplate shared by tools has one source each: argument validation, truncation notice, byte
+  formatting, size check before read. Do not reimplement any of them inline.
+- Validate at process boundaries — model arguments, wire JSON, config and role files — and trust
+  static types inside the process. Never add runtime checks for values the compiler guarantees.
+- The web panel binds to the loopback interface only, and it checks where a request came from:
+  the host must be loopback, because DNS rebinding would otherwise hand an external domain this
+  origin; and non-GET requests must be same-origin, because any page open in this machine's
+  browser could otherwise drive the panel's write endpoints — run a task and spend quota, delete
+  a session, rewrite a secrets file.
+- Panel file access is whitelisted on the resolved path, never on the first segment of the raw
+  string: a path that starts inside a permitted directory can still land in the project root after
+  normalisation. Cache keys are shape-checked before they touch a path. Model-authored markdown
+  reaches a page only through the sanitising renderer, and pages ship a content security policy.
+  The panel calls the same history, manifest and cache functions the CLI uses; it never
+  re-implements them.
+- Fold projection is a pure, deterministic send-time view. Storage keeps full tool results, the
+  stub never rewrites history, and a stub must not contain a clock or a random value, because
+  cross-process replays have to be byte-identical for provider prefix caching to survive.
 
 ## Conventions
 
-- Layering direction, the single stdout/stderr gate, the panel's resolved-path whitelist and
-  the "markdown only via sanitize" rule are asserted by `test/architecture.test.ts`;
-  relax a rule there only together with this file.
-- ESM everywhere (`"type": "module"`); relative imports use `.js` extensions.
-- `verbatimModuleSyntax` is on: type-only imports must use `import type`.
-- Strict flags are on (`noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`,
-  `noImplicitOverride`, `useUnknownInCatchVariables`). Index access yields
-  `T | undefined`; optional properties use conditional spread
-  `...(x !== undefined ? { x } : {})` instead of assigning `undefined`.
-- Avoid the non-null assertion `!`; prefer control-flow narrowing.
-- Closed unions are switched on their discriminant and end in a default/assert;
-  mergeable unions fall through a documented default.
+- ESM throughout. Relative imports carry a `.js` extension.
+- `verbatimModuleSyntax` is on, so type-only imports must use `import type`.
+- Strict flags are on: index access yields `T | undefined`, optional properties are set by
+  conditional spread rather than assigned `undefined`, overrides are explicit, caught values are
+  `unknown`.
+- Avoid the non-null assertion; prefer control-flow narrowing.
+- Switch a closed union on its discriminant and end with a default or an assertion.
 - Files end with exactly one trailing newline.
+- Layering direction, the single output gate, the resolved-path whitelist and the sanitising rule
+  are asserted by `test/architecture.test.ts`. Relax a rule there only together with this file.
 
 ## Invariants
 
-- `Session` is append-only; tool messages must carry `toolCallId`.
-- `Session` is append-only; tool messages must carry `toolCallId`.
-- Trace files are append-only **for the program**: events (meta/run/compact) are never
-  rewritten in place. Renaming appends a `meta` event (last one wins); user-initiated
-  `dsh trace remove` deleting whole session files (+ todo sidecar in `traces/todo/`,
-  never output/) is maintenance, not a rewrite. Default titles (`session_N`) are
-  assigned once at the first run and persisted — display names must never be
-  computed at read time. Fold watermarks ride on run records (`folded: toolCallId[]`).
-- `Tool` instances are long-lived and hold no per-call *business* state
-  (never cache an AbortSignal or request-scoped data across calls). Cross-call
-  performance state is allowed and must be documented: robots/DNS caches,
-  crawl-delay pacing timestamps, response-cache GC. Per-call mutable inputs
-  (queues, visited sets) live inside `execute`.
-- `ToolRegistry.register` returns a disposer; mount/unmount are symmetric.
-- A tool failure is fed back to the model as a `tool` message, not thrown;
-  an LLM failure ends the run with `finishReason: 'error'`.
-- Cache/manifest failures degrade to diagnostics and never abort the primary
-  operation (download, crawl).
+- The conversation window is append-only, and a tool message must carry its call id.
+- History files are append-only for the program. Renaming appends a title event and the last one
+  wins; deleting a session is a user command, not a program rewrite, and removes the window's
+  sidecar while leaving produced files alone.
+- Session titles are persisted when the session is created. A display name computed at read time
+  would shift when other sessions are deleted, which breaks lookup by name.
+- Fold watermarks ride on the run record purely as audit data; recovery recomputes them.
+- Tool instances are long-lived and hold no per-call business state. Cross-call performance
+  state is allowed — rule caches, pacing timestamps — and must be documented. Per-call mutable
+  input lives inside `execute`.
+- Registering a tool returns a disposer; mounting and unmounting are symmetric.
+- A tool failure is fed back to the model as a tool message rather than thrown. A provider failure
+  ends the run with an error reason.
+- Cache and manifest failures degrade to diagnostics and never abort the primary operation.
 
 ## Definition of done
 
-1. `pnpm typecheck` passes; if tests changed, `pnpm typecheck:all` too.
-2. `pnpm test` green (run twice when the change touches timing/cleanup logic).
-3. Any changed module's `README.md` and `architecture.md` are updated.
-4. Public APIs keep their JSDoc contract comments.
-5. Every fixed bug leaves one regression assertion behind in test/.
+1. `pnpm typecheck` passes, and `pnpm typecheck:all` too if tests changed.
+2. `pnpm test` is green. Run it twice when the change touches timing or cleanup logic.
+3. Every changed module's `README.md` is updated, and `docs/architecture.md` when a concept moved.
+4. Public APIs keep their contract comments.
+5. Each fixed bug leaves one regression assertion in `test/`.
 
-## Extension point: adding a tool plugin (loading not yet implemented)
+## Documentation style
 
-A plugin is a module exporting a `ToolPlugin`. Register via `ToolRegistry.register`,
-which returns a disposer; mount/unmount are symmetric. External plugin loading is
-intentionally deferred — keep `ToolPlugin` / `ToolRegistry` / `Disposer` signatures
-stable for future activation.
+An agent writing or editing prose in this repository follows the same rules the existing documents
+follow, because a document that reads like a diff of annotations is not a document.
+
+- Write sentences. Parentheses carry only three things: the original wording of a translated term,
+  a short identifier, and a brief value range. An explanation long enough to be a clause belongs in
+  the sentence, not in brackets.
+- Keep the prose to at most one bracket pair per line. Tables and route listings may stay compact;
+  they are reference cards, not reading matter.
+- Architecture documentation states concepts and trade-offs. It names no third-party library,
+  shows no command line, and cites no measurement from a particular run — those belong to
+  `README.md`, to the module cards, and to `docs/measurements.md`.
+- Do not hard-code counts that rot on the next commit: number of branches, tools, or tests. Name
+  the categories instead.
+- Prefer explaining why a thing is that way once, in the right document, over restating it in four.
 
 ## Comment convention
 
-- Explain WHY (problem solved, design intent); never restate what the code says.
+- Explain why and what problem is solved; never restate what the code says.
 - Define a term in plain words at first use.
-- Formal, precise wording; compact one-line code where the body is short.
+- Formal, precise wording. Compact one-line bodies when the work is short.
+
+## Extension point: adding a tool plugin
+
+A plugin is a module exporting the plugin contract, registered through the registry, which returns
+a disposer so that mounting and unmounting stay symmetric. Loading plugins from outside the
+repository is deliberately unimplemented; keep the plugin, registry and disposer signatures stable
+so that activation later costs nothing.

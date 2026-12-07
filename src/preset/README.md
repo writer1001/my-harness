@@ -1,18 +1,24 @@
-# preset/ —— 插件化与组合解析
+# preset/ —— 能力注册与角色装载
+
+把"有哪些工具可用"与"这一次以什么身份工作"两件事分开：前者是代码机制，后者是数据文件。
 
 | 文件 | 职责 |
 |---|---|
-| `registry.ts` | ToolRegistry<TCtx>：注册 / 解析（注册即副作用，返回注销器） |
-| `plugin.ts` | ToolPlugin<TCtx>：插件契约（mount → Disposer） |
-| `builtin-plugins.ts` | 内置插件 web、files、code |
-| `schema.ts` | profile 文档 Zod schema |
-| `load.ts` | loadPreset：读文件 + 校验 + 解析工具 |
-| `index.ts` | 对外出口 |
+| `registry.ts` | 工具注册表，注册即副作用，返回注销器 |
+| `plugin.ts` | 插件契约 |
+| `builtin-plugins.ts` | 内置的几组能力包 |
+| `schema.ts` | 角色文件的形状 |
+| `load.ts` | 读文件、校验、把工具名解析成实例 |
+| `index.ts` | 出口 |
 
-要点：
-- 术语：preset 是代码层机制；profile 是数据层文件（`profiles/*.json`）。
-- 内置插件：web（fetch+render+search+crawl）、files（write+read+download+media+file-info+input-read）、code（shell+list-dir+search-file+todo-write）。
-- profile 字段：`systemPrompt`、`tools` + 可选覆盖项（maxTurns/temperature/topP/maxTokens/toolFreshTurns）+ `context`（压缩）。
-- `loadPreset`：名称白名单 → 读 `profiles/<name>.json`（JSONC）→ 工具名解析成实例 → 解析 context。
+## 机制与数据
 
-易错点：注册后不处理注销器；改工具不同步 profile 的 tools 名单。
+角色文件声明系统提示、允许哪些工具、覆盖哪些默认参数、以及窗口压缩策略。装载时名字先过白名单，
+再按名字解析出实例，缺哪个就报哪个。注册表保证挂载与卸载对称，切换角色不会让上一个角色的工具残留。
+
+外部插件的加载入口预留但刻意不实现，契约签名保持稳定，等真有需求时接通不必改结构。
+
+## 易错点
+
+注册完不处理返回的注销器；新增工具却忘了同步角色名单，结果是工具存在但没人能用；把业务默认值
+写进角色文件，本该属于项目配置。

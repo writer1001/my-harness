@@ -1,75 +1,85 @@
-# tools/ —— 工具实现（按域分目录）与能力三元组
+# tools/ —— 具体动作与横切护栏
 
-所有工具实现 `Tool`：自描述 + 执行；执行第一步统一走 `support/tool-args` 的
-`parseToolArgs`（模型参数不可信）。目录按能力域划分：
+每个工具都自描述并自执行：描述交给模型决定用不用，执行时第一件事是把参数过一遍统一校验，因为
+模型给的东西不可信。目录按能力域划分，护栏从工具里抽出来集中放在 `support`，避免同一条安全规则
+在十几个文件里各写一遍、各自漂移。
 
 ```
-web/       页面内容获取：fetch / render / crawl / site-crawl / search / html-cleaner
-download/  资源获取：file-download / media-download / bulk-fetch
-fs/        本地文件读写与检视：read / write / list / search-file / input-read / document-read / file-info
-agent/     执行与自组织：shell / todo-write
-support/   横切护栏与设施：safe-fetch / robots / path-safety / private-ip /
-           output-layout / manifest / tool-args / read-cap
-index.ts   对外出口（只导出工具类与 Args/Options/Parameters 契约；护栏模块深路径引用，不经 barrel）
+web/       取页面内容：抓取、渲染、云端整站、自建站点爬取、检索、正文清洗
+download/  取资源文件：直链下载、媒体下载、清单批量
+fs/        本地文件：读、写、列、按名搜、素材读、文档解析、体检
+agent/     让模型动手与自组织：命令执行、任务清单
+support/   护栏与设施：安全取回、站点规则、路径、内网判定、布局、账本、参数、体积闸门
+index.ts   出口，只导出工具类与它们的参数类型；护栏必须按深路径引用
 ```
 
 | 文件 | 工具 | 说明 |
 |---|---|---|
-| `web/fetch-tool.ts` | web-fetch | 抓单个网页/API，SSRF + robots + readability 正文提取 + 缓存/ETag 再验证 + offset 翻页（缓存存全量，中段零网络可取） |
-| `web/render-tool.ts` | web-render | 无头浏览器渲染动态页（SPA 兜底）：text/html/screenshot；frame 钻取；cookies 登录态；逐请求 SSRF 拦截 |
-| `web/site-crawl-tool.ts` | site-crawl | 自建爬取循环：frontier+visited、URL 规范化去重、深度/广度/总数限幅、入队前 robots、同域节流；逐页写本地缓存（键同 web-fetch，折叠后单页零网络重取） |
-| `web/crawl-tool.ts` | web-crawl | Tavily 整站爬取：map 探结构 / crawl 批量取正文（去重、robots、清洗在云端） |
-| `web/search/` | web-search | Tavily（需 API Key；能力三元组） |
-| `web/html-cleaner.ts` | — | HTML → 纯文本（readability 失败时的回退） |
-| `download/file-download-tool.ts` | file-download | 直链文件流式下载（大小上限 + 逐跳 SSRF + robots + path-safety + 去重复用） |
-| `download/media-download-tool.ts` | media-download | 媒体平台页面下载（外部依赖 yt-dlp + ffmpeg；参数数组直启、超时强杀；落盘看门狗兜底 HLS 尺寸不可见） |
-| `download/bulk-fetch-tool.ts` | bulk-fetch | 清单批量下载：读 URL 清单逐条走 file-download 护栏（含 robots），汇总报告可续跑 |
-| `fs/file-read-tool.ts` | file-read | 读项目内文本文件（read-cap 预检 + truncateText 截断） |
-| `fs/file-write-tool.ts` | file-write | 写项目内文件（成功入账本） |
-| `fs/input-read-tool.ts` | input-read | 读 input/（用户素材，只读） |
+| `web/fetch-tool.ts` | web-fetch | 取单个页面或接口，提正文，支持偏移翻页；结果进缓存 |
+| `web/render-tool.ts` | web-render | 无头浏览器渲染，取动态页正文、截图或钻进子框架；可注入登录态 |
+| `web/site-crawl-tool.ts` | site-crawl | 自建爬取循环，同域节流与三重限幅，逐页写缓存 |
+| `web/crawl-tool.ts` | web-crawl | 供应商侧整站遍历与正文提取，规则在云端执行 |
+| `web/search/` | web-search | 检索，契约、实现、消费三段分离 |
+| `web/html-cleaner.ts` | — | 正文提取失败时的回退清洗 |
+| `download/file-download-tool.ts` | file-download | 直链流式下载，带体积上限与逐跳校验，同址已下过即复用 |
+| `download/media-download-tool.ts` | media-download | 媒体平台下载，依赖外部下载器 |
+| `download/bulk-fetch-tool.ts` | bulk-fetch | 读一份地址清单逐条走单文件下载的护栏，可续跑 |
+| `fs/file-read-tool.ts` | file-read | 读项目内文本文件，先查体积再整读 |
+| `fs/file-write-tool.ts` | file-write | 写项目内文件，成功即记账 |
+| `fs/input-read-tool.ts` | input-read | 读素材目录，只读 |
 | `fs/list-dir-tool.ts` | list-dir | 列目录 |
-| `fs/search-file-tool.ts` | search-file | 按名搜文件（跳过 node_modules 等） |
-| `fs/document-read-tool.ts` | document-read | PDF（unpdf，逐页标记）/ DOCX（mammoth）→ 正文文本；page_from/page_to（PDF）与 offset 分段，回答任意页的内容问题 |
-| `fs/file-info-tool.ts` | file-info | 产物体检：真实类型（看文件头）、图片尺寸、音视频时长编码（ffprobe） |
-| `agent/shell/` | shell | 执行命令（executor 三件套） |
-| `agent/todo-write-tool.ts` | todo-write | 任务清单（TodoStore/isTodoStore；落 traces/todo 的侧车文件） |
-| `support/safe-fetch.ts` | — | 手动重定向 + 逐跳 SSRF 校验；fetch/download/site-crawl/robots 探测共用 |
-| `support/robots.ts` | — | robots.txt 解析（UA 分组/最长前缀/Crawl-delay）+ origin 缓存（4xx 缓存、瞬时错不缓存） |
-| `support/path-safety.ts` | — | 两道路径护栏 + `withinRoot`/`withinRootDir` 成品闸门 |
-| `support/private-ip.ts` | — | isPrivateHost / isPrivateTarget（SSRF 地址判定） |
-| `support/output-layout.ts` | — | 产物布局规则（纯函数）：output/<类型>/ 与 output/jobs/<任务>/<类型>/ |
-| `support/manifest.ts` | — | 产出清单 output/manifest.jsonl：记账、盘点、同 URL 去重 |
-| `support/tool-args.ts` | — | parseToolArgs：参数校验失败契约的单一来源 |
-| `support/read-cap.ts` | — | stat 预检 → 再整读的统一闸门（file-read/document-read/input-read） |
+| `fs/search-file-tool.ts` | search-file | 按文件名搜索，跳过依赖目录 |
+| `fs/document-read-tool.ts` | document-read | 解析 PDF 与 Word 成文本，可按页或偏移分段 |
+| `fs/file-info-tool.ts` | file-info | 产物体检：真实类型、图片尺寸、音视频时长与编码 |
+| `agent/shell/` | shell | 执行命令，执行器与契约分离 |
+| `agent/todo-write-tool.ts` | todo-write | 写任务清单，落历史目录的侧车 |
+| `support/safe-fetch.ts` | — | 手动跟随重定向并逐跳校验地址 |
+| `support/robots.ts` | — | 站点规则解析与按站点缓存 |
+| `support/path-safety.ts` | — | 路径护栏与"解析加拒绝"的成品闸门 |
+| `support/private-ip.ts` | — | 内网地址判定 |
+| `support/output-layout.ts` | — | 产物落点规则，纯函数 |
+| `support/manifest.ts` | — | 产物账本的读写 |
+| `support/tool-args.ts` | — | 参数校验失败的统一文案 |
+| `support/read-cap.ts` | — | 整读前的体积闸门 |
 
-要点：
-- 产物布局（写文件类工具统一遵守）：零散产物 `output/<类型>/`，批量任务传 `job` 则
-  `output/jobs/<任务>/<类型>/`；类型由 MIME（优先）+ 扩展名推导，共用 `support/output-layout`，
-  显式 `filename` 仍可覆盖；每次成功写一行 `output/manifest.jsonl` 供去重与盘点；
-  账本行带 `session`（取自 ToolContext）——面板可把产物回跳到产生它的对话。
-- 能力三元组（search、shell、llm）：定义/提供/消费分离，换后端不改工具。
-- 路径安全：`safeRelativeFilename`（四道 refine）+ `resolveWithin`（二次核对），越界返回 undefined。
-- SSRF：协议白名单 + `isPrivateTarget`（字面量 + DNS 解析后判定）；会跟随重定向的工具
-  （fetch/download/site-crawl）必须走 `support/safeFetch` 逐跳校验，防 302 指向内网绕过；
-  media-download 只能首跳校（yt-dlp 内部重定向不可控）。
-- 外部二进制依赖：media-download 需 PATH 上有 `yt-dlp`（装配可传 binaryPath）；音轨提取/分片合并需 `ffmpeg`。
-- 动态页分工："HTTP 优先、浏览器兜底"——web-fetch 拿空壳才用 web-render；每次调用现启现关 Chromium
-  （实例无跨调用状态）；`allowPrivate` 仅供测试本地服务器，不对外暴露。
-- robots：开关在 config `crawl.robots`（用户所有，不是模型参数）；respect 时
-  fetch/render/site-crawl/**file-download**（bulk-fetch 随 file-download 继承）先查 robots
-  （路径禁入即拒；fetch/site-crawl 额外按 Crawl-delay 节流；单文件下载不做节流）。
-  被禁 URL 的检查先于缓存与清单复用——旧副本不能绕开门禁。media-download 因外部进程
-  无法代查，局限记在 architecture 技术债。
-- 回喂口径统一：参数失败前缀 `Invalid arguments:`（tool-args）、截断标注 `[已截断/本页已截断，超出 n 字符]`
-  （utils/truncate）、体量 `formatBytes`（utils/format）——模型看到的契约只有一个来源。
-- 与折叠投影的配合：窗口里旧工具结果会被 core 折成 stub（见 agent-loop/README），重取通道由本层保证：
-  web-fetch 缓存全量+offset 翻页；site-crawl 逐页写缓存；document-read 分页；下载类产物已落盘。stub 文案
-  按工具名分级承诺（core 的 reacquireHint），不可重取的（shell/web-crawl）如实声明——新工具接入时
-  须同步更新该分级，否则 stub 会给出错误的重取预期。
-- 缓存：web-fetch/web-search 结果落盘（见 cache/）；web-fetch 额外存服务器指纹（ETag/
-  Last-Modified），过期后条件请求再验证，304 零流量确认未变。
-- 工具根目录统一 `projectRoot()`（shell 的 cwd、file/list-dir/search-file/download/render 截图的 root）。
+## 安全护栏
 
-易错点：路径只信 Zod、省二次核对；provider 里做模型排版；构造缓存 AbortSignal；
-自动跟随重定向却只校原始 URL；在工具里自己发明目录结构（应走 support/output-layout）；
-新工具绕过 tool-args/truncateText 手写样板（会漂移口径）。
+**路径。** 相对文件名的校验拒绝绝对路径、盘符、上级目录段与空字节，解析之后还要再核对一次结果
+是否仍在允许的目录里——只信校验规则会被特殊字符绕过。目录参数另有一条允许指向自身的规则，但文件
+类工具不许用它。
+
+**网络。** 协议白名单加内网地址判定；凡是会跟随重定向的动作都必须走统一的取回函数，因为它对
+每一跳单独解析并判定，直接跳转指向内网的绕过因此失效。外部下载器内部的跳转不受我们控制，只能校验
+第一跳，这条局限记在技术债里。
+
+**站点规则。** 是否遵守由用户配置决定，模型无法翻转，取值也不出现在任何工具参数里。遵守时先判定
+再动作：抓取、渲染、站点爬取、直链下载与批量下载都在范围内，批量下载因逐条走单文件通道而自然继承。
+被禁止的地址，检查排在缓存与账本复用之前——手上有旧副本也不能绕开门禁。爬取额外按站点要求的
+间隔节流，单个文件的下载不节流。拉不到规则文件时放行，这是个人工具在可用性与严格性之间的选择。
+
+## 产物与账本
+
+零散产物按类型归档，批量任务给了作业名就按作业再分一层。类型先依据响应声明、再看扩展名推导，
+显式指定文件名时尊重指定。每次成功写一行账，记来源地址、落点、体量、类型、作业与产生它的会话，
+供同址去重、目录盘点和从文件回跳到对话。账写失败只降为一条诊断，绝不打断下载本身。
+
+## 与发送期投影的分工
+
+窗口里过期的工具结果会被换成占位说明，能不能取回来由本层保证。抓取结果整份进缓存，配合偏移翻页
+可以零网络重取任意中段；站点爬取逐页写缓存，折叠后按地址单独取回；文档按页读；下载类产物已经落盘，
+换个检视工具就行。占位文案按来源分级承诺，不可重取的命令执行与云端爬取必须直说取不回来。**新增
+工具时要同步更新那套分级，否则模型会照着占位说明去执行一个并不存在的重取动作。**
+
+## 其它约定
+
+动态页的分工是"先普通抓取，拿回空壳再上浏览器"。浏览器实例每次调用现起现关，不跨调用留状态，
+代价是一点固定延迟。所有路径类工具的根统一由项目位置推导，不跟当前工作目录走。
+
+回喂给模型的文案有单一来源：参数失败前缀、截断标注、体量格式、体积超限提示，工具不得手写同类
+样板，否则同一种错误在对话里会出现几种长相。
+
+## 易错点
+
+只信参数校验、省掉解析后的二次核对；自动跟随重定向却只校验最初那个地址；在工具里自己决定产物
+放哪儿；绕过统一的参数校验与截断函数手写提示；把每次调用的队列或已访问集合存到实例字段上；
+在工具里做本该属于模型后端的报文拼装。

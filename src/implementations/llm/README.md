@@ -1,24 +1,37 @@
-# llm/ —— 模型 Provider（领域类型 ↔ wire 的双向翻译）
+# implementations/llm/ —— 模型后端
 
-唯一知道 HTTP、鉴权、厂商 payload 的地方。多后端：工厂选型 + 路由器故障转移。
+整个项目里唯一允许知道 HTTP、鉴权与厂商报文长相的地方。往上交出去的都是领域类型，往下发出去的
+才是厂商格式，双向翻译只在这一层发生。
 
 | 文件 | 职责 |
 |---|---|
-| `openai-compatible.ts` | 公共基类：wire 翻译、chat/chatStream/post、SSE 解析、fetchImpl 注入 |
-| `deepseek-provider.ts` | DeepSeek 后端（baseUrl/model 由 config 传入，无默认） |
-| `modelscope-provider.ts` | ModelScope 后端（同上） |
-| `factory.ts` | createLLMProvider：type → 实例 |
-| `router.ts` | LLMProviderRouter：多后端按序尝试 |
-| `scripted-provider.ts` | ScriptedLLMProvider + buildAssistantMessage/buildToolCall（mock/replay） |
-| `index.ts` | 对外出口 |
+| `openai-compatible.ts` | 公共基类：报文翻译、阻塞与流式两种收发、逐行解析 |
+| `deepseek-provider.ts` | 一个具体后端 |
+| `modelscope-provider.ts` | 另一个具体后端 |
+| `factory.ts` | 按配置里的类型选后端 |
+| `router.ts` | 多后端排队与故障转移 |
+| `scripted-provider.ts` | 不连网络的脚本回放后端，供测试 |
+| `index.ts` | 出口 |
 
-要点：
-- wire 边界：领域驼峰（topP/toolCalls）、厂商蛇形（top_p/tool_calls）；翻译只在基类。
-- 多模态门控：`supportsVision`（由 config 声明，缺省 false）决定 image_url 片段发成多模态
-  数组还是降级为 `[图片: url]` 文字占位——文本模型收到数组会直接 400，而静默丢图更危险
-  （模型会以为自己看过）。
-- `LLMProviderRouter`：当前后端失败（网络/非 2xx/缺 Key）切下一个，全失败抛最后一个错；
-  流式「已产出增量即不切换」防重复输出。
-- mock/replay：`ScriptedLLMProvider` 按脚本数组逐次返回；脚本耗尽重复最后一条。
+## 报文边界
 
-易错点：在 llm 之外翻译 wire；新后端复制三百行（应继承基类）；给不支持视觉的模型发数组。
+领域侧用驼峰，厂商线路上是下划线，转换只在基类里做。子类只提供地址、模型名与个别差异字段，
+不复制收发逻辑——新增后端是继承，不是抄一遍。
+
+是否支持图片由配置声明。支持时图片按多模态片段发出去，不支持时降级成一句文字占位。两种错误做法
+都要避开：给不支持的模型发数组会被对端直接拒绝；而静默把图丢掉更糟，模型会以为自己看过内容。
+
+## 故障转移
+
+按配置顺序试，前一个因为网络、状态码或缺凭据失败就换下一个，全失败才把最后一个错误抛出去。
+流式已经在往外吐内容时不再切换，否则用户会看到重复输出。转移不缓存粘性，每次请求重新走一遍顺序。
+
+## 测试替身
+
+按脚本数组逐次返回，脚本用尽后重复最后一条，于是任何长度的循环都能被有限的脚本喂完。它让
+编排层与面板的测试完全离线，也不需要真实凭据。
+
+## 易错点
+
+在这一层之外翻译报文；新后端复制粘贴基类而不是继承；给文本模型发多模态数组；把重试策略散落到
+工具里——后端选择是这一层的职责。
