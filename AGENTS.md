@@ -33,7 +33,8 @@ missing instead of failing silently.
 src/types/                      type contracts only, no runtime code
 src/utils/                      pure helpers, plus the single stdout/stderr gate
 src/implementations/session/    conversation window and message factory
-src/implementations/llm/        provider base, factory, failover router, scripted provider
+src/implementations/llm/        dialect providers (openai-chat / anthropic / gemini),
+                                text-tool-protocol decorator, factory, failover router, scripted
 src/implementations/tools/      tools by domain: web/, download/, fs/, agent/, support/
 src/implementations/cache/      on-disk response cache
 src/core/agent-loop/            orchestration, window compaction, send-time fold projection
@@ -79,13 +80,19 @@ could bypass it.
   a session, rewrite a secrets file.
 - Panel file access is whitelisted on the resolved path, never on the first segment of the raw
   string: a path that starts inside a permitted directory can still land in the project root after
-  normalisation. Cache keys are shape-checked before they touch a path. Model-authored markdown
+  normalisation. Cache keys pass one shape validator owned by the cache module; its path builder
+  rejects malformed keys itself, so routes and module cannot drift apart. Model-authored markdown
   reaches a page only through the sanitising renderer, and pages ship a content security policy.
   The panel calls the same history, manifest and cache functions the CLI uses; it never
   re-implements them.
 - Fold projection is a pure, deterministic send-time view. Storage keeps full tool results, the
   stub never rewrites history, and a stub must not contain a clock or a random value, because
   cross-process replays have to be byte-identical for provider prefix caching to survive.
+  How early a result folds comes from one retention table keyed by tool name: refetchable results
+  fold at the normal window, costly refetches double it, unrecoverable ones never fold, and an
+  error result doubles the window again while its stub keeps both ends of the text. Register every
+  tool in that table — a test asserts full registry coverage; unregistered names fall back to a
+  conservative level whose hint refuses to promise a refetch.
 
 ## Conventions
 

@@ -3,13 +3,13 @@
  *
  * 解决的问题：模型接口无状态，每轮整窗重发；工具结果全文一旦驻留窗口，就会在其后每一轮
  * 重复计费，累计输入随轮数接近平方增长（背景与对照数据见 docs/measurements.md）。
- * 本模块把"第 K 轮之前的大体积工具结果"替换成 stub（元信息+首段引文+重取指引），
+ * 本模块把"超出新鲜窗口的大体积工具结果"替换成 stub（元信息+引文+重取指引），
  * 全文仍留在 Session 与 Trace（真源不动），且重取路径有缓存兜底（web 类零网络）。
  *
  * 三条纪律：
  * 1. **纯函数 + 确定性**：stub 是原消息的确定性函数（不含时钟/随机量），
  *    同一历史在任何进程投影出同一字节——跨进程 continue 的前缀因此天然对齐，
- *    DeepSeek 前缀缓存只会在"新鲜窗口边界"处分叉（每轮恰好推进一轮的量）。
+ *    服务商前缀缓存只会在"新鲜窗口边界"处分叉（每轮恰好推进一轮的量）。
  * 2. **不可变**：绝不改动传入数组或其消息；折叠产生新数组、新消息对象。
  * 3. **只动 tool_result 正文**：role/toolCallId/part 类型原样保留（wire 合法），
  *    user/assistant/system 骨架永不折叠（推理连续性全靠它，且它们很便宜）。
@@ -17,13 +17,74 @@
  * 新鲜度语义：`freshTurns` = 保留全文的最近 assistant 轮数（1 = 最新一轮工具结果
  * 全文可见——模型正等它，必须全；再旧才折）。`freshTurns <= 0` = 关闭投影（恒等）。
  * 小结果（< FOLD_MIN_CHARS）不折：stub 自己也可能比原文长，且小碎片不值得破坏连贯。
+ *
+ * 折叠策略由重取分级表 RETENTION 驱动，一张表两用：level 按"能不能无损取回"定窗口
+ * 倍率，hint 就是 stub 里那句重取指引——措辞与策略同源，不会各说各话。
+ *   cached   重发命中本地缓存 → 正常窗口后折（最该折：体积大、回取零代价）；
+ *   on-disk  产物/源文件在盘上 → 正常窗口后折（回取是一次本地读，可接受）；
+ *   costly   重跑耗额度、有副作用或要重开浏览器 → 双倍窗口后才折（先给模型
+ *            消化时间，逼它把结论写进回答，也避免它看不见结果就盲重取）；
+ *   lost     结果无处可回 → 永不折（丢了就永远丢了，折它没有任何回取路径兜底）。
+ * 失败结果在此之上窗口再 ×2，且 stub 同时保留首尾：栈回溯与报错关键行常埋在
+ * 长输出尾部，只留开头会恰好丢掉最有用那句。level 与 isError 都是消息固有属性，
+ * 确定性纪律不破。未注册的工具名（外部插件）按 costly 兜底、指引如实说"未登记"——
+ * 不承诺兑现不了的重取；本仓工具由覆盖测试保证全部入表，"静默被 default 接住"不存在。
  */
 import type { Message, ToolCall } from '../../types/index.js';
 
-/** 低于此字符数的工具结果不折叠（stub 含 200 字引文，折小结果得不偿失）。 */
+/** 低于此字符数的工具结果不折叠（stub 含首尾各 200 字引文，折小结果得不偿失）。 */
 export const FOLD_MIN_CHARS = 1_500;
-/** stub 里保留的原文开头长度。 */
+/** stub 里保留的原文开头长度（失败结果额外同量保留结尾）。 */
 const HEAD_CHARS = 200;
+
+/** 重取分级：cached/on-disk/costly/lost，语义见文件头。 */
+export type RetentionLevel = 'cached' | 'on-disk' | 'costly' | 'lost';
+
+export interface Retention {
+  readonly level: RetentionLevel;
+  readonly hint: string;   // stub 里的重取指引（与策略同表，杜绝口径分叉）
+}
+
+/** 分级 → 窗口倍率；lost = 无穷（永不折）。 */
+const LEVEL_MULTIPLIER: Record<RetentionLevel, number> = {
+  cached: 1, 'on-disk': 1, costly: 2, lost: Number.POSITIVE_INFINITY,
+};
+
+/**
+ * 工具名 → 重取分级 + 指引。新工具接入必须在这里登记（test/fold.test.ts 断言
+ * 登记簿全量覆盖，漏了就红）；工具侧要保证指引兑现得了——"cached" 的前提是
+ * 结果真的进了 ResponseCache，"on-disk" 的前提是产物确实落盘并写了账。
+ */
+export const RETENTION: Readonly<Record<string, Retention>> = {
+  'web-fetch':  { level: 'cached',  hint: '重发同一 web-fetch 走本地缓存（0 网络）；读中段传 offset' },
+  'web-search': { level: 'cached',  hint: '重发同查询走本地缓存' },
+  'site-crawl': { level: 'cached',  hint: '各页已入本地缓存：用 web-fetch 按 URL 单页重取' },
+  'file-download':  { level: 'on-disk', hint: '产物已落盘（见调用参数/回报路径）：用 file-info / file-read 检视' },
+  'media-download': { level: 'on-disk', hint: '产物已落盘（见调用参数/回报路径）：用 file-info / file-read 检视' },
+  'bulk-fetch':     { level: 'on-disk', hint: '产物已落盘（见调用参数/回报路径）：用 file-info / file-read 检视' },
+  'file-write':     { level: 'on-disk', hint: '产物已落盘（见调用参数/回报路径）：用 file-info / file-read 检视' },
+  'file-read':    { level: 'on-disk', hint: '源文件在仓库内，可用同名工具重读' },
+  'input-read':   { level: 'on-disk', hint: '源文件在仓库内，可用同名工具重读' },
+  'list-dir':     { level: 'on-disk', hint: '源文件在仓库内，可用同名工具重读' },
+  'search-file':  { level: 'on-disk', hint: '源文件在仓库内，可用同名工具重读' },
+  'file-info':    { level: 'on-disk', hint: '源文件在仓库内，可用同名工具重读' },
+  'document-read': { level: 'on-disk', hint: '源文件在仓库内：可用 page_from/page_to（PDF）或 offset 分段重读' },
+  'web-render': { level: 'costly', hint: '动态页未留存：重发将重开浏览器（约 1 秒），页面可能已变' },
+  'web-crawl':  { level: 'costly', hint: '云端结果未留存本地：重跑耗 Tavily 额度——关键清单应已提炼进回答' },
+  'shell':      { level: 'costly', hint: '命令输出不缓存；如仍需要可重跑（注意副作用），结论应已写入回答/产物' },
+  'todo-write': { level: 'lost', hint: '清单以最新一次提交为准' },
+};
+
+/** 未登记工具（外部插件等）的保守兜底：延长后折，指引不承诺重取。 */
+const UNKNOWN_RETENTION: Retention = {
+  level: 'costly',
+  hint: '结果留存级别未登记，不保证重发可取回；关键结论请写入回答或产物',
+};
+
+/** 查分级（含指引）；导出供覆盖测试与面板展示复用。 */
+export function retentionOf(name: string): Retention {
+  return RETENTION[name] ?? UNKNOWN_RETENTION;
+}
 
 export interface FoldPlan {
   /** 发给模型的投影历史（未折叠条目与原数组同引用）。 */
@@ -32,62 +93,35 @@ export interface FoldPlan {
   readonly foldedIds: readonly string[];
 }
 
-/** 按工具名分级"如何重取"——诚实承诺：只有入本地缓存的才说"重发即命中"。 */
-function reacquireHint(name: string): string {
-  switch (name) {
-    case 'web-fetch':
-      return '重发同一 web-fetch 走本地缓存（0 网络）；读中段传 offset';
-    case 'web-search':
-      return '重发同查询走本地缓存';
-    case 'site-crawl':
-      return '各页已入本地缓存：用 web-fetch 按 URL 单页重取';
-    case 'web-render':
-      return '动态页未留存：重发将重开浏览器（约 1 秒）';
-    case 'web-crawl':
-      return '云端结果未留存本地：重跑耗 Tavily 额度——关键清单应已提炼进回答';
-    case 'file-download':
-    case 'media-download':
-    case 'bulk-fetch':
-    case 'file-write':
-      return '产物已落盘（见调用参数/回报路径）：用 file-info / file-read 检视';
-    case 'file-read':
-    case 'input-read':
-    case 'list-dir':
-    case 'search-file':
-    case 'file-info':
-      return '源文件在仓库内，可用同名工具重读';
-    case 'document-read':
-      return '可用 page_from/page_to（PDF）或 offset 分段重读';
-    case 'shell':
-      return '命令输出不缓存；如仍需要可重跑（注意副作用），结论应已写入回答/产物';
-    case 'todo-write':
-      return '清单以最新一次提交为准';
-    default:
-      return '结果未自动留存；关键结论应已写入后续回答或产物';
-  }
-}
-
-/** 单条工具结果 → stub 文本。参数摘要取自原始调用记录（骨架仍在历史里）。 */
+/**
+ * 单条工具结果 → stub 文本。参数摘要取自原始调用记录（骨架仍在历史里）。
+ * 失败结果首尾各留一段：报错关键行常在后半段（栈回溯、编译错误的具体一行）。
+ */
 function buildStub(name: string, args: Readonly<Record<string, unknown>>, content: string, isError: boolean): string {
-  const head = content.replace(/\s+/g, ' ').slice(0, HEAD_CHARS);
+  const flat = content.replace(/\s+/g, ' ');
+  const head = flat.slice(0, HEAD_CHARS);
   const argsText = JSON.stringify(args);
   const clippedArgs = argsText.length > 160 ? `${argsText.slice(0, 160)}…` : argsText;
+  const quote = isError
+    ? `开头「${head}」…结尾「${flat.slice(-HEAD_CHARS)}」`
+    : `开头「${head}${content.length > HEAD_CHARS ? '…' : ''}」`;
   return `[已折叠] ${name} 结果（${content.length} 字符${isError ? ' · 失败' : ''}）`
-    + `｜参数 ${clippedArgs}｜开头「${head}${content.length > HEAD_CHARS ? '…' : ''}」`
-    + `｜${reacquireHint(name)}`;
+    + `｜参数 ${clippedArgs}｜${quote}`
+    + `｜${retentionOf(name).hint}`;
 }
 
 /**
  * 投影：返回"发给模型的窗口 + 本次折叠的 id 清单"。
  * 年龄以 assistant 轮为尺：tool 消息属于它前面最近的 assistant 消息那一轮；
- * 当前轮 = assistant 计数 + 1。age > freshTurns 才折（age 从 1 起算——刚回来的
+ * 当前轮 = assistant 计数 + 1。age > 该条目的有效窗口才折（age 从 1 起算——刚回来的
  * 工具结果 age=1，freshTurns=1 时保全文，符合"模型正等这份结果"的语义）。
+ * 有效窗口 = freshTurns × 分级倍率，失败结果再 ×2；lost 级为无穷。
  */
 export function projectForModel(history: readonly Message[], freshTurns: number): FoldPlan {
   if (freshTurns <= 0 || history.length === 0) {
     return { messages: history, foldedIds: [] };
   }
-  // 第一遍：toolCallId → {name, args}（供 stub 引参数与分级提示）。
+  // 第一遍：toolCallId → {name, args}（供 stub 引参数、查分级）。
   const calls = new Map<string, ToolCall>();
   let assistantTurns = 0;
   for (const message of history) {
@@ -109,15 +143,20 @@ export function projectForModel(history: readonly Message[], freshTurns: number)
     }
     const call = calls.get(message.toolCallId);
     const part = message.content.find((p) => p.type === 'tool_result');
-    // 找不到调用记录/结果片段（理论不该发生）或太年轻/太小：原样保留。
-    if (call === undefined || part?.type !== 'tool_result'
-      || currentTurn - turn <= freshTurns || part.content.length < FOLD_MIN_CHARS) {
+    // 找不到调用记录/结果片段（理论不该发生）：原样保留。
+    if (call === undefined || part?.type !== 'tool_result') {
+      out.push(message);
+      continue;
+    }
+    let window = freshTurns * LEVEL_MULTIPLIER[retentionOf(call.name).level];
+    if (part.isError) {window *= 2;}
+    // 太年轻 / 太小 / lost 级 / 失败延长后仍新鲜：保留全文。
+    if (currentTurn - turn <= window || part.content.length < FOLD_MIN_CHARS) {
       out.push(message);
       continue;
     }
     const stub = buildStub(call.name, call.arguments, part.content, part.isError);
-    out.push({
-      ...message,
+    out.push({...message,
       content: message.content.map((p) => (p.type === 'tool_result' ? { ...p, content: stub } : p)),
     });
     foldedIds.push(message.toolCallId);

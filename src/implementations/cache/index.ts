@@ -1,1 +1,1 @@
-export { ResponseCache, isCacheableContentType } from './response-cache.js';
+export { ResponseCache, isCacheableContentType, isCacheKey } from './response-cache.js';

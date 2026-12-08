@@ -1,13 +1,16 @@
 {
   "llmProviders": [
     {
-      "type": "deepseek",
+      "type": "openai-chat",
       "baseUrl": "https://api.deepseek.com",
       "model": "deepseek-chat",
       "apiKey": "在这里填你的 Key",
-      "supportsVision": false
+      "supportsVision": false,
+      "supportsTools": true
     }
   ],
+  // 可选：按用途分流后端（下标指 llmProviders）；省略 = 三用途共用同一序列
+  // "routing": { "title": [0], "summarize": [0] },
   "defaults": { "maxTurns": 10, "temperature": 0.7, "topP": 1, "maxTokens": 4096, "toolFreshTurns": 1 },
   "search": { "apiKey": "在这里填你的 Tavily Key" },
   "crawl": { "robots": "respect", "cookiesPath": "input/cookies.txt" },

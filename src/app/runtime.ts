@@ -9,7 +9,7 @@ import { createTurnViewer, type TurnViewer } from '../cli/turn-view.js';
 import type { WelcomeInfo } from '../cli/banner.js';
 import type { ResolvedConfig } from '../config/loader.js';
 import { AgentLoop, compactSession, type AgentRunResult } from '../core/agent-loop/index.js';
-import { createLLMProvider, LLMProviderRouter } from '../implementations/llm/index.js';
+import { createLLMProvider, LLMProviderRouter, type LLMProviderConfig } from '../implementations/llm/index.js';
 import { createSystemMessage, Session } from '../implementations/session/index.js';
 import { isTodoStore, type TodoItem, type TodoStore } from '../implementations/tools/agent/todo-write-tool.js';
 import { loadPreset, mountBuiltinPlugins, ToolRegistry } from '../preset/index.js';
@@ -22,6 +22,10 @@ export interface BuiltRuntime {
   readonly agent: AgentLoop;
   readonly session: Session;
   readonly llm: LLMProvider;
+  /** 命名小调用专用路由（config.routing.title）；缺省与 llm 同一序列。 */
+  readonly titleLlm: LLMProvider;
+  /** 压缩摘要小调用专用路由（config.routing.summarize）；缺省同上。 */
+  readonly summarizeLlm: LLMProvider;
   readonly todo?: Tool & TodoStore;
   readonly context?: ContextConfig;
   readonly recorder: TraceRecorder;
@@ -71,7 +75,12 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
       registry, context: config,
       ...(options.presetDir !== undefined ? { presetDir: options.presetDir } : {}),
     });
-    const llm = options.llm ?? new LLMProviderRouter(config.llmProviders.map((provider) => createLLMProvider(provider)));
+    // 实例只建一次，三个用途共用同一批对象（连接池/缓存状态跨用途复用）；
+    // 分流只是路由器换个子序列。注入 llm 时三用同一个，不分流。
+    const routers = options.llm !== undefined
+      ? { task: options.llm, title: options.llm, summarize: options.llm }
+      : createUsageRouters(config.llmProviders, config.routing);
+    const llm = routers.task;
 
     const todoTool = preset.tools.find(isTodoStore);
     if (todoTool !== undefined && restoreTodos !== undefined) {
@@ -98,6 +107,8 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
 
     return {
       agent, session, llm,
+      titleLlm: routers.title,
+      summarizeLlm: routers.summarize,
       ...(todoTool !== undefined ? { todo: todoTool } : {}),
       ...(preset.context !== undefined ? { context: preset.context } : {}),
       recorder: new TraceRecorder({ outputDir: config.traceDir }),
@@ -120,6 +131,25 @@ function beginSession(systemPrompt: string): Session {
   return session;
 }
 
+/**
+ * 三用途路由：task 缺省 = 全序列；title/summarize 缺省继承 task 的序列。
+ * 实例层只 new 一次，分流后的 Router 引用同一批 provider——同一模型跨用途
+ * 不应有两份连接池/鉴权态。
+ */
+function createUsageRouters(
+  configs: readonly LLMProviderConfig[],
+  routing?: { readonly task?: readonly number[]; readonly title?: readonly number[]; readonly summarize?: readonly number[] },
+): { readonly task: LLMProvider; readonly title: LLMProvider; readonly summarize: LLMProvider } {
+  const providers = configs.map((provider) => createLLMProvider(provider));
+  const taskSeq = routing?.task ?? providers.map((_, i) => i);
+  const at = (seq: readonly number[]): readonly LLMProvider[] => seq.map((i) => providers[i] ?? providers[0]) as readonly LLMProvider[];
+  return {
+    task: new LLMProviderRouter(at(taskSeq)),
+    title: new LLMProviderRouter(at(routing?.title ?? taskSeq)),
+    summarize: new LLMProviderRouter(at(routing?.summarize ?? taskSeq)),
+  };
+}
+
 /** 执行一轮任务：压缩 → run/runStream → 落 trace → 同步 todo。viewer 负责 stderr 播报。 */
 export async function runAndRecord(
   runtime: BuiltRuntime,
@@ -127,10 +157,10 @@ export async function runAndRecord(
   viewer: TurnViewer,
   onText?: (delta: string) => void,
 ): Promise<AgentRunResult> {
-  // ① 上下文压缩（过程之外）；压缩事件也追加进 trace。
+  // ① 上下文压缩（过程之外）；小调用走 summarize 分流路由。
   let compactUsage: TokenUsage | undefined;
   if (runtime.context !== undefined) {
-    const compact = await compactSession(runtime.session, runtime.llm, runtime.context);
+    const compact = await compactSession(runtime.session, runtime.summarizeLlm, runtime.context);
     compactUsage = compact.usage;
     if (compact.changed && compact.summary !== undefined && compact.keepRecent !== undefined) {
       await runtime.recorder.recordCompaction(runtime.session.id, compact.summary, compact.keepRecent, compact.usage);
@@ -185,7 +215,7 @@ export async function runAndRecord(
   // 首轮成功且开启 autoTitle：AI 总结标题追加为 meta（覆盖默认名的显示）。
   // 失败静默保默认名（命名是装饰，不是主流程）；prompt 模式进程退出前 await 完成。
   if (runtime.newSession && firstRun && runtime.autoTitle && result.finishReason !== 'error' && result.text !== '') {
-    const title = await suggestTitle(runtime.llm, input, result.text);
+    const title = await suggestTitle(runtime.titleLlm, input, result.text);
     if (title !== undefined) {
       await runtime.recorder.appendMeta(runtime.session.id, title, 'auto');
       viewer.note(`会话已自动命名：${title}`);

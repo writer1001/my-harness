@@ -2,11 +2,13 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { projectForModel, FOLD_MIN_CHARS } from '../src/core/agent-loop/fold.js';
+import { projectForModel, FOLD_MIN_CHARS, RETENTION, retentionOf } from '../src/core/agent-loop/fold.js';
 import { AgentLoop, type AgentRunResult } from '../src/core/agent-loop/index.js';
 import { createMessage } from '../src/implementations/session/index.js';
 import { Session } from '../src/implementations/session/index.js';
 import { buildAssistantMessage, buildToolCall } from '../src/implementations/llm/index.js';
+import { mountBuiltinPlugins, ToolRegistry } from '../src/preset/index.js';
+import type { ResolvedConfig } from '../src/config/loader.js';
 import { TraceRecorder } from '../src/trace/recorder.js';
 import { listTraces, readTraceFile, replayHistory } from '../src/trace/reader.js';
 import type { ChatOptions, ChatResponse, LLMProvider, Message, StreamChunk, Tool, ToolContext, ToolResult } from '../src/types/index.js';
@@ -31,6 +33,9 @@ const assistantCall = (id: string, name: string, args: Record<string, unknown>, 
 
 const BIG = '长'.repeat(FOLD_MIN_CHARS + 500);      // 可折（大）
 const SMALL = '短'.repeat(100);                      // 不可折（小）
+const toolErr = (id: string, content: string): Message => createMessage({
+  role: 'tool', content: [{ type: 'tool_result', toolCallId: id, content, isError: true }], toolCallId: id,
+});
 
 describe('projectForModel（纯函数纪律）', () => {
   it('① wire 合法：stub 保留 role/toolCallId/part 类型，调用-结果配对不破', () => {
@@ -41,9 +46,10 @@ describe('projectForModel（纯函数纪律）', () => {
       assistantCall('c3', 'web-fetch', { url: 'http://b.test' }), toolMsg('c3', BIG),
     ];
     const plan = projectForModel(history, 1);
-    // 当前轮 = 3 个 assistant + 1 = 4；c1 轮距 3>1 折，c2 轮距 2>1 折，c3 轮距 1≤1 留。
-    expect(plan.foldedIds).toEqual(['c1', 'c2']);
-    for (const id of ['c1', 'c2']) {
+    // 当前轮 = 3 个 assistant + 1 = 4；c1 web-fetch(cached) 轮距 3>1 折；
+    // c2 shell(costly 双倍窗口) 轮距 2≤2 留全文；c3 轮距 1 新鲜。
+    expect(plan.foldedIds).toEqual(['c1']);
+    for (const id of ['c1']) {
       const msg = plan.messages.find((m) => m.toolCallId === id);
       expect(msg?.role).toBe('tool');
       const part = msg?.content[0];
@@ -118,6 +124,103 @@ describe('projectForModel（纯函数纪律）', () => {
     const a = JSON.stringify(projectForModel(history, 1).messages);
     const b = JSON.stringify(projectForModel(history, 1).messages);
     expect(a).toBe(b);
+  });
+});
+
+describe('RETENTION 分级窗口（重取代价决定新鲜期）', () => {
+  const toolErr = (id: string, content: string): Message => createMessage({
+    role: 'tool', content: [{ type: 'tool_result', toolCallId: id, content, isError: true }], toolCallId: id,
+  });
+
+  it('cached 正常窗口折；costly 双倍窗口留；lost 永不折', () => {
+    // 当前轮 4：f/g age 3/2。
+    const cached = [
+      sys, user('问'),
+      assistantCall('f', 'web-fetch', { url: 'http://a' }), toolMsg('f', BIG),   // age2 > 1 折
+      assistantCall('s', 'list-dir', {}), toolMsg('s', BIG),                     // age1 新鲜
+    ];
+    expect(projectForModel(cached, 1).foldedIds).toEqual(['f']);
+    // 同布局换成 costly（双倍窗口）：age2 ≤ 2 不折；再旧一档（age3）才折。
+    const costly = [
+      sys, user('问'),
+      assistantCall('g', 'shell', { command: 'ls' }), toolMsg('g', BIG),         // age2 ≤ 2 留
+      assistantCall('s', 'list-dir', {}), toolMsg('s', BIG),
+    ];
+    expect(projectForModel(costly, 1).foldedIds).toEqual([]);
+    const costlyOld = [
+      sys, user('问'),
+      assistantCall('g', 'shell', { command: 'ls' }), toolMsg('g', BIG),         // age3 > 2 折
+      assistantCall('k1', 'list-dir', {}), toolMsg('k1', SMALL),
+      assistantCall('s', 'list-dir', {}), toolMsg('s', BIG),
+    ];
+    expect(projectForModel(costlyOld, 1).foldedIds).toEqual(['g']);
+    // lost（todo-write）：age3 也永不折。
+    const lost = [
+      sys, user('问'),
+      assistantCall('t', 'todo-write', { todos: [] }), toolMsg('t', BIG),
+      assistantCall('k1', 'list-dir', {}), toolMsg('k1', SMALL),
+      assistantCall('s', 'list-dir', {}), toolMsg('s', BIG),
+    ];
+    expect(projectForModel(lost, 1).foldedIds).toEqual([]);
+  });
+
+  it('失败结果窗口再 ×2；stub 留首尾（报错关键行常在尾部）', () => {
+    const tailKey = '  error: 未定义引用 main.c:42';
+    const bigErr = '头'.repeat(800) + '关键尾行'.repeat(200) + tailKey;   // > FOLD_MIN
+    // 当前轮 5：e1 turn3 age2，失败双倍窗口 1×1×2=2 → 留（无翻倍则 2>1 早折）；
+    // ok turn1 age4 > 1 折——两档对照把翻倍规则钉死。
+    const history = [
+      sys, user('问'),
+      assistantCall('ok', 'web-fetch', { url: 'http://b' }), toolMsg('ok', BIG),
+      assistantCall('k1', 'list-dir', {}), toolMsg('k1', SMALL),
+      assistantCall('e1', 'web-fetch', { url: 'http://a' }), toolErr('e1', bigErr),
+      assistantCall('k2', 'list-dir', {}), toolMsg('k2', SMALL),
+    ];
+    const plan = projectForModel(history, 1);
+    expect(plan.foldedIds).toEqual(['ok']);
+    // 再推一轮：e1 age3 > 2 才凉；stub 带失败标记与尾部关键句。
+    const later = projectForModel([...history, assistantCall('z', 'list-dir', {}), toolMsg('z', SMALL)], 1);
+    expect(later.foldedIds).toEqual(['ok', 'e1']);
+    const stub = later.messages.find((m) => m.toolCallId === 'e1');
+    const part = stub?.content[0];
+    if (part?.type !== 'tool_result') {throw new Error('缺 tool_result');}
+    expect(part.content).toContain('· 失败');
+    expect(part.content).toContain('结尾「');
+    expect(part.content).toContain('main.c:42');   // 尾部关键句进了 stub，不再恰好丢掉
+    // 成功结果的 stub 不带结尾段（预算不膨胀）。
+    const okStub = later.messages.find((m) => m.toolCallId === 'ok');
+    const okPart = okStub?.content[0];
+    expect(okPart?.type === 'tool_result' && okPart.content).not.toContain('结尾「');
+  });
+
+  it('未登记工具：costly 兜底，指引不承诺重取', () => {
+    expect(retentionOf('mystery-plugin-tool').level).toBe('costly');
+    const history = [
+      sys, user('问'),
+      assistantCall('m', 'mystery-plugin-tool', { q: 1 }), toolMsg('m', BIG),   // age3 > 2 才折
+      assistantCall('k1', 'list-dir', {}), toolMsg('k1', SMALL),
+      assistantCall('s', 'list-dir', {}), toolMsg('s', BIG),
+    ];
+    const plan = projectForModel(history, 1);
+    expect(plan.foldedIds).toEqual(['m']);
+    const msg = plan.messages.find((m) => m.toolCallId === 'm');
+    const part = msg?.content[0];
+    expect(part?.type === 'tool_result' && part.content).toContain('未登记');
+  });
+
+  it('覆盖断言：登记簿每个工具都在 RETENTION 表；表里无死条目；注销对称', () => {
+    const registry = new ToolRegistry<ResolvedConfig>();
+    const dispose = mountBuiltinPlugins(registry);
+    const names = registry.names();
+    expect(names.length).toBeGreaterThan(10);
+    for (const name of names) {
+      expect(RETENTION, `工具 "${name}" 未登记重取分级（新工具接入必须入表）`).toHaveProperty(name);
+    }
+    for (const key of Object.keys(RETENTION)) {
+      expect(names, `RETENTION 里的 "${key}" 已不在登记簿，删表项`).toContain(key);
+    }
+    dispose();
+    expect(registry.size).toBe(0);
   });
 });
 

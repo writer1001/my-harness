@@ -24,17 +24,28 @@ const cacheConfigSchema = z.object({
 });
 
 const llmProviderSchema = z.object({
-  type: z.string().min(1).describe('provider 实现类，如 deepseek、modelscope'),
+  type: z.string().min(1).describe('接口方言：openai-chat / anthropic / gemini（厂商名只是 baseUrl/model 的事实，不作 type）'),
   baseUrl: z.string().min(1).describe('接口地址'),
   model: z.string().min(1).describe('模型名'),
   apiKey: z.string().optional(), // 可选：空串/缺省统一为空串，选用时才校验
   supportsVision: z.boolean().optional()
     .describe('该模型能否看图（如 Qwen-VL）；缺省 false——文本模型收到图片会被降级成占位文字而非报错'),
+  supportsTools: z.boolean().optional()
+    .describe('该端点是否支持原生函数调用；缺省 true——false 时框架套文本协议兜底，纯文本端点也能用工具'),
 });
 
 export const userConfigSchema = z.object({
-  /** 多个 LLM provider，按数组顺序尝试；至少一项（缺了由 loader 友好报错） */
+  /** 多个 LLM 后端，按数组顺序尝试；至少一项（缺了由 loader 友好报错） */
   llmProviders: z.array(llmProviderSchema).min(1).optional(),
+  /** 按用途分流后端（可整块省略）：每项是 llmProviders 的下标序列，空序列非法 */
+  routing: z.object({
+    task: z.array(z.number().int().min(0)).min(1).optional()
+      .describe('主对话用哪些后端（缺省 = llmProviders 全序列）'),
+    title: z.array(z.number().int().min(0)).min(1).optional()
+      .describe('会话命名这类小调用指定便宜后端；缺省同 task'),
+    summarize: z.array(z.number().int().min(0)).min(1).optional()
+      .describe('上下文压缩摘要用小调用指定后端；缺省同 task'),
+  }).partial().optional(),
   defaults: z.object({
     maxTurns: z.number().int().positive(),
     temperature: z.number().min(0),

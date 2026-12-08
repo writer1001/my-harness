@@ -19,13 +19,13 @@ import {
   cacheEntryPage, cachePage, errorPage, filesPage, fileViewPage, inputPage, sessionsPage, settingsPage, timelinePage, todoPage,
 } from './views.js';
 import { writeLine } from '../utils/logger.js';
+import { isCacheKey } from '../implementations/cache/index.js';
 
 export interface PanelHandle {
   readonly port: number;
   close(): Promise<void>;
 }
 
-const CACHE_KEY_RE = /^[0-9a-f]{32}$/;
 /** 表单体上限：超限不再静默截断（长任务文本凭空缺一段比报错更难查）。 */
 const MAX_BODY = 64 * 1024;
 
@@ -235,7 +235,7 @@ async function route(
   }
   if (method === 'GET' && seg[0] === 'cache' && seg[1] === 'k' && seg[2] !== undefined) {
     const key = decodeURIComponent(seg[2]);
-    if (!CACHE_KEY_RE.test(key)) {return html(res, 400, errorPage(400, '非法缓存键'));}
+    if (!isCacheKey(key)) {return html(res, 400, errorPage(400, '非法缓存键'));}
     const entry = await cacheEntry(ctx, key);
     return entry === undefined ? html(res, 404, errorPage(404, '条目不存在')) : page(res, cacheEntryPage(key, entry));
   }
@@ -247,7 +247,7 @@ async function route(
   if (method === 'POST' && url.pathname === '/api/cache/del') {
     const body = await readJson(req);
     const key = typeof body?.['key'] === 'string' ? body['key'] : '';
-    const removed = CACHE_KEY_RE.test(key) && await cacheRemoveOne(ctx, key);
+    const removed = isCacheKey(key) && await cacheRemoveOne(ctx, key);
     writeLine(`panel: cache del ${key.slice(0, 8)}… → ${removed ? 'ok' : 'noop'}`);
     return json(res, 200, { ok: removed });
   }

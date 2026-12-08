@@ -54,6 +54,13 @@ export function isCacheableContentType(contentType: string): boolean {
     || mime.includes('html') || mime.includes('javascript') || mime.includes('csv');
 }
 
+/**
+ * 缓存键的形状：32 位小写十六进制（sha256 切片的结果）。
+ * 全仓唯一判定点——路由层拿它定 400 语义，本模块拿它在 pathFor 单点闸住
+ * 一切"键→文件路径"的拼接；两处共用一个谓词，形状定义不会漂移。
+ */
+export function isCacheKey(key: string): boolean {return /^[0-9a-f]{32}$/.test(key);}
+
 export class ResponseCache {
   private readonly config: CacheConfig;
   /** 最近一轮后台清理：不阻塞抓取，但可被 settle() 等待（测试要确定性，不赌时序）。 */
@@ -73,13 +80,21 @@ export class ResponseCache {
     return createHash('sha256').update([namespace, ...parts].join('\u0000')).digest('hex').slice(0, 32);
   }
 
-  private pathFor(key: string): string {
+  /**
+   * 键 → 文件路径的唯一出口：形状不合的键根本变不成路径（含 `..`、斜杠、空字节等
+   * 一切越目录形态）。调用方拿到 undefined 就当"无此条目"处理，不抛错——本模块
+   * 的失败姿势一律是降级。
+   */
+  private pathFor(key: string): string | undefined {
+    if (!isCacheKey(key)) {return undefined;}
     return join(resolve(this.config.dir), `${key}.json`);
   }
 
   private async readRecord(key: string): Promise<CacheRecord | undefined> {
+    const path = this.pathFor(key);
+    if (path === undefined) {return undefined;}
     try {
-      const raw = await readFile(this.pathFor(key), 'utf8');
+      const raw = await readFile(path, 'utf8');
       const record = JSON.parse(raw) as CacheRecord;
       return typeof record.body === 'string' ? record : undefined;
     } catch {return undefined;} // 不存在 / 坏文件：视为无
@@ -105,6 +120,12 @@ export class ResponseCache {
   }
 
   async set(key: string, label: string, body: string, meta: { etag?: string; lastModified?: string } = {}): Promise<void> {
+    const path = this.pathFor(key);
+    if (path === undefined) {
+      // 键必由 ResponseCache.key 产出；走到这里就是调用方编程错误，报一声并丢弃，不写盘。
+      diag('cache', `畸形键被丢弃（编程错误）：${key.slice(0, 16)}…`);
+      return;
+    }
     try {
       const dir = resolve(this.config.dir);
       await mkdir(dir, { recursive: true });
@@ -114,7 +135,7 @@ export class ResponseCache {
         ...(meta.etag !== undefined ? { etag: meta.etag } : {}),
         ...(meta.lastModified !== undefined ? { lastModified: meta.lastModified } : {}),
       };
-      await writeFile(this.pathFor(key), `${JSON.stringify(record)}\n`, 'utf8');
+      await writeFile(path, `${JSON.stringify(record)}\n`, 'utf8');
       // 清理异步触发且不 await：不阻塞抓取热路径；引用存下来供 settle() 等待。
       this.gc = this.collectGarbage();
     } catch (error: unknown) {
@@ -126,9 +147,10 @@ export class ResponseCache {
   /** 304 确认未变后刷新时间窗（body 与指纹原样保留）。 */
   async touch(key: string): Promise<void> {
     const record = await this.readRecord(key);
-    if (record === undefined) {return;}
+    const path = record === undefined ? undefined : this.pathFor(key);
+    if (record === undefined || path === undefined) {return;}
     const now = Date.now();
-    await writeFile(this.pathFor(key),
+    await writeFile(path,
       `${JSON.stringify({ ...record, storedAt: now, expiresAt: now + this.config.ttlMs })}\n`, 'utf8').catch(() => {});
   }
 
@@ -145,13 +167,14 @@ export class ResponseCache {
     catch {return 0;}
   }
 
-  /** 面板视图：条目元数据列表（storedAt 降序；坏文件跳过）。键校验在路由层——本方法只读自家目录。 */
+  /** 面板视图：条目元数据列表（storedAt 降序；坏文件跳过）。非键形状的 *.json 是用户杂物，不算条目。 */
   async list(): Promise<Array<{ key: string; label: string; storedAt: number; expiresAt: number; bytes: number; fresh: boolean }>> {
     try {
       const dir = resolve(this.config.dir);
       const names = (await readdir(dir)).filter((n) => n.endsWith('.json'));
       const rows = await Promise.all(names.map(async (name) => {
         const key = name.slice(0, -('.json'.length));
+        if (!isCacheKey(key)) {return undefined;}
         const record = await this.readRecord(key);
         if (record === undefined) {return undefined;}
         return {
@@ -172,11 +195,12 @@ export class ResponseCache {
     return { body: record.body, label: record.label, storedAt: record.storedAt, expiresAt: record.expiresAt };
   }
 
-  /** 单删一个条目（面板行级删除）；键形状先校验防路径注入，返回是否删了东西。 */
+  /** 单删一个条目（面板行级删除）；pathFor 已拒畸形键，这里只回是否删了东西。 */
   async remove(key: string): Promise<boolean> {
-    if (!/^[0-9a-f]{32}$/.test(key)) {return false;}
+    const path = this.pathFor(key);
+    if (path === undefined) {return false;}
     try {
-      await rm(join(resolve(this.config.dir), `${key}.json`), { force: true });
+      await rm(path, { force: true });
       return true;
     } catch {return false;}
   }

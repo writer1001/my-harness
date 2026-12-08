@@ -55,6 +55,10 @@ export type StreamChunk =
       /** 部分 JSON 参数片段。 */
       readonly argumentsDelta: string;
     }
+  /**
+   * 用量快照。约定：整次流式至多发一条——循环端按相加累积，发两条就双计。
+   * 对"每行都带累计值"的方言（Gemini usageMetadata），缓存续存、收尾前发一次。
+   */
   | { readonly type: 'usage'; readonly usage: TokenUsage }
   | { readonly type: 'end'; readonly finishReason?: string };
 

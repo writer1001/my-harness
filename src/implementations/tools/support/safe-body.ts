@@ -15,7 +15,7 @@
 import { formatBytes } from '../../../utils/format.js';
 
 /** web-fetch / site-crawl：正文提取前的原始页面上限，HTML 很少真到兆级。 */
-export const MAX_TEXT_BODY = 2 * 1024 * 1024;
+export const MAX_TEXT_BODY = 4 * 1024 * 1024;
 /** robots.txt：RFC 9305 建议站点控制在 512 KiB 以内，超出即异常发布。 */
 export const MAX_ROBOTS_BODY = 512 * 1024;
 /** 固定端点（Tavily）的成功响应：体积由服务商控制，给宽裕的兜底值即可。 */

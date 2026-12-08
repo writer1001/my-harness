@@ -40,6 +40,8 @@ function makeRuntime({ dir, reply, autoTitle = true, newSession = true }: Runtim
     agent: new AgentLoop({ llm, session, tools: [], maxTurns: 2, modelDefaults: {} }),
     session,
     llm,
+    titleLlm: llm,
+    summarizeLlm: llm,
     recorder: new TraceRecorder({ outputDir: dir }),
     newSession,
     autoTitle,

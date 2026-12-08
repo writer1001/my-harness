@@ -18,16 +18,21 @@ pnpm exec playwright install chromium   # 动态页渲染需要；root 下另需
 
 ```jsonc
 {
-  // 按数组顺序尝试的后端：前一个失败自动换下一个
+  // 按数组顺序尝试的后端：前一个失败自动换下一个。type 选接口方言不选厂商：
+  // openai-chat（OpenAI/DeepSeek/Qwen/vLLM/网关）、anthropic、gemini；
+  // supportsTools=false 时框架用文本协议代函数调用，纯文本端点也能带工具干活
   "llmProviders": [
     {
-      "type": "deepseek",
+      "type": "openai-chat",
       "baseUrl": "https://api.deepseek.com",
       "model": "deepseek-chat",
       "apiKey": "sk-你的Key",
       "supportsVision": false  // 该模型能否看图；文本模型收到图片会降级成一句文字占位
     }
   ],
+
+  // 可省略。按用途分流（下标指 llmProviders）：命名/压缩小调用可指定便宜后端
+  // "routing": { "title": [0], "summarize": [0] },
 
   // 模型默认参数，角色文件可以覆盖
   "defaults": { "maxTurns": 10, "temperature": 0.7, "topP": 1, "maxTokens": 4096 },

@@ -56,7 +56,7 @@ export interface YtDlpGuard {
   readonly maxBytes: number;
 }
 
-/** 进程执行后端（测试注入 stub；默认用 spawn 数组直启，不经 shell）。 */
+/** 进程执行后端（测试注入 stub；默认用 spawn数组(用数组保存多个子进程)直启，不经 shell）。 */
 export type YtDlpRunner = (binary: string, args: readonly string[], timeoutMs: number, guard?: YtDlpGuard) => Promise<YtDlpRunResult>;
 
 export interface MediaDownloadToolOptions {

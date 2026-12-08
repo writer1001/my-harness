@@ -53,7 +53,7 @@ async function fixture(): Promise<{ ctx: PanelContext; base: string; root: strin
     root,
     cache: cacheCfg,
     config: {
-      llmProviders: [{ type: 'deepseek', baseUrl: 'https://x.test', model: 'm', apiKey: '', supportsVision: false }],
+      llmProviders: [{ type: 'openai-chat', baseUrl: 'https://x.test', model: 'm', apiKey: '', supportsVision: false, supportsTools: true }],
       defaults: { maxTurns: 2, temperature: 0, topP: 1, maxTokens: 64, toolFreshTurns: 1 },
       profile: 'spider', searchApiKey: 'k', traceDir,
       crawlRobots: 'ignore', traceAutoTitle: false, cache: cacheCfg,

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -127,5 +127,40 @@ describe('FetchTool × 缓存', () => {
     const result = await tool.execute({ url: 'http://8.8.8.8/y' }, ctx);
     expect(result.ok).toBe(true);
     if (result.ok) {expect(result.data).not.toContain('缓存');}
+  });
+});
+
+describe('ResponseCache 键形状闸（pathFor 唯一单点）', () => {
+  async function tempDirCache(): Promise<{ cache: ResponseCache; dir: string }> {
+    const dir = await mkdtemp(join(tmpdir(), 'myharness-keygate-'));
+    created.push(dir);
+    return { cache: new ResponseCache({ enabled: true, ttlMs: 60_000, maxEntries: 50, maxBytes: 10_000_000, dir }), dir };
+  }
+
+  it('畸形键（含路径形态）一切读写视为无此条目，绝不触达文件系统', async () => {
+    const { cache, dir } = await tempDirCache();
+    const evil = '../../etc/passwd';
+    expect(await cache.entry(evil)).toBeUndefined();
+    expect(await cache.get(evil)).toBeUndefined();
+    expect(await cache.raw(evil)).toBeUndefined();
+    expect(await cache.remove(evil)).toBe(false);
+    await cache.touch(evil);                       // 不抛不写
+    await cache.set(evil, 'lbl', 'body');          // 丢弃：目录里不该多出任何东西
+    const { readdir } = await import('node:fs/promises');
+    expect((await readdir(dir)).filter((n) => n.includes('passwd'))).toEqual([]);
+    // 正常键不受影响
+    const ok = ResponseCache.key('ns', ['a']);
+    await cache.set(ok, 'lbl', 'x');
+    expect(await cache.get(ok)).toBe('x');
+  });
+
+  it('list 不把非键形状的杂物 *.json 当条目', async () => {
+    const { cache, dir } = await tempDirCache();
+    const real = ResponseCache.key('ns', ['r']);
+    await cache.set(real, 'label-real', '正文');
+    // 用户手放的、甚至内容碰巧是合法记录形状的 notes.json，也不算条目。
+    await writeFile(`${dir}/notes.json`, JSON.stringify({ key: 'notes', label: 'x', storedAt: 1, expiresAt: 1e12, body: 'junk' }), 'utf8');
+    const rows = await cache.list();
+    expect(rows.map((r) => r.key)).toEqual([real]);
   });
 });

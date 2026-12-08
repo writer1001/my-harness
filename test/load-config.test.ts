@@ -18,7 +18,7 @@ afterEach(async () => {
 });
 
 const FULL = {
-  llmProviders: [{ type: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', apiKey: 'sk-x' }],
+  llmProviders: [{ type: 'openai-chat', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', apiKey: 'sk-x' }],
   defaults: { maxTurns: 10, temperature: 0.7, topP: 1, maxTokens: 4096 },
   search: { apiKey: 'tvly-test' },
   profile: 'spider',
@@ -74,13 +74,36 @@ describe('loadConfig', () => {
     const path = await writeConfig({
       ...FULL,
       llmProviders: [
-        { type: 'deepseek', baseUrl: 'https://a', model: 'chat', apiKey: 'k' },
-        { type: 'modelscope', baseUrl: 'https://b', model: 'vl', apiKey: 'k', supportsVision: true },
+        { type: 'openai-chat', baseUrl: 'https://a', model: 'chat', apiKey: 'k' },
+        { type: 'anthropic', baseUrl: 'https://b', model: 'vl', apiKey: 'k', supportsVision: true },
       ],
     });
     const config = await loadConfig(path);
     expect(config.llmProviders[0]?.supportsVision).toBe(false);
     expect(config.llmProviders[1]?.supportsVision).toBe(true);
+  });
+
+  it('supportsTools：缺省 true；显式 false 透传', async () => {
+    const bare = await loadConfig(await writeConfig(FULL));
+    expect(bare.llmProviders[0]?.supportsTools).toBe(true);
+
+    const off = await loadConfig(await writeConfig({
+      ...FULL, llmProviders: [{ ...FULL.llmProviders[0], supportsTools: false }],
+    }));
+    expect(off.llmProviders[0]?.supportsTools).toBe(false);
+  });
+
+  it('routing：省略无键；合法下标透传；越界装载期报错', async () => {
+    const bare = await loadConfig(await writeConfig(FULL));
+    expect('routing' in bare).toBe(false);
+
+    const split = await loadConfig(await writeConfig({
+      ...FULL, routing: { title: [0], summarize: [0] },
+    }));
+    expect(split.routing).toEqual({ title: [0], summarize: [0] });
+
+    await expect(loadConfig(await writeConfig({ ...FULL, routing: { title: [3] } })))
+      .rejects.toThrow('只有 1 项');
   });
 
   it('trace 块：省略=autoTitle 开；显式 false 则关', async () => {
@@ -115,9 +138,19 @@ describe('loadConfig', () => {
   });
 });
 
-describe('createLLMProvider（未知 type 校验在工厂层）', () => {
-  it('未知 provider type 报错', () => {
+describe('createLLMProvider（方言与兜底在工厂层）', () => {
+  it('未知方言报错带合法清单', () => {
     expect(() => createLLMProvider({ type: 'unknown', baseUrl: 'http://x', model: 'm', apiKey: 'k' }))
-      .toThrow('尚未支持');
+      .toThrow('接口方言');
+  });
+
+  it('三种方言各自可构造；supportsTools=false 时包装饰器（model 仍透出）', () => {
+    for (const type of ['openai-chat', 'anthropic', 'gemini']) {
+      const p = createLLMProvider({ type, baseUrl: 'https://x.test', model: 'm', apiKey: 'k' });
+      expect(p.model).toBe('m');
+    }
+    const wrapped = createLLMProvider({ type: 'openai-chat', baseUrl: 'https://x.test', model: 'm', apiKey: 'k', supportsTools: false });
+    expect(wrapped.model).toBe('m');
+    expect(wrapped.constructor.name).toBe('TextToolProtocolProvider');
   });
 });

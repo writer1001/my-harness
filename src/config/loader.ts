@@ -23,6 +23,14 @@ export interface ResolvedLLMProvider {
   readonly model: string;
   readonly apiKey: string;    // 空串 = 未配，fail-at-use
   readonly supportsVision: boolean;  // 缺省 false（当作文本模型）
+  readonly supportsTools: boolean;   // 缺省 true；false 时工厂套文本协议兜底
+}
+
+/** 按用途分流的后端序列（llmProviders 下标）；缺项 = 回退全序列。 */
+export interface ResolvedRouting {
+  readonly task?: readonly number[];
+  readonly title?: readonly number[];
+  readonly summarize?: readonly number[];
 }
 
 export interface ResolvedDefaults {
@@ -35,6 +43,7 @@ export interface ResolvedDefaults {
 
 export interface ResolvedConfig {
   readonly llmProviders: readonly ResolvedLLMProvider[];
+  readonly routing?: ResolvedRouting;   // 省略 = 三用途共用全序列（与分流前的行为一致）
   readonly defaults: ResolvedDefaults;
   readonly profile: string;
   readonly searchApiKey: string;   // 检索统一走 Tavily，必填项由 schema 把关
@@ -68,7 +77,10 @@ export async function loadConfig(
     model: provider.model,
     apiKey: provider.apiKey ?? '',
     supportsVision: provider.supportsVision ?? false,
+    supportsTools: provider.supportsTools ?? true,
   }));
+
+  const routing = resolveRouting(fromFile.routing, llmProviders.length);
 
   // 缓存默认开启（省略整块即如此）：同一会话里反复抓同页很常见，命中即省时间也省额度。
   const cache = {
@@ -81,6 +93,7 @@ export async function loadConfig(
 
   return {
     llmProviders,
+    ...(routing !== undefined ? { routing } : {}),
     defaults: {
       maxTurns: fromFile.defaults.maxTurns,
       temperature: fromFile.defaults.temperature,
@@ -95,6 +108,28 @@ export async function loadConfig(
     traceAutoTitle: fromFile.trace?.autoTitle ?? true,
     ...(fromFile.crawl?.cookiesPath !== undefined ? { crawlCookiesPath: fromFile.crawl.cookiesPath } : {}),
     cache,
+  };
+}
+
+/**
+ * routing 的下标越界在装载期就拒：装配时才发现指向不存在的后端，错误会爆在
+ * 离根因很远的地方；而"哪个下标超出几项"这句话在配置层完全可判定。
+ */
+function resolveRouting(raw: UserConfig['routing'], count: number): ResolvedRouting | undefined {
+  if (raw === undefined) {return undefined;}
+  const check = (seq: readonly number[] | undefined, label: string): readonly number[] | undefined => {
+    if (seq === undefined) {return undefined;}
+    const worst = seq.find((i) => i >= count);
+    if (worst !== undefined) {throw new Error(`routing.${label} 引用了后端下标 ${worst}，但 llmProviders 只有 ${count} 项`);}
+    return seq;
+  };
+  const task = check(raw.task, 'task');
+  const title = check(raw.title, 'title');
+  const summarize = check(raw.summarize, 'summarize');
+  return {
+    ...(task !== undefined ? { task } : {}),
+    ...(title !== undefined ? { title } : {}),
+    ...(summarize !== undefined ? { summarize } : {}),
   };
 }
 

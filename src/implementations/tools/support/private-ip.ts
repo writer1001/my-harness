@@ -117,8 +117,7 @@ export function isPrivateHost(hostname: string): boolean {
     const groups = v6Groups(host);
     if (groups === undefined) {return false;}
     const embedded = embeddedV4s(groups);
-    if (embedded.length > 0) {return embedded.some(isReservedV4);}
-    return isReservedV6(groups);
+    return embedded.some(isReservedV4) || isReservedV6(groups);
   }
   return host === 'localhost' || host.endsWith('.localhost') || isReservedV4(host);
 }

@@ -28,14 +28,14 @@
   "temperature": 0.3,
   "topP": 1,
   "maxTokens": 4096,
-  // 折叠投影：调研型任务回看面广，保 3 轮全文（比全局缺省 1 宽，成本仍远低于不折）
-  "toolFreshTurns": 3,
+  // 折叠投影：调研型任务回看面广
+  "toolFreshTurns": 4,
 
   // —— 可选：上下文压缩。历史超过 maxMessages 条时，把更早消息总结成摘要、只保留最近 keepRecent 条 ——
   "context": {
     "enabled": true,
-    "maxMessages": 20,
-    "keepRecent": 6,
+    "maxMessages": 16,
+    "keepRecent": 4,
     "summarizePrompt": "把以下对话压缩成简要摘要，保留关键事实、用户目标与未完成事项，用中文。多轮调用时，最晚到第16轮必须给出回复。"
   }
 }

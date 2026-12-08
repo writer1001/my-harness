@@ -1,0 +1,344 @@
+/**
+ * anthropic-provider.ts —— Anthropic Messages 方言
+ *
+ * Claude 系接口的差异点，全在这一层消化成领域类型：鉴权走 x-api-key 头加版本头；
+ * system 不放消息列表而是顶层参数；工具调用是 content 里的 tool_use 块、结果以
+ * user 角色下的 tool_result 块回填；max_tokens 必填所以缺省兜一个值；流式是
+ * event/data 双行 SSE，靠块序号把增量拼回调用。结束原因的语义表与 OpenAI 系不同，
+ * 映射成框架统一的 stop / tool_calls / length。
+ */
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import type {
+  ChatOptions,
+  ChatResponse,
+  LLMProvider,
+  Message,
+  StreamChunk,
+  Tool,
+  ToolCall,
+  TokenUsage,
+} from '../../types/index.js';
+
+const ANTHROPIC_VERSION = '2023-06-01';
+/** Anthropic 强制要求 max_tokens；配置缺席时的兜底值。 */
+const DEFAULT_MAX_TOKENS = 4096;
+
+/** 阻塞响应：content 是异构块数组，按 type 分流。 */
+const messagesResponseSchema = z.object({
+  content: z.array(z.object({
+    type: z.string(),
+    text: z.string().optional(),
+    id: z.string().optional(),
+    name: z.string().optional(),
+    input: z.unknown().optional(),
+  })),
+  stop_reason: z.string().nullable().optional(),
+  usage: z.object({
+    input_tokens: z.number().optional(),
+    output_tokens: z.number().optional(),
+  }).optional(),
+});
+
+/** 流式事件的公共字段；type 分流后各自只取所需，形状宽容。 */
+const streamEventSchema = z.object({
+  type: z.string(),
+  index: z.number().optional(),
+  delta: z.object({
+    type: z.string().optional(),
+    text: z.string().optional(),
+    partial_json: z.string().optional(),
+    stop_reason: z.string().nullable().optional(),
+  }).passthrough().optional(),
+  content_block: z.object({
+    type: z.string(),
+    id: z.string().optional(),
+    name: z.string().optional(),
+  }).optional(),
+  usage: z.object({
+    input_tokens: z.number().optional(),
+    output_tokens: z.number().optional(),
+  }).optional(),
+  error: z.object({ message: z.string().optional() }).optional(),
+});
+
+interface AnthropicWireBlock {
+  readonly type: string;
+  readonly text?: string;
+  readonly id?: string;
+  readonly name?: string;
+  readonly input?: unknown;
+  readonly source?: { readonly type: string; readonly url: string };
+  readonly tool_use_id?: string;
+  readonly content?: string;
+  readonly is_error?: boolean;
+}
+
+interface AnthropicWireMessage {
+  readonly role: 'user' | 'assistant';
+  readonly content: readonly AnthropicWireBlock[];
+}
+
+export interface AnthropicProviderOptions {
+  readonly name?: string;
+  readonly apiKey: string;
+  readonly model: string;
+  readonly baseUrl: string;
+  readonly supportsVision?: boolean;
+  readonly fetchImpl?: typeof fetch;
+}
+
+export class AnthropicProvider implements LLMProvider {
+  readonly name: string;
+  readonly model: string;
+  private readonly apiKey: string;
+  private readonly baseUrl: string;
+  private readonly supportsVision: boolean;
+  private readonly doFetch: typeof fetch;
+
+  constructor(options: AnthropicProviderOptions) {
+    this.name = options.name ?? 'anthropic';
+    this.apiKey = options.apiKey;
+    this.model = options.model;
+    // 兼容两种写法：配置填站点根或填到 /v1 皆可，统一剥掉尾斜杠与版本段再拼。
+    this.baseUrl = options.baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '');
+    this.supportsVision = options.supportsVision ?? false;
+    this.doFetch = options.fetchImpl ?? fetch;
+  }
+
+  async chat(history: readonly Message[], options: ChatOptions = {}): Promise<ChatResponse> {
+    const body = JSON.stringify(this.requestBody(history, options, false));
+    const response = await this.doFetch(`${this.baseUrl}/v1/messages`, {
+      method: 'POST',
+      headers: this.headers(),
+      body,
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
+    });
+    if (!response.ok) {
+      const detail = await response.text();
+      throw new Error(`${this.name} API 错误 ${response.status} ${response.statusText}: ${detail}`);
+    }
+
+    const parsed = messagesResponseSchema.safeParse(await response.json());
+    if (!parsed.success) {
+      throw new Error(`${this.name}: 意外的响应形状: ${parsed.error.message}`);
+    }
+    return fromAnthropicResponse(parsed.data);
+  }
+
+  async *chatStream(
+    history: readonly Message[],
+    options: ChatOptions = {},
+  ): AsyncGenerator<StreamChunk, void, undefined> {
+    const body = JSON.stringify(this.requestBody(history, options, true));
+    const response = await this.doFetch(`${this.baseUrl}/v1/messages`, {
+      method: 'POST',
+      headers: { ...this.headers(), Accept: 'text/event-stream' },
+      body,
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
+    });
+    if (!response.ok) {
+      const detail = await response.text();
+      throw new Error(`${this.name} API 错误 ${response.status} ${response.statusText}: ${detail}`);
+    }
+    if (response.body === null) {
+      throw new Error(`${this.name}.chatStream: 响应体为空`);
+    }
+
+    // tool_use 块的序号→协议 tool-call index 的映射：Anthropic 的 index 是内容块序，
+    // 混着文本块；框架按调用序归并，两个计数不同源，必须自己发号。
+    // usage 只发一次（循环按相加累积，重复发会双计）：input 在 message_start 已知，
+    // 等到 message_delta 拿到 output 再合并发出。
+    const slotByBlock = new Map<number, number>();
+    let nextSlot = 0;
+    let finishReason: string | undefined;
+    let promptTokens = 0;
+    let usageEmitted = false;
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {break;}
+      if (value === undefined) {continue;}
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) {continue;}
+        const payload = trimmed.slice('data:'.length).trim();
+        if (payload === '' || payload === '[DONE]') {continue;}
+        let raw: unknown;
+        try {raw = JSON.parse(payload);} catch {continue;}
+        const event = streamEventSchema.safeParse(raw);
+        if (!event.success) {continue;}
+        const data = event.data;
+
+        if (data.type === 'content_block_start') {
+          const block = data.content_block;
+          if (block?.type === 'tool_use' && data.index !== undefined) {
+            const slot = nextSlot;
+            slotByBlock.set(data.index, slot);
+            nextSlot += 1;
+            yield {
+              type: 'tool-call-delta', index: slot,
+              id: block.id ?? randomUUID(),
+              name: block.name ?? '',
+              argumentsDelta: '',
+            };
+          }
+        } else if (data.type === 'content_block_delta') {
+          const delta = data.delta;
+          if (delta?.type === 'text_delta' && delta.text !== undefined && delta.text !== '') {
+            yield { type: 'text-delta', delta: delta.text };
+          } else if (delta?.type === 'input_json_delta' && delta.partial_json !== undefined) {
+            const slot = data.index !== undefined ? slotByBlock.get(data.index) : undefined;
+            yield { type: 'tool-call-delta', index: slot ?? 0, argumentsDelta: delta.partial_json };
+          }
+        } else if (data.type === 'message_delta') {
+          if (data.delta?.stop_reason !== undefined && data.delta.stop_reason !== null) {
+            finishReason = mapStopReason(data.delta.stop_reason);
+          }
+          if (data.usage?.output_tokens !== undefined && !usageEmitted) {
+            usageEmitted = true;
+            yield { type: 'usage', usage: { promptTokens, completionTokens: data.usage.output_tokens, totalTokens: promptTokens + data.usage.output_tokens } };
+          }
+        } else if (data.type === 'message_start') {
+          if (data.usage?.input_tokens !== undefined) {promptTokens = data.usage.input_tokens;}
+        } else if (data.type === 'error') {
+          throw new Error(`${this.name} 流式错误: ${data.error?.message ?? '未知'}`);
+        }
+      }
+    }
+    yield { type: 'end', ...(finishReason !== undefined ? { finishReason } : {}) };
+  }
+
+  private headers(): Record<string, string> {
+    return {
+      'Content-Type': 'application/json',
+      'x-api-key': this.apiKey,
+      'anthropic-version': ANTHROPIC_VERSION,
+    };
+  }
+
+  private requestBody(history: readonly Message[], options: ChatOptions, stream: boolean): Record<string, unknown> {
+    const { system, messages } = toAnthropicMessages(history, this.supportsVision);
+    return {
+      model: this.model,
+      messages,
+      max_tokens: options.maxTokens ?? DEFAULT_MAX_TOKENS,
+      stream,
+      ...(system !== '' ? { system } : {}),
+      ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
+      ...(options.topP !== undefined ? { top_p: options.topP } : {}),
+      ...(options.tools !== undefined && options.tools.length > 0
+        ? { tools: options.tools.map(toAnthropicTool) }
+        : {}),
+    };
+  }
+}
+
+// ── 领域 → Anthropic wire ──
+
+/** system 抽出为顶层参数；tool 消息折叠进 user 角色的 tool_result 块。 */
+function toAnthropicMessages(history: readonly Message[], supportsVision: boolean): { system: string; messages: AnthropicWireMessage[] } {
+  let system = '';
+  const messages: AnthropicWireMessage[] = [];
+
+  for (const message of history) {
+    if (message.role === 'system') {
+      const text = blocksOf(message, supportsVision).map((b) => b.text ?? '').join('');
+      system = system === '' ? text : `${system}\n${text}`;
+      continue;
+    }
+    if (message.role === 'tool') {
+      const blocks: AnthropicWireBlock[] = message.content
+        .filter((p): p is { type: 'tool_result'; toolCallId: string; content: string; isError: boolean } => p.type === 'tool_result')
+        .map((p) => ({ type: 'tool_result', tool_use_id: p.toolCallId, content: p.content, is_error: p.isError }));
+      // tool_result 必须以 user 身份回填；前一包也是 user（连续工具结果）时并入同一消息。
+      const last = messages[messages.length - 1];
+      if (last !== undefined && last.role === 'user') {
+        messages[messages.length - 1] = { role: 'user', content: [...last.content, ...blocks] };
+      } else {
+        messages.push({ role: 'user', content: blocks });
+      }
+      continue;
+    }
+    const blocks = blocksOf(message, supportsVision);
+    for (const call of message.toolCalls ?? []) {
+      blocks.push({ type: 'tool_use', id: call.id, name: call.name, input: call.arguments });
+    }
+    // Anthropic 拒收空 content；纯空 assistant（理论上不该出现）补一个占位文本块。
+    messages.push({ role: message.role === 'assistant' ? 'assistant' : 'user', content: blocks.length > 0 ? blocks : [{ type: 'text', text: ' ' }] });
+  }
+  return { system, messages };
+}
+
+function blocksOf(message: Message, supportsVision: boolean): AnthropicWireBlock[] {
+  const blocks: AnthropicWireBlock[] = [];
+  for (const part of message.content) {
+    if (part.type === 'text' && part.text !== '') {
+      blocks.push({ type: 'text', text: part.text });
+    } else if (part.type === 'image_url') {
+      // 与 OpenAI 方言同一策略：支持则原样传 URL 源，不支持则文字占位，绝不静默丢。
+      if (supportsVision) {
+        blocks.push({ type: 'image', source: { type: 'url', url: part.imageUrl.url } });
+      } else {
+        blocks.push({ type: 'text', text: `[图片: ${part.imageUrl.url.slice(0, 200)}]` });
+      }
+    } else if (part.type === 'tool_result') {
+      blocks.push({ type: 'tool_result', tool_use_id: part.toolCallId, content: part.content, is_error: part.isError });
+    }
+  }
+  return blocks;
+}
+
+function toAnthropicTool(tool: Tool): { name: string; description: string; input_schema: unknown } {
+  return { name: tool.name, description: tool.description, input_schema: tool.parameters };
+}
+
+// ── Anthropic wire → 领域 ──
+
+function fromAnthropicResponse(data: z.infer<typeof messagesResponseSchema>): ChatResponse {
+  const texts: string[] = [];
+  const calls: ToolCall[] = [];
+  for (const block of data.content) {
+    if (block.type === 'text' && block.text !== undefined) {texts.push(block.text);}
+    else if (block.type === 'tool_use') {
+      calls.push({ id: block.id ?? randomUUID(), name: block.name ?? '', arguments: (block.input ?? {}) as Record<string, unknown> });
+    }
+  }
+  const message: Message = {
+    id: randomUUID(),
+    role: 'assistant',
+    content: [{ type: 'text', text: texts.join('') }],
+    createdAt: Date.now(),
+    ...(calls.length > 0 ? { toolCalls: calls } : {}),
+  };
+  return {
+    message,
+    ...(data.usage !== undefined ? { usage: toUsage(data.usage) } : {}),
+    ...(data.stop_reason !== null && data.stop_reason !== undefined ? { finishReason: mapStopReason(data.stop_reason) } : {}),
+  };
+}
+
+function toUsage(usage: { readonly input_tokens?: number | undefined; readonly output_tokens?: number | undefined }): TokenUsage {
+  const prompt = usage.input_tokens ?? 0;
+  const completion = usage.output_tokens ?? 0;
+  return { promptTokens: prompt, completionTokens: completion, totalTokens: prompt + completion };
+}
+
+/** 语义表：Anthropic 的停止原因映射到框架统一的 end 语义。 */
+function mapStopReason(reason: string): string {
+  switch (reason) {
+    case 'end_turn': return 'stop';
+    case 'tool_use': return 'tool_calls';
+    case 'max_tokens': return 'length';
+    case 'stop_sequence': return 'stop';
+    default: return reason;
+  }
+}

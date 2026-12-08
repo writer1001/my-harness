@@ -27,6 +27,9 @@ function cache(dir: string, over: { ttlMs?: number; maxEntries?: number; maxByte
   });
 }
 
+/** 测试键一律走真厂：pathFor 有形状闸后，手拼字面量再也不是合法键。 */
+const K = (label: string): string => ResponseCache.key('test', [label]);
+
 describe('ResponseCache', () => {
   it('键稳定：同要素同键、异要素异键；命名空间隔离', () => {
     const a = ResponseCache.key('web-fetch', ['GET', 'http://x.test']);
@@ -39,44 +42,52 @@ describe('ResponseCache', () => {
   it('写入后可读回，落盘为单条 JSON', async () => {
     const dir = await tempDir();
     const c = cache(dir);
-    await c.set('k1', 'http://x.test/a', '正文内容');
-    expect(await c.get('k1')).toBe('正文内容');
-    expect(await stat(join(dir, 'k1.json'))).toBeTruthy();
-    expect(await c.get('missing')).toBeUndefined();
+    const k1 = K('a');
+    await c.set(k1, 'http://x.test/a', '正文内容');
+    expect(await c.get(k1)).toBe('正文内容');
+    expect(await stat(join(dir, `${k1}.json`))).toBeTruthy();
+    expect(await c.get(K('missing'))).toBeUndefined();
   });
 
   it('TTL 过期视为未命中', async () => {
     const dir = await tempDir();
     const c = cache(dir, { ttlMs: 1 });
-    await c.set('k2', 'x', 'body');
+    const k2 = K('t');
+    await c.set(k2, 'x', 'body');
     await new Promise((r) => setTimeout(r, 10));
-    expect(await c.get('k2')).toBeUndefined();
+    expect(await c.get(k2)).toBeUndefined();
   });
 
   it('超条目上限淘汰最旧；单条超体积在盘点时被清掉（上限是硬约束）', async () => {
     const dir = await tempDir();
     const c = cache(dir, { maxEntries: 2 });
-    for (const key of ['a', 'b', 'c']) {
+    const ka = K('a');
+    const kb = K('b');
+    const kc = K('c');
+    for (const key of [ka, kb, kc]) {
       await c.set(key, key, 'x'.repeat(10));
       await new Promise((r) => setTimeout(r, 30)); // mtime 严格递增，确保淘旧方向确定
     }
     await c.settle();
     expect(await c.size()).toBeLessThanOrEqual(2);
-    expect(await c.get('a')).toBeUndefined();  // 最旧的被淘汰
-    expect(await c.get('c')).toBe('x'.repeat(10));
+    expect(await c.get(ka)).toBeUndefined();          // 最旧的被淘汰
+    expect(await c.get(kb)).toBe('x'.repeat(10));    // 中位仍在（上限 2 = 保 b/c）
+    expect(await c.get(kc)).toBe('x'.repeat(10));
 
     // 单条就超字节上限：周期盘点会把它自己清掉——宁可下次重拉，也不突破上限。
     const byBytes = cache(dir, { maxEntries: 999, maxBytes: 200 });
-    await byBytes.set('big', 'big', 'y'.repeat(300));
+    const kbig = K('big');
+    await byBytes.set(kbig, 'big', 'y'.repeat(300));
     await byBytes.settle();
-    expect(await byBytes.get('big')).toBeUndefined();
+    expect(await byBytes.get(kbig)).toBeUndefined();
   }, 20_000);
 
   it('坏文件不炸，视为未命中', async () => {
     const dir = await tempDir();
     const c = cache(dir);
-    await writeFile(join(dir, 'bad.json'), '{不是 JSON', 'utf8');
-    expect(await c.get('bad')).toBeUndefined();
+    const bad = K('bad');
+    await writeFile(join(dir, `${bad}.json`), '{不是 JSON', 'utf8');
+    expect(await c.get(bad)).toBeUndefined();
   });
 
   it('enabled=false 时 fromConfig 返回 undefined', () => {
@@ -88,22 +99,25 @@ describe('ResponseCache', () => {
   it('list/raw（面板视图）：元数据降序、raw 无视 TTL 可读', async () => {
     const dir = await tempDir();
     const c = cache(dir, { ttlMs: 60_000 });
-    await c.set('k1', 'http://a', '正文一');
+    const k1 = K('l1');
+    const k2 = K('l2');
+    await c.set(k1, 'http://a', '正文一');
     await new Promise((r) => setTimeout(r, 5));
-    await c.set('k2', 'http://b', '正文二');
+    await c.set(k2, 'http://b', '正文二');
 
     const rows = await c.list();
-    expect(rows.map((r) => r.key)).toEqual(['k2', 'k1']);            // storedAt 降序
+    expect(rows.map((r) => r.key)).toEqual([k2, k1]);                // storedAt 降序
     expect(rows[0]).toMatchObject({ label: 'http://b', fresh: true });
     expect(rows[0]?.bytes).toBeGreaterThan(0);
 
     // 过期后 get 拿不到，raw（面板查看）仍可读——两者语义不同。
     const shortLived = cache(await tempDir(), { ttlMs: 1 });
-    await shortLived.set('k3', 'http://x', '旧正文');
+    const k3 = K('l3');
+    await shortLived.set(k3, 'http://x', '旧正文');
     await new Promise((r) => setTimeout(r, 10));
-    expect(await shortLived.get('k3')).toBeUndefined();
-    expect((await shortLived.raw('k3'))?.body).toBe('旧正文');
-    expect((await shortLived.list())[0]).toMatchObject({ key: 'k3', fresh: false });
+    expect(await shortLived.get(k3)).toBeUndefined();
+    expect((await shortLived.raw(k3))?.body).toBe('旧正文');
+    expect((await shortLived.list())[0]).toMatchObject({ key: k3, fresh: false });
   });
 
   it('stats 报条目与体积；clear 只删 *.json 并返回删除数；目录不存在均零', async () => {
@@ -113,8 +127,8 @@ describe('ResponseCache', () => {
 
     const dir = await tempDir();
     const c = cache(dir);
-    await c.set('k1', 'u1', '正文一');
-    await c.set('k2', 'u2', '正文二');
+    await c.set(K('s1'), 'u1', '正文一');
+    await c.set(K('s2'), 'u2', '正文二');
     await writeFile(join(dir, 'keep.txt'), '非缓存文件', 'utf8');
 
     const st = await c.stats();

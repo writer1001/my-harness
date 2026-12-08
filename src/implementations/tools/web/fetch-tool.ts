@@ -44,7 +44,7 @@ export type FetchToolArgs = z.infer<typeof fetchParameters>;
 export interface FetchToolOptions {
   readonly timeoutMs?: number;      // 单次请求超时，默认 30 秒
   readonly fetchImpl?: typeof fetch; // 测试可注入 mock
-  readonly maxRetries?: number;      // 最大重试次数，默认 0
+  readonly maxRetries?: number;      // 最大重试次数，默认 1
   readonly retryDelayMs?: number;    // 初始退避间隔，默认 1000
   readonly robotsDefault?: RobotsPolicyMode; // 礼貌策略（装配层由 config crawl.robots 注入），默认 respect
   readonly allowPrivate?: boolean;   // 仅供测试本地服务器；对外装配不开放
@@ -73,7 +73,7 @@ export class FetchTool implements Tool {
   constructor(options: FetchToolOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? 30_000;
     this.doFetch = options.fetchImpl ?? fetch;
-    this.maxRetries = options.maxRetries ?? 0;
+    this.maxRetries = options.maxRetries ?? 1;
     this.retryDelayMs = options.retryDelayMs ?? 1_000;
     this.robotsDefault = options.robotsDefault ?? 'respect';
     this.allowPrivate = options.allowPrivate ?? false;

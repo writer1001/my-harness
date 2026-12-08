@@ -634,6 +634,7 @@ export interface ProviderView {
   readonly model: string;
   readonly keyMask: string;   // 密钥永不过线明文：面板只显示末四位
   readonly vision: boolean;
+  readonly tools: boolean;    // 原生函数调用能力；false = 装配时套文本协议兜底
 }
 
 export interface ConfigView {
@@ -675,9 +676,10 @@ export async function configView(ctx: PanelContext): Promise<ConfigView> {
       ? rawProviders.map((p) => ({
         type: String(p['type'] ?? ''), baseUrl: String(p['baseUrl'] ?? ''), model: String(p['model'] ?? ''),
         keyMask: maskKey(typeof p['apiKey'] === 'string' ? p['apiKey'] : ''), vision: p['supportsVision'] === true,
+        tools: p['supportsTools'] !== false,
       }))
       : ctx.config.llmProviders.map((p) => ({
-        type: p.type, baseUrl: p.baseUrl, model: p.model, keyMask: maskKey(p.apiKey), vision: p.supportsVision,
+        type: p.type, baseUrl: p.baseUrl, model: p.model, keyMask: maskKey(p.apiKey), vision: p.supportsVision, tools: p.supportsTools,
       })),
     defaults: {
       maxTurns: num(rd['maxTurns'], d.maxTurns), temperature: num(rd['temperature'], d.temperature),

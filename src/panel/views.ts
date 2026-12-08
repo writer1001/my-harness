@@ -327,13 +327,14 @@ export function settingsPage(view: ConfigView, profiles: readonly string[], save
     `<label>${esc(label)}<input type="text" name="${name}" value="${esc(value)}" placeholder="${esc(placeholder)}"></label>`;
   const provRows = view.providers.map((p) => `<tr><td>${esc(p.type)}</td><td class="mut small">${esc(p.baseUrl)}</td>
 <td>${esc(p.model)}</td><td class="mut small">${esc(p.keyMask)}</td>
-<td>${p.vision ? '<span class="badge k">vision</span>' : '<span class="mut small">文本</span>'}</td></tr>`).join('');
+<td>${p.vision ? '<span class="badge k">vision</span>' : '<span class="mut small">文本</span>'}</td>
+<td>${p.tools ? '<span class="badge k">原生工具</span>' : '<span class="mut small">文本协议</span>'}</td></tr>`).join('');
   return layout('设置', 'settings', `<h1>配置（config.json）</h1>
 <p class="mut small">保存 = jsonc 局部回写：注释、键序与未触字段（含密钥）逐字节不动。
 ${saved ? '<span class="badge k">已保存</span>' : ''}</p>
 
 <h2>LLM Providers <span class="mut small" style="font-weight:400">（只读；增删改与密钥请编 config.json）</span></h2>
-<div class="scrollx"><table><thead><tr><th>类型</th><th>地址</th><th>模型</th><th>密钥</th><th>能力</th></tr></thead><tbody>${provRows}</tbody></table></div>
+<div class="scrollx"><table><thead><tr><th>类型</th><th>地址</th><th>模型</th><th>密钥</th><th>能力</th><th>工具</th></tr></thead><tbody>${provRows}</tbody></table></div>
 
 <form method="post" action="/api/config">
 <h2>模型默认（defaults）</h2>
