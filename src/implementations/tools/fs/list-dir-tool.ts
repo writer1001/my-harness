@@ -12,6 +12,10 @@ import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { projectRoot } from '../../../utils/project-root.js';
 import { withinRootDir } from '../support/path-safety.js';
 import { parseToolArgs } from '../support/tool-args.js';
+import { truncateText } from '../../../utils/truncate.js';
+
+/** 目录清单回喂上限（字符）：七个文件工具里唯一不设防的就是这里，补上统一口径。 */
+const LIST_CAP = 20_000;
 
 export const listDirParameters = z.object({
   path: z.string().optional().describe('要列的目录（相对项目根，"." 或省略 = 项目根）'),
@@ -49,7 +53,9 @@ export class ListDirTool implements Tool {
         const info = await stat(entry);
         return `${info.isDirectory() ? '[dir] ' : '[file]'} ${name}`;
       }));
-      return { ok: true, data: rows.length > 0 ? rows.join('\n') : '（空目录）' };
+      // 与其他回喂口径一致过截断闸门：node_modules 这类巨型目录整单拼回会把窗口撑穿。
+      const data = rows.length > 0 ? rows.join('\n') : '（空目录）';
+      return { ok: true, data: truncateText(data, LIST_CAP) };
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : String(error);
       return { ok: false, error: `File Error: ${reason}` };

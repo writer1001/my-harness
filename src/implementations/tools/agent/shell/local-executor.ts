@@ -19,15 +19,24 @@ export class LocalCommandExecutor implements CommandExecutor {
 
       const timer = setTimeout(() => {
         timedOut = true;
-        child.kill('SIGKILL'); // 超时强杀
+        child.kill('SIGKILL');
       }, options.timeoutMs);
+
+      // 运行级取消：强杀与超时同路，但留独立标记供上层区分文案。
+      let aborted = false;
+      const onAbort = (): void => { aborted = true; child.kill('SIGKILL'); };
+      if (options.signal !== undefined) {
+        if (options.signal.aborted) {onAbort();}
+        else {options.signal.addEventListener('abort', onAbort, { once: true });}
+      }
 
       child.stdout?.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
       child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
-      child.on('error', (error) => { clearTimeout(timer); reject(error); });
+      child.on('error', (error) => { clearTimeout(timer); options.signal?.removeEventListener('abort', onAbort); reject(error); });
       child.on('close', (code) => {
         clearTimeout(timer);
-        resolve({ exitCode: code ?? 1, stdout, stderr, timedOut });
+        options.signal?.removeEventListener('abort', onAbort);
+        resolve({ exitCode: code ?? 1, stdout, stderr, timedOut, ...(aborted ? { aborted } : {}) });
       });
     });
   }

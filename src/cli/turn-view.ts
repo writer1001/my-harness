@@ -74,7 +74,7 @@ export function createTurnViewer(preBreak: () => void = () => {}): TurnViewer {
   };
 }
 
-/** 总结行（导出便于单测）：收敛绿、轮次上限琥珀、失败玫红；数据段注脚蓝。 */
+/** 总结行（导出便于单测）：收敛绿、轮次上限琥珀、失败玫红、取消注脚蓝；数据段注脚蓝。 */
 export function summaryLine(result: AgentRunResult, elapsedMs: number): string {
   const stats = `${result.turns} 轮 · ${result.toolCallsCount} 次工具 · ${fmtMs(elapsedMs)}`
     + (result.usage !== undefined
@@ -82,7 +82,8 @@ export function summaryLine(result: AgentRunResult, elapsedMs: number): string {
       : '');
   const icon = result.finishReason === 'stop' ? stderrStyle.green('✓ 完成')
     : result.finishReason === 'max_turns' ? stderrStyle.amber('⚠ 轮次上限')
-      : stderrStyle.rose('✗ 失败');
+      : result.finishReason === 'cancelled' ? stderrStyle.slate('⊘ 已取消')
+        : stderrStyle.rose('✗ 失败');
   const line = `${icon} ${stderrStyle.slate(stats)}`;
   return result.finishReason === 'error' && result.error !== undefined
     ? `${line} ${stderrStyle.rose(truncate(result.error, ERROR_MAX))}`

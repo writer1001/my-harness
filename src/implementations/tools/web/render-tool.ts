@@ -78,6 +78,8 @@ export class RenderTool implements Tool {
     '用无头浏览器渲染动态页（SPA/内容靠 JS 加载的页面）后取正文/源码/截图。'
     + '普通页面请优先 web-fetch（更快）；web-fetch 拿到空壳时再用本工具。';
   readonly parameters: JSONSchema = zodSchemaToToolParameters(renderParameters);
+  /** Tool 契约截止：参数 timeout_ms 上限之上再留渲染/截图余量；取消另走 abort→close。 */
+  readonly timeoutMs = 300_000;
 
   private readonly root: string;
   private readonly allowPrivate: boolean;
@@ -153,6 +155,9 @@ export class RenderTool implements Tool {
     const remaining = (): number => Math.max(1_000, deadline - Date.now());
 
     let browser: Browser | undefined;
+    // 取消硬拆：浏览器是重资源子进程，不等它自己退——abort 即 close，在途动作随即报错收场。
+    const onAbort = (): void => { void browser?.close().catch(() => {}); };
+    context.signal?.addEventListener('abort', onAbort, { once: true });
     try {
       // channel:'chromium' 用完整 Chromium 的新无头模式（比 headless-shell 渲染保真）。
       browser = await chromium.launch({
@@ -252,6 +257,7 @@ export class RenderTool implements Tool {
       }
       return { ok: false, error: `Render Error: ${reason.split('\n')[0] ?? reason}` };
     } finally {
+      context.signal?.removeEventListener('abort', onAbort);
       await browser?.close().catch(() => {});
     }
   }

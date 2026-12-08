@@ -98,6 +98,7 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
       llm, session, tools: preset.tools,
       maxTurns: preset.maxTurns ?? config.defaults.maxTurns,
       freshTurns: preset.toolFreshTurns ?? config.defaults.toolFreshTurns,
+      toolTimeoutMs: config.defaults.toolTimeoutMs,
       modelDefaults: {
         temperature: preset.temperature ?? config.defaults.temperature,
         topP: preset.topP ?? config.defaults.topP,
@@ -150,16 +151,18 @@ function createUsageRouters(
   };
 }
 
-/** 执行一轮任务：压缩 → run/runStream → 落 trace → 同步 todo。viewer 负责 stderr 播报。 */
+/** 执行一轮任务：压缩 → run/runStream → 落 trace → 同步 todo。viewer 负责 stderr 播报；
+ * signal 是运行级取消源（CLI 的 Ctrl+C、面板的请求断开），贯穿模型调用与工具执行。 */
 export async function runAndRecord(
   runtime: BuiltRuntime,
   input: string,
   viewer: TurnViewer,
   onText?: (delta: string) => void,
+  signal?: AbortSignal,
 ): Promise<AgentRunResult> {
-  // ① 上下文压缩（过程之外）；小调用走 summarize 分流路由。
+  // ① 上下文压缩（过程之外）；小调用走 summarize 分流路由；已取消则不再烧摘要调用。
   let compactUsage: TokenUsage | undefined;
-  if (runtime.context !== undefined) {
+  if (runtime.context !== undefined && signal?.aborted !== true) {
     const compact = await compactSession(runtime.session, runtime.summarizeLlm, runtime.context);
     compactUsage = compact.usage;
     if (compact.changed && compact.summary !== undefined && compact.keepRecent !== undefined) {
@@ -184,8 +187,8 @@ export async function runAndRecord(
   let result: AgentRunResult;
   try {
     result = onText !== undefined
-      ? await runtime.agent.runStream(input, onText, undefined, viewer.onEvent)
-      : await runtime.agent.run(input, undefined, viewer.onEvent);
+      ? await runtime.agent.runStream(input, onText, undefined, viewer.onEvent, signal)
+      : await runtime.agent.run(input, undefined, viewer.onEvent, signal);
   } catch (error: unknown) {
     const reason = error instanceof Error ? error.message : String(error);
     result = { text: '', turns: 0, finishReason: 'error', error: reason, toolCallsCount: 0 };

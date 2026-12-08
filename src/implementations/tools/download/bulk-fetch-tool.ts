@@ -15,7 +15,7 @@ import { z } from 'zod';
 import type { JSONSchema, RobotsPolicyMode, Tool, ToolContext, ToolResult } from '../../../types/index.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { projectRoot } from '../../../utils/project-root.js';
-import { FileDownloadTool } from './file-download-tool.js';
+import { FileDownloadTool, REUSE_NOTICE_PREFIX } from './file-download-tool.js';
 import { safeRelativeFilename, withinRoot } from '../support/path-safety.js';
 import { parseToolArgs } from '../support/tool-args.js';
 
@@ -47,10 +47,13 @@ export class BulkFetchTool implements Tool {
   private readonly root: string;
   private readonly downloader: FileDownloadTool;
   private readonly budgetMs: number;
+  /** Tool 契约截止：整轮预算 + 单条最坏下载（请求 300s + 写盘余量）+ 汇总余量。 */
+  readonly timeoutMs: number;
 
   constructor(options: BulkFetchToolOptions = {}) {
     this.root = resolve(options.root ?? projectRoot());
     this.budgetMs = options.budgetMs ?? 600_000;
+    this.timeoutMs = this.budgetMs + 480_000;  // 预算在条目间自查，这里只兜"单条卡死在预算边界"的尾账
     this.downloader = new FileDownloadTool({
       root: this.root,
       robotsDefault: options.robotsDefault ?? 'respect',
@@ -92,7 +95,8 @@ export class BulkFetchTool implements Tool {
       const result = await this.downloader.execute({ url, job, max_mb }, context);
       if (result.ok) {
         // 直接用 file-download 的完整回报行（含体量与落点），不做前缀剪裁。
-        if (result.data.includes('复用')) {reused.push(url);}
+        // 复用命中用结构化前缀判定（契约与 file-download 同处定义），不再搜文案子串。
+        if (result.data.startsWith(REUSE_NOTICE_PREFIX)) {reused.push(url);}
         else {done.push(result.data);}
       } else {
         failures.push({ url, error: result.error.slice(0, 160) });
@@ -111,6 +115,6 @@ export class BulkFetchTool implements Tool {
         : remaining > 0
           ? `剩余 ${remaining} 条未处理：提高 max_items 或再次调用（已下载项会自动复用）。`
           : '全部处理完毕。'];
-    return { ok: true, data: lines.filter((l) => l !== undefined).join('\n').trimEnd() };
+    return { ok: true, data: lines.join('\n').trimEnd() };
   }
 }

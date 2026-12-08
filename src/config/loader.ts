@@ -39,6 +39,7 @@ export interface ResolvedDefaults {
   readonly topP: number;
   readonly maxTokens: number;
   readonly toolFreshTurns: number;   // 折叠投影：保留全文的最近工具轮数（0=关闭）
+  readonly toolTimeoutMs: number;    // 单次工具调用挂钟截止（0=不限），工具自带值优先
 }
 
 export interface ResolvedConfig {
@@ -100,6 +101,7 @@ export async function loadConfig(
       topP: fromFile.defaults.topP,
       maxTokens: fromFile.defaults.maxTokens,
       toolFreshTurns: fromFile.defaults.toolFreshTurns,
+      toolTimeoutMs: fromFile.defaults.toolTimeoutMs,
     },
     profile: overrides.profile ?? fromFile.profile,
     searchApiKey: fromFile.search.apiKey,

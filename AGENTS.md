@@ -122,6 +122,12 @@ could bypass it.
 - Registering a tool returns a disposer; mounting and unmounting are symmetric.
 - A tool failure is fed back to the model as a tool message rather than thrown. A provider failure
   ends the run with an error reason.
+- Deadlines and cancellation are enforced by the loop, never trusted to tools: an overrun call is
+  abandoned and the loop continues, a cancelled run ends with the cancelled reason. Either way,
+  every assistant tool-call that entered the window receives its matching tool message before the
+  run ends — orphan calls would poison replay. Timeout and cancellation texts carry no clock or
+  random values, so fold determinism and byte-identical replays hold for them too. Long-running
+  tools must declare a timeoutMs above the config fallback, or the global cap kills them.
 - Cache and manifest failures degrade to diagnostics and never abort the primary operation.
 
 ## Definition of done

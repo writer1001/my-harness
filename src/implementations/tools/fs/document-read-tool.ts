@@ -21,7 +21,7 @@ import { truncateText } from '../../../utils/truncate.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { projectRoot } from '../../../utils/project-root.js';
 import { safeRelativeFilename, withinRoot } from '../support/path-safety.js';
-import { readCapped } from '../support/read-cap.js';
+import { readCapped, secretReadNote } from '../support/read-cap.js';
 import { parseToolArgs } from '../support/tool-args.js';
 
 export const documentReadParameters = z.object({
@@ -66,6 +66,9 @@ export class DocumentReadTool implements Tool {
 
     const loc = withinRoot(this.root, filename);
     if (!loc.ok) {return loc;}
+    // 文档工具同样拉黑凭据名（config.json 改叫别的后缀也过不了扩展名关，这里防的是同名伪装）。
+    const secret = secretReadNote(filename);
+    if (secret !== undefined) {return { ok: false, error: secret };}
 
     const ext = extname(filename).toLowerCase();
     if (ext !== '.pdf' && ext !== '.docx') {

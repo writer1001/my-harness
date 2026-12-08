@@ -7,6 +7,17 @@
  */
 import { isPrivateTarget } from './private-ip.js';
 
+/**
+ * 单次请求的超时信号叠加外层取消：工具用它把自己的挂钟和运行级取消（循环注入的
+ * signal）合成一个——fetch 同时响应两者。timeoutMs<=0 视为不限；两者皆无返回一个
+ * 永不 abort 的占位信号（调用方免判空）。
+ */
+export function deadlineSignal(timeoutMs: number, outer?: AbortSignal): AbortSignal {
+  const inner = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
+  if (inner !== undefined && outer !== undefined) {return AbortSignal.any([inner, outer]);}
+  return inner ?? outer ?? new AbortController().signal;
+}
+
 /** 安全策略拒绝（协议、私有地址、重定向环）；与网络错误区分，回喂模型时原样呈现。 */
 export class FetchPolicyError extends Error {}
 

@@ -17,7 +17,7 @@ import { cleanHtml } from './html-cleaner.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { truncateText } from '../../../utils/truncate.js';
 import { parseToolArgs } from '../support/tool-args.js';
-import { FetchPolicyError, safeFetch } from '../support/safe-fetch.js';
+import { FetchPolicyError, deadlineSignal, safeFetch } from '../support/safe-fetch.js';
 import { MAX_TEXT_BODY, readCappedText } from '../support/safe-body.js';
 import { AGENT_UA, RobotsCache } from '../support/robots.js';
 import { sleep } from '../../../utils/sleep.js';
@@ -58,7 +58,8 @@ export class FetchTool implements Tool {
 
   readonly parameters: JSONSchema = zodSchemaToToolParameters(fetchParameters);
 
-  readonly timeoutMs: number;          // 单次请求超时（毫秒）
+  readonly timeoutMs: number;          // 单次 execute 挂钟截止（Tool 契约）：覆盖重试链总长
+  readonly requestTimeoutMs: number;   // 单 HTTP 请求超时（装配项 timeoutMs）：重试链里的一跳
   private readonly doFetch: typeof fetch;
   private readonly maxRetries: number;
   private readonly retryDelayMs: number;
@@ -71,10 +72,12 @@ export class FetchTool implements Tool {
   private readonly nextAllowedAt = new Map<string, number>();
 
   constructor(options: FetchToolOptions = {}) {
-    this.timeoutMs = options.timeoutMs ?? 30_000;
+    this.requestTimeoutMs = options.timeoutMs ?? 30_000;
     this.doFetch = options.fetchImpl ?? fetch;
     this.maxRetries = options.maxRetries ?? 1;
     this.retryDelayMs = options.retryDelayMs ?? 1_000;
+    // 整链截止：所有尝试 + 线性退避 + 读体余量——否则编排层 race 会拿单跳值误杀重试链。
+    this.timeoutMs = this.requestTimeoutMs * (this.maxRetries + 1) + this.retryDelayMs * this.maxRetries + 15_000;
     this.robotsDefault = options.robotsDefault ?? 'respect';
     this.allowPrivate = options.allowPrivate ?? false;
     this.robots = new RobotsCache({ fetchImpl: this.doFetch, allowPrivate: this.allowPrivate });
@@ -82,7 +85,7 @@ export class FetchTool implements Tool {
     this.maxBodyBytes = options.maxBodyBytes ?? MAX_TEXT_BODY;
   }
 
-  async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {
+  async execute(args: unknown, context: ToolContext): Promise<ToolResult> {
     // 参数自校验（模型给的参数不可信）。
     const parsed = parseToolArgs(fetchParameters, args);
     if (!parsed.ok) {return parsed;}
@@ -127,7 +130,8 @@ export class FetchTool implements Tool {
       // 重试循环只有 return 一个出口，不存在循环体自然耗尽后的兜底死代码。
     for (;;) {
       try {
-        const signal = AbortSignal.timeout(this.timeoutMs); // 每次现建超时信号，不留跨调用状态
+        // 每次现建截止信号：单跳超时叠加运行级取消（循环注入）；不留跨调用状态。
+        const signal = deadlineSignal(this.requestTimeoutMs, context.signal);
         const response = await safeFetch(url, {
           method,
           headers: { 'User-Agent': AGENT_UA, ...headers, ...conditional },

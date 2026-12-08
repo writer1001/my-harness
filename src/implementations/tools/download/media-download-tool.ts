@@ -48,6 +48,7 @@ export interface YtDlpRunResult {
   readonly stderr: string;
   readonly timedOut: boolean;
   readonly sizeExceeded: boolean;  // 看门狗因落盘增量超阈而强杀
+  readonly aborted?: boolean;      // 运行级取消：外部进程被终止，半成品同规则清理
 }
 
 /** 看门狗盘点参数：监控目录 + 允许新增字节。 */
@@ -57,7 +58,7 @@ export interface YtDlpGuard {
 }
 
 /** 进程执行后端（测试注入 stub；默认用 spawn数组(用数组保存多个子进程)直启，不经 shell）。 */
-export type YtDlpRunner = (binary: string, args: readonly string[], timeoutMs: number, guard?: YtDlpGuard) => Promise<YtDlpRunResult>;
+export type YtDlpRunner = (binary: string, args: readonly string[], timeoutMs: number, guard?: YtDlpGuard, signal?: AbortSignal) => Promise<YtDlpRunResult>;
 
 export interface MediaDownloadToolOptions {
   readonly binaryPath?: string;   // yt-dlp 可执行文件，默认 'yt-dlp'（走 PATH）
@@ -74,7 +75,8 @@ export class MediaDownloadTool implements Tool {
     '下载音视频平台的资源（B站/YouTube 等页面链接），yt-dlp 解析真实流并合并分片；'
     + '支持只要音轨、限清晰度、大小上限，按 audio/video 归入 output/（批量任务传 job）。直链文件用 file-download。';
   readonly parameters: JSONSchema = zodSchemaToToolParameters(mediaDownloadParameters);
-  readonly timeoutMs: number;
+  readonly timeoutMs: number;     // Tool 契约：execute 挂钟截止（进程强杀 + 收尾余量）
+  readonly runTimeoutMs: number;  // 外部进程自身的强杀线（装配项 timeoutMs）
 
   private readonly binary: string;
   private readonly root: string;
@@ -87,10 +89,13 @@ export class MediaDownloadTool implements Tool {
     this.root = resolve(options.root ?? projectRoot());
     // 可显式覆盖（测试）；否则每次调用按 job/audio_only 现算目录，不在实例里缓存任务态。
     this.fixedDir = options.outputDir !== undefined ? resolve(options.outputDir) : undefined;
-    this.timeoutMs = options.timeoutMs ?? 900_000;
+    // 两层截止分工：runTimeoutMs 杀外部进程（自报 timedOut 带文案），Tool.timeoutMs 再加
+    // 余量——让内部强杀先到期，编排层 race 只兜"进程杀不动"的极端情况。
+    this.runTimeoutMs = options.timeoutMs ?? 900_000;
+    this.timeoutMs = this.runTimeoutMs + 120_000;
     this.guardPollMs = options.guardPollMs ?? 2_000;
-    this.run = options.runner ?? ((binary, args, timeoutMs, guard) =>
-      spawnYtDlp(binary, args, timeoutMs, guard, this.guardPollMs));
+    this.run = options.runner ?? ((binary, args, timeoutMs, guard, signal) =>
+      spawnYtDlp(binary, args, timeoutMs, guard, this.guardPollMs, signal));
   }
 
   async execute(args: unknown, context: ToolContext): Promise<ToolResult> {
@@ -129,7 +134,7 @@ export class MediaDownloadTool implements Tool {
     try {
       // 目录先建好供看门狗盘点；护栏只计本次新增字节（基线在 runner 内取）。
       await mkdir(mediaDir, { recursive: true }).catch(() => {});
-      run = await this.run(this.binary, cliArgs, this.timeoutMs, { dir: mediaDir, maxBytes: max_mb * 1024 * 1024 });
+      run = await this.run(this.binary, cliArgs, this.runTimeoutMs, { dir: mediaDir, maxBytes: max_mb * 1024 * 1024 }, context.signal);
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : String(error);
       return {
@@ -141,7 +146,10 @@ export class MediaDownloadTool implements Tool {
     }
 
     if (run.timedOut) {
-      return { ok: false, error: `Media Error: 下载超时（${Math.round(this.timeoutMs / 60_000)} 分钟），已终止 yt-dlp` };
+      return { ok: false, error: `Media Error: 下载超时（${Math.round(this.runTimeoutMs / 60_000)} 分钟），已终止 yt-dlp` };
+    }
+    if (run.aborted === true) {
+      return { ok: false, error: 'Media Error: 已取消（外部下载进程被终止，半成品已清理）' };
     }
     if (run.sizeExceeded) {
       return { ok: false, error: `Media Error: 落盘体积超上限 ${max_mb}MB，已终止下载并清理半成品` };
@@ -161,7 +169,7 @@ export class MediaDownloadTool implements Tool {
     // 记账：每个成品一行写进产出清单（失败不影响下载结果）。
     const kind = audio_only ? 'audio' : 'video';
     for (const path of paths) {
-      const rel = path.startsWith(this.root) ? path.slice(this.root.length + 1) : path;
+      const rel = shorten(this.root)(path);
       const bytes = (await stat(path).catch(() => undefined))?.size ?? 0;
       await appendManifest(this.root, {
         at: new Date().toISOString(), via: 'media-download', url, path: rel, bytes, kind,
@@ -194,7 +202,8 @@ async function dirBytes(dir: string): Promise<number> {
 /**
  * 默认执行后端：用参数数组直接启动外部进程，不经 shell，注入没有落点；超时强杀。
  * 体积看门狗先记录输出目录基线、再启动进程——顺序反过来会把进程抢先写入的字节算进基线，
- * 增量就失真了；只计新增也避免误杀目录里的旧文件。超阈强杀并清掉下载残留的半成品。
+ * 增量就失真了；只计新增也避免误杀目录里的旧文件。超阈强杀并清掉下载残留的半成品；
+ * 取消信号同样强杀并走这套清理——外部进程是硬取消档，不等它自觉退出。
  */
 export function spawnYtDlp(
   binary: string,
@@ -202,6 +211,7 @@ export function spawnYtDlp(
   timeoutMs: number,
   guard?: YtDlpGuard,
   pollMs = 2_000,
+  signal?: AbortSignal,
 ): Promise<YtDlpRunResult> {
   // 基线先行：无 guard 时为 0，立即进入 spawn。
   return (guard === undefined ? Promise.resolve(0) : dirBytes(guard.dir)).then(
@@ -211,6 +221,12 @@ export function spawnYtDlp(
       let stderr = '';
       let timedOut = false;
       let sizeExceeded = false;
+      let aborted = false;
+
+      const onAbort = (): void => { aborted = true; child.kill('SIGKILL'); };
+      if (signal !== undefined) {
+        if (signal.aborted) {onAbort();} else {signal.addEventListener('abort', onAbort, { once: true });}
+      }
 
       const timer = setTimeout(() => {
         timedOut = true;
@@ -231,6 +247,7 @@ export function spawnYtDlp(
       const stopWatcher = (): void => {
         clearTimeout(timer);
         if (watcher !== undefined) {clearInterval(watcher);}
+        if (signal !== undefined) {signal.removeEventListener('abort', onAbort);}
       };
 
       child.stdout?.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
@@ -239,7 +256,7 @@ export function spawnYtDlp(
       child.on('close', () => {
         stopWatcher();
         void (async () => {
-          if (sizeExceeded && guard !== undefined) {
+          if ((sizeExceeded || aborted) && guard !== undefined) {
             // 只清半成品（.part/.ytdl）；完整成品不属该后缀，不会误删。
             try {
               const names = await readdir(guard.dir);
@@ -248,7 +265,7 @@ export function spawnYtDlp(
                 .map((name) => rm(join(guard.dir, name), { force: true })));
             } catch {/* 清理失败不阻断报错回喂 */}
           }
-          resolvePromise({ exitCode: child.exitCode, stdout, stderr, timedOut, sizeExceeded });
+          resolvePromise({ exitCode: child.exitCode, stdout, stderr, timedOut, sizeExceeded, ...(aborted ? { aborted } : {}) });
         })();
       });
     }),

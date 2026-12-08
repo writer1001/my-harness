@@ -33,6 +33,8 @@ export class SearchTool implements Tool {
   readonly description = '在互联网上搜索相关信息，返回标题、链接和摘要。适用于查找最新资讯、官方文档、技术问题等。';
   // 将运行时类型校验器，变成发给模型的参数说明书
   readonly parameters: JSONSchema = zodSchemaToToolParameters(searchParameters);
+  /** Tool 契约截止：provider 自身 20s 超时 + 缓存读写余量；取消另经 context.signal 直达 fetch。 */
+  readonly timeoutMs = 60_000;
 
   private readonly provider: SearchProvider;
   private readonly cache: ResponseCache | undefined;

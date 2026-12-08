@@ -7,6 +7,18 @@
  *
  * 本层一行流都不写。每轮每工具的结构化事实——耗时、token、参数、结果体量、成败
  * ——经 onEvent 回调交给呈现适配器，终端与网页面板因此共用同一个循环。
+ *
+ * 时间治理也在本层，两处强制点都在循环手里：
+ * - **单次调用挂钟截止**：工具执行被 race 上 deadline（工具自带的 timeoutMs 优先，
+ *   其次装配注入的全局值，0/省略=不限）。不配合的工具也必须把循环还回来——race 赢
+ *   即回喂超时错误，迟到的执行结果直接丢弃（其副作用无法追回，这是"留痕"档的代价，
+ *   工具侧能接 signal 就该接）。
+ * - **运行级取消**：每次 run/runStream 收一个外部 AbortSignal（CLI 的 Ctrl+C、面板
+ *   的请求断开、将来父任务对子任务），循环在轮首、模型调用、工具执行三处响应；取消
+ *   收尾走 finishReason='cancelled'。
+ * 两者的历史善后是同一条纪律：一旦助手的调用已进窗口，对应 tool 消息必须补上才能
+ * 收场（wire 合法性），文案只含工具名与配置常量——不含时钟与随机量，与折叠投影共用
+ * 同一条确定性纪律，continue 重放字节一致。已发生的 token 用量照旧并入本轮。
  */
 import type {
   ChatOptions, ChatResponse, LLMProvider, Message, Tool, ToolCall, ToolCallArguments, TokenUsage,
@@ -43,9 +55,11 @@ export interface AgentLoopOptions {
   readonly modelDefaults?: ModelDefaults;
   /** 折叠投影：保留全文的最近工具轮数（<=0 关闭）。只影响发送，不改 Session/Trace。 */
   readonly freshTurns?: number;
+  /** 全局单次工具调用截止（毫秒）；工具自带 timeoutMs 优先。0/省略 = 不限。 */
+  readonly toolTimeoutMs?: number;
 }
 
-export type AgentFinishReason = 'stop' | 'max_turns' | 'error';
+export type AgentFinishReason = 'stop' | 'max_turns' | 'error' | 'cancelled';
 
 export interface AgentRunResult {
   readonly text: string;
@@ -58,6 +72,13 @@ export interface AgentRunResult {
   readonly folded?: readonly string[];
 }
 
+/** 工具调用的四档结局：正常返回 / 抛异常（视为 bug 但仍回喂）/ 挂钟截止 / 外部取消。后三档文案是常量拼名，确定性同 stub。 */
+type CallOutcome =
+  | { readonly kind: 'done'; readonly result: Awaited<ReturnType<Tool['execute']>> }
+  | { readonly kind: 'thrown'; readonly reason: string }
+  | { readonly kind: 'timeout'; readonly timeoutMs: number }
+  | { readonly kind: 'cancelled' };
+
 export class AgentLoop {
   private readonly llm: LLMProvider;
   private readonly session: Session;
@@ -65,6 +86,7 @@ export class AgentLoop {
   private readonly defaultMaxTurns: number;
   private readonly modelDefaults: ModelDefaults;
   private readonly freshTurns: number;
+  private readonly toolTimeoutMs: number;
 
   constructor(options: AgentLoopOptions) {
     this.llm = options.llm;
@@ -73,12 +95,14 @@ export class AgentLoop {
     this.defaultMaxTurns = options.maxTurns;
     this.modelDefaults = options.modelDefaults ?? {};
     this.freshTurns = options.freshTurns ?? 0;
+    this.toolTimeoutMs = options.toolTimeoutMs ?? 0;
   }
 
   async run(
     userInput: string,
     maxTurns: number = this.defaultMaxTurns,
     onEvent?: AgentEventHandler,
+    signal?: AbortSignal,
   ): Promise<AgentRunResult> {
     this.session.append(createUserMessage(userInput));
     let text = '';
@@ -87,6 +111,9 @@ export class AgentLoop {
     let lastFoldedIds: readonly string[] = [];
 
     for (let turn = 1; turn <= maxTurns; turn += 1) {
+      if (signal?.aborted === true) {
+        return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
+      }
       const llmStart = Date.now();
       let response: ChatResponse;
       // 发送前投影：旧工具结果折叠为 stub；id 清单持续覆盖，留下的即末次发送所见。
@@ -94,8 +121,11 @@ export class AgentLoop {
       lastFoldedIds = plan.foldedIds;
 
       try {
-        response = await this.llm.chat(plan.messages, this.chatOptions());
+        response = await this.llm.chat(plan.messages, this.chatOptions(signal));
       } catch (error: unknown) {
+        if (isCancelled(signal)) {
+          return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
+        }
         return {
           text: '', turns: turn, finishReason: 'error',
           error: error instanceof Error ? error.message : String(error),
@@ -130,10 +160,21 @@ export class AgentLoop {
         };
       }
 
-      for (const call of toolCalls) {
-        const message = await this.executeToolCall(call, turn, onEvent);
-        this.session.append(message);
+      for (let i = 0; i < toolCalls.length; i += 1) {
+        const call = toolCalls[i];
+        if (call === undefined) {continue;}
+        const outcome = await this.executeToolCall(call, turn, onEvent, signal);
+        this.session.append(outcome.message);
         toolCallsCount += 1;
+        // 取消打断了这批调用：剩余调用不补结果会破坏"调用-结果配对"的 wire 合法性，
+        // 逐个补同一段取消文案后再收场。
+        if (outcome.cancelled) {
+          for (const rest of toolCalls.slice(i + 1)) {
+            this.session.append(this.finishCancelledCall(rest, turn, Date.now(), onEvent).message);
+            toolCallsCount += 1;
+          }
+          return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
+        }
       }
     }
     return {
@@ -149,6 +190,7 @@ export class AgentLoop {
     onText: (delta: string) => void = () => {},
     maxTurns: number = this.defaultMaxTurns,
     onEvent?: AgentEventHandler,
+    signal?: AbortSignal,
   ): Promise<AgentRunResult> {
     this.session.append(createUserMessage(userInput));
 
@@ -158,6 +200,9 @@ export class AgentLoop {
     let lastFoldedIds: readonly string[] = [];
 
     for (let turn = 1; turn <= maxTurns; turn += 1) {
+      if (signal?.aborted === true) {
+        return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
+      }
       const llmStart = Date.now();
       let text = '';
       let finishReason: string | undefined;
@@ -168,7 +213,7 @@ export class AgentLoop {
       lastFoldedIds = plan.foldedIds;
 
       try {
-        const stream = this.llm.chatStream(plan.messages, this.chatOptions());
+        const stream = this.llm.chatStream(plan.messages, this.chatOptions(signal));
         for await (const chunk of stream) {
           if (chunk.type === 'text-delta') {
             text += chunk.delta;
@@ -188,6 +233,11 @@ export class AgentLoop {
           } else if (chunk.type === 'end') {finishReason = chunk.finishReason;}
         }
       } catch (error: unknown) {
+        if (isCancelled(signal)) {
+          // 流式半途取消：未成形的 assistant 不进窗口（历史里没有"半句话"可补配），
+          // user 消息孤立存在是合法形态。
+          return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
+        }
         return {
           text: '', turns: turn, finishReason: 'error',
           error: error instanceof Error ? error.message : String(error),
@@ -223,10 +273,19 @@ export class AgentLoop {
           ...(lastFoldedIds.length > 0 ? { folded: lastFoldedIds } : {}),
         };
       }
-      for (const call of toolCalls) {
-        const message = await this.executeToolCall(call, turn, onEvent);
-        this.session.append(message);
+      for (let i = 0; i < toolCalls.length; i += 1) {
+        const call = toolCalls[i];
+        if (call === undefined) {continue;}
+        const outcome = await this.executeToolCall(call, turn, onEvent, signal);
+        this.session.append(outcome.message);
         toolCallsCount += 1;
+        if (outcome.cancelled) {
+          for (const rest of toolCalls.slice(i + 1)) {
+            this.session.append(this.finishCancelledCall(rest, turn, Date.now(), onEvent).message);
+            toolCallsCount += 1;
+          }
+          return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
+        }
       }
     }
     return {
@@ -237,44 +296,118 @@ export class AgentLoop {
     };
   }
 
-  private chatOptions(): ChatOptions {
+  private chatOptions(signal?: AbortSignal): ChatOptions {
     return {
       ...(this.tools.length > 0 ? { tools: this.tools } : {}),
       ...(this.modelDefaults.temperature !== undefined ? { temperature: this.modelDefaults.temperature } : {}),
       ...(this.modelDefaults.topP !== undefined ? { topP: this.modelDefaults.topP } : {}),
       ...(this.modelDefaults.maxTokens !== undefined ? { maxTokens: this.modelDefaults.maxTokens } : {}),
+      ...(signal !== undefined ? { signal } : {}),
     };
   }
 
-  private async executeToolCall(call: ToolCall, turn: number, onEvent?: AgentEventHandler): Promise<Message> {
-    const tool = this.tools.find((candidate) => candidate.name === call.name);
+  /**
+   * 执行一次工具调用并把结局编成 tool 消息（返回值带 cancelled 供循环收场）。
+   * 三道出口共用一个 race：执行完成、挂钟截止、外部取消——后两者不依赖工具自觉，
+   * 循环的掌控力由此兜底；配合档见 types/tool.ts 的 ToolContext 说明。
+   */
+  private async executeToolCall(
+    call: ToolCall, turn: number, onEvent: AgentEventHandler | undefined, signal?: AbortSignal,
+  ): Promise<{ message: Message; cancelled: boolean }> {
     const start = Date.now();
     onEvent?.({ type: 'tool-start', turn, name: call.name, args: call.arguments });
 
+    const tool = this.tools.find((candidate) => candidate.name === call.name);
     if (tool === undefined) {
       // 回喂里提示模型改用可用工具，减少固执重试。
       const note = `Unknown tool "${call.name}". Available tools:${this.toolNames()}。请改用可用工具。`;
       onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: false, bytes: note.length, error: '未知工具' });
-      return createToolMessage(call.id, note, true);
+      return { message: createToolMessage(call.id, note, true), cancelled: false };
     }
 
-    try {
-      const result = await tool.execute(call.arguments, { sessionId: this.session.id });
-      // 失败回喂时附一句"停止重试"的提示，做文案级的止损。
-      if (result.ok) {
-        onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: true, bytes: result.data.length });
-        return createToolMessage(call.id, result.data, false);
-      }
-      const note = `Tool "${call.name}" failed:${result.error}。若反复失败，请改用其他方法或直接告知用户。`;
-      onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: false, bytes: result.error.length, error: result.error });
-      return createToolMessage(call.id, note, true);
-    } catch (error: unknown) {
-      const reason = error instanceof Error ? error.message : String(error);
-      const note = `Tool "${call.name}" threw:${reason}。请改用其他方法或直接告知用户。`;
-      onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: false, bytes: reason.length, error: reason });
-      return createToolMessage(call.id, note, true);
+    if (signal?.aborted === true) {
+      return this.finishCancelledCall(call, turn, start, onEvent);
     }
+
+    const timeoutMs = tool.timeoutMs ?? this.toolTimeoutMs;
+    const deadline = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
+    const inner = deadline !== undefined && signal !== undefined
+      ? AbortSignal.any([signal, deadline])
+      : signal ?? deadline;
+
+    const execution = tool.execute(call.arguments, { sessionId: this.session.id, ...(inner !== undefined ? { signal: inner } : {}) });
+    // 统一收敛成 settled：done/thrown 两态——契约上工具不该抛（预期内失败走 ok:false），
+    // 抛了视作 bug 但仍回喂不断循环。被放弃的迟到结果无处安放：settled 已把 rejection
+    // 收敛成正常 resolve，不会 unhandled；其副作用已发生的就是发生了（留痕档代价）。
+    const settled: Promise<CallOutcome> = execution
+      .then((result): CallOutcome => ({ kind: 'done', result }))
+      .catch((error: unknown): CallOutcome => ({ kind: 'thrown', reason: error instanceof Error ? error.message : String(error) }));
+
+    const aborters: Array<Promise<CallOutcome>> = [];
+    if (deadline !== undefined) {aborters.push(onAbortSignal(deadline).then(() => ({ kind: 'timeout', timeoutMs }) as CallOutcome));}
+    if (signal !== undefined) {aborters.push(onAbortSignal(signal).then(() => ({ kind: 'cancelled' }) as CallOutcome));}
+
+    const outcome: CallOutcome = aborters.length === 0
+      ? await settled
+      : await Promise.race([settled, ...aborters]);
+
+    if (outcome.kind === 'cancelled') {
+      return this.finishCancelledCall(call, turn, start, onEvent);
+    }
+    if (outcome.kind === 'timeout') {
+      const note = `Tool "${call.name}" timed out after ${outcome.timeoutMs}ms and was abandoned；若该动作有副作用，重试前先核对现状，勿盲目重发。`;
+      onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: false, bytes: note.length, error: '超时' });
+      return { message: createToolMessage(call.id, note, true), cancelled: false };
+    }
+    if (outcome.kind === 'thrown') {
+      const note = `Tool "${call.name}" threw:${outcome.reason}。请改用其他方法或直接告知用户。`;
+      onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: false, bytes: outcome.reason.length, error: outcome.reason });
+      return { message: createToolMessage(call.id, note, true), cancelled: false };
+    }
+
+    const result = outcome.result;
+    if (result.ok) {
+      onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: true, bytes: result.data.length });
+      return { message: createToolMessage(call.id, result.data, false), cancelled: false };
+    }
+    const note = `Tool "${call.name}" failed:${result.error}。若反复失败，请改用其他方法或直接告知用户。`;
+    onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: false, bytes: result.error.length, error: result.error });
+    return { message: createToolMessage(call.id, note, true), cancelled: false };
+  }
+
+  /** 取消档的统一文案：只含工具名，零时钟零随机——与 stub 同守确定性纪律。 */
+  private finishCancelledCall(
+    call: ToolCall, turn: number, start: number, onEvent?: AgentEventHandler,
+  ): { message: Message; cancelled: true } {
+    const note = `Tool "${call.name}" was cancelled by the user; no result was produced.`;
+    onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: false, bytes: note.length, error: '已取消' });
+    return { message: createToolMessage(call.id, note, true), cancelled: true };
+  }
+
+  private finishCancelled(
+    turn: number, usageTotal: TokenUsage | undefined, toolCallsCount: number, folded: readonly string[],
+  ): AgentRunResult {
+    return {
+      text: '', turns: turn, finishReason: 'cancelled', error: '已取消', toolCallsCount,
+      ...(usageTotal !== undefined ? { usage: usageTotal } : {}),
+      ...(folded.length > 0 ? { folded } : {}),
+    };
   }
 
   private toolNames(): string {return this.tools.map((tool) => tool.name).join(', ') || 'none';}
 }
+
+/** signal 的 promise 视图：已 abort 即立刻兑现，否则等 abort 事件。 */
+function onAbortSignal(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {return Promise.resolve();}
+  return new Promise((resolvePromise) => {
+    signal.addEventListener('abort', () => {resolvePromise();}, { once: true });
+  });
+}
+
+/**
+ * "外层是否已取消"的查询函数。必须是函数而不能就地读属性：轮首的
+ * `if (signal?.aborted === true) return` 会让类型检查把后续读点收窄成恒 false，
+ * 而 aborted 恰恰会在 await 之后改变——取消判定的生命力就在跨越 await 上。
+ */
+function isCancelled(signal?: AbortSignal): boolean {return signal?.aborted === true;}

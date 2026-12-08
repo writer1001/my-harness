@@ -12,7 +12,7 @@ import { truncateText } from '../../../utils/truncate.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { projectRoot } from '../../../utils/project-root.js';
 import { safeRelativeFilename, withinRoot } from '../support/path-safety.js';
-import { readCapped } from '../support/read-cap.js';
+import { readCapped, secretReadNote } from '../support/read-cap.js';
 import { parseToolArgs } from '../support/tool-args.js';
 
 const TEXT_ENCODINGS = ['utf-8', 'utf8', 'ascii', 'latin1', 'base64'] as const;
@@ -50,6 +50,8 @@ export class FileReadTool implements Tool {
 
     const loc = withinRoot(this.root, filename);
     if (!loc.ok) {return loc;}
+    const secret = secretReadNote(filename);
+    if (secret !== undefined) {return { ok: false, error: secret };}
 
     // 先 stat 预检体积再读：截断保护的是返回量，不是内存峰值。
     const capped = await readCapped(loc.target, this.maxFileBytes, '读取');

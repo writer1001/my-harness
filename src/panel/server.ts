@@ -146,9 +146,18 @@ async function route(
     running.add(key);
     writeLine(`panel: run 开始（${sessionId ?? `新会话/${profile ?? ctx.config.profile}`}）`);
     const start = Date.now();
+    // 客户端断开（关页/停转）→ 取消当轮：模型调用与配合的工具随即中断，trace 落已完成的
+    // 消息增量——历史不留"半轮"，只有"到此为止"。注意运行中的轮仍占着忙碌位直到收场。
+    const runAbort = new AbortController();
+    const onClose = (): void => { if (!res.writableFinished) {runAbort.abort();} };
+    res.once('close', onClose);
     try {
-      const { outcome } = await runTurn(ctx, { text, ...(sessionId !== undefined ? { sessionId } : {}), ...(profile !== undefined && profile !== '' ? { profile } : {}) });
+      const { outcome } = await runTurn(ctx, { text, ...(sessionId !== undefined ? { sessionId } : {}), ...(profile !== undefined && profile !== '' ? { profile } : {}) }, runAbort.signal);
       const secs = ((Date.now() - start) / 1000).toFixed(1);
+      if (runAbort.signal.aborted) {
+        writeLine(`panel: run 已取消（${secs}s，客户端断开）`);
+        return; // 回应方已不在，不再写任何字节
+      }
       if (!outcome.ok) {
         writeLine(`panel: run 失败（${secs}s）→ ${outcome.error}`);
         return html(res, 500, errorPage(500, `运行失败：${outcome.error}`));
@@ -158,6 +167,7 @@ async function route(
       res.end();
       return;
     } finally {
+      res.removeListener('close', onClose);
       running.delete(key);
     }
   }

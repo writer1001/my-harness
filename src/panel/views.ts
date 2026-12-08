@@ -85,6 +85,8 @@ tr:hover td{background:var(--card)}
 a{color:var(--teal)}
 .status{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
 .s-stop{background:var(--green)} .s-max_turns{background:var(--amber)} .s-error{background:var(--rose)} .s-{background:var(--mut)}
+/* 取消是用户意志不是事故：注脚色，不入警报谱 */
+.s-cancelled{background:var(--mut)}
 .toolbar{display:flex;gap:8px;align-items:center;margin:14px 0 22px;flex-wrap:wrap}
 button{background:var(--pill);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:5px 12px;font-size:13px;cursor:pointer}
 button:hover{border-color:var(--teal)}
@@ -176,7 +178,7 @@ export function sessionsPage(
   profiles: readonly string[], defaultProfile: string, link: (p: number) => string,
 ): string {
   const statusOptions: Array<[string, string]> = [
-    ['stop', '✓ 收敛'], ['max_turns', '⚠ 轮次上限'], ['error', '✗ 失败'],
+    ['stop', '✓ 收敛'], ['max_turns', '⚠ 轮次上限'], ['error', '✗ 失败'], ['cancelled', '⊘ 已取消'],
   ];
   const facets = view.facets ?? {};
   const rows = view.rows.map((s) => {
@@ -344,6 +346,7 @@ ${num('defaults.temperature', 'temperature', view.defaults.temperature, 'min="0"
 ${num('defaults.topP', 'topP', view.defaults.topP, 'min="0" step="0.05"')}
 ${num('defaults.maxTokens', 'maxTokens', view.defaults.maxTokens, 'min="1" step="1"')}
 ${num('defaults.toolFreshTurns', '折叠保留轮数', view.defaults.toolFreshTurns, 'min="0" step="1"')}
+${num('defaults.toolTimeoutMs', '工具截止(ms)', view.defaults.toolTimeoutMs, 'min="0" step="1000"')}
 </div>
 <h2>爬取与行为（crawl / trace / profile）</h2>
 <div class="settings">

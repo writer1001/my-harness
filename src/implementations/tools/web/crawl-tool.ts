@@ -13,6 +13,7 @@ import type { JSONSchema, Tool, ToolContext, ToolResult } from '../../../types/i
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { truncateText } from '../../../utils/truncate.js';
 import { parseToolArgs } from '../support/tool-args.js';
+import { deadlineSignal } from '../support/safe-fetch.js';
 import { MAX_API_BODY, MAX_ERROR_DETAIL, readCappedText } from '../support/safe-body.js';
 
 /** 每页正文注入模型的最大字符数；整站结果靠它约束总 token 规模。 */
@@ -68,11 +69,13 @@ export class CrawlTool implements Tool {
       throw new Error('配置错误：web-crawl 需要 search.apiKey（Tavily，与 web-search 共用）');
     }
     this.apiKey = options.apiKey;
-    this.timeoutMs = options.timeoutMs ?? 90_000;
+    // 本值即 Tool.execute 的挂钟截止（Tool 契约）；内部 fetch 信号用同值——先到期的是
+    // 带错误文案的 fetch abort，编排层 race 只做"工具不自律"时的兜底。
+    this.timeoutMs = options.timeoutMs ?? 120_000;
     this.doFetch = options.fetchImpl ?? fetch;
   }
 
-  async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {
+  async execute(args: unknown, context: ToolContext): Promise<ToolResult> {
     const parsed = parseToolArgs(crawlParameters, args);
     if (!parsed.ok) {return parsed;}
     const { url, mode, max_depth = 1, limit = 20, select_paths, exclude_paths, instructions } = parsed.data;
@@ -91,7 +94,7 @@ export class CrawlTool implements Tool {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.apiKey}` },
         body,
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: deadlineSignal(this.timeoutMs, context.signal),
       });
 
       if (!response.ok) {

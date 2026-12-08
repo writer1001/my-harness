@@ -18,10 +18,13 @@ import { projectRoot } from '../../../utils/project-root.js';
 import { findExistingDownload, appendManifest } from '../support/manifest.js';
 import { classifyKind, planOutputPath, sanitizeJob } from '../support/output-layout.js';
 import { safeRelativeFilename, withinRoot } from '../support/path-safety.js';
-import { FetchPolicyError, safeFetch } from '../support/safe-fetch.js';
+import { FetchPolicyError, deadlineSignal, safeFetch } from '../support/safe-fetch.js';
 import { AGENT_UA, RobotsCache } from '../support/robots.js';
 import { formatBytes } from '../../../utils/format.js';
 import { parseToolArgs } from '../support/tool-args.js';
+
+/** 复用命中的回报前缀：bulk-fetch 据此结构化归类，不再靠文案子串搜索（跨文件契约同处定义）。 */
+export const REUSE_NOTICE_PREFIX = '已下过，复用现有文件';
 
 export const fileDownloadParameters = z.object({
   url: z.string().describe('待下载的绝对 http(s) 直链 URL（如 .mp3/.mp4/.pdf/.zip 的资源地址）'),
@@ -50,7 +53,8 @@ export class FileDownloadTool implements Tool {
     '下载直链文件（音频/视频/文档/压缩包等），按类型自动归入 output/<类型>/；批量任务传 job '
     + '聚到 output/jobs/<任务>/<类型>/。带大小上限；同一 URL 重复下载会被复用；HTML 会被拒绝。';
   readonly parameters: JSONSchema = zodSchemaToToolParameters(fileDownloadParameters);
-  readonly timeoutMs: number;
+  readonly timeoutMs: number;        // 单次 execute 挂钟截止（Tool 契约）：请求 + 写盘余量
+  readonly requestTimeoutMs: number; // 网络阶段截止（装配项 timeoutMs）
 
   private readonly root: string;
   private readonly doFetch: typeof fetch;
@@ -59,7 +63,9 @@ export class FileDownloadTool implements Tool {
 
   constructor(options: FileDownloadToolOptions = {}) {
     this.root = resolve(options.root ?? projectRoot());
-    this.timeoutMs = options.timeoutMs ?? 300_000;
+    // Tool.timeoutMs：请求截止 + 流式写盘/记账余量（写盘本身不设挂钟，逐块有取消检查）。
+    this.timeoutMs = (options.timeoutMs ?? 300_000) + 60_000;
+    this.requestTimeoutMs = options.timeoutMs ?? 300_000;
     this.doFetch = options.fetchImpl ?? fetch;
     this.robotsDefault = options.robotsDefault ?? 'respect';
     this.robots = new RobotsCache({ fetchImpl: this.doFetch });
@@ -93,7 +99,7 @@ export class FileDownloadTool implements Tool {
       const existing = await findExistingDownload(this.root, url);
       if (existing !== undefined) {
         const bytes = (await stat(resolve(this.root, existing.path)).catch(() => undefined))?.size ?? 0;
-        return { ok: true, data: `已下过，复用现有文件 → ${existing.path}（${formatBytes(bytes)}；如需重下传 overwrite=true）` };
+        return { ok: true, data: `${REUSE_NOTICE_PREFIX} → ${existing.path}（${formatBytes(bytes)}；如需重下传 overwrite=true）` };
       }
     }
 
@@ -103,7 +109,7 @@ export class FileDownloadTool implements Tool {
       response = await safeFetch(url, {
         method: 'GET',
         headers: { 'User-Agent': AGENT_UA, Accept: '*/*' },
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: deadlineSignal(this.requestTimeoutMs, context.signal),
       }, this.doFetch);
     } catch (error: unknown) {
       if (error instanceof FetchPolicyError) {
@@ -144,6 +150,14 @@ export class FileDownloadTool implements Tool {
         const { done, value } = await reader.read();
         if (done) {break;}
         if (value === undefined) {continue;}
+        // 运行级取消：中断流读并清半成品——与超限中断走同一套善后。
+        if (context.signal?.aborted === true) {
+          await reader.cancel().catch(() => {});
+          await handle.close();
+          handle = undefined;
+          await rm(target, { force: true }).catch(() => {});
+          return { ok: false, error: '下载已取消（用户中断），半成品已清理' };
+        }
         written += value.byteLength;
         if (written > maxBytes) {
           await reader.cancel();

@@ -35,8 +35,12 @@ export interface JSONSchema {
 export interface ToolContext {
   //该调用所属对话的标识符。
   readonly sessionId: string;
-  // 可选的进程级取消信号，只由外部（如Ctrl+C）触发
-  // 工具实例是被对话复用的，每次调用都会重置截止时间
+  /**
+   * 本次调用的取消信号，由编排层组合而成：运行级取消源（Ctrl+C、面板断连、
+   * 将来父任务取消子任务）叠加单次调用的挂钟截止。工具不读它也能被循环兑底
+   * （race 会放弃迟到的执行），但读了就能真正停下网络流与外部进程——能接尽接。
+   * 工具实例跨调用复用，绝不得把这里的信号存成实例字段。
+   */
   readonly signal?: AbortSignal;
 }
 
@@ -77,7 +81,9 @@ export interface Tool<TData extends string = string> {
    * 应用于 *单次* `execute` 调用的挂钟截止时间（毫秒）。
    *
    * 每次执行都从这个值派生自己的截止时间，因此限制是每次调用的，而不是每个实例的。
-   * 省略则无限制运行。
+   * 强制点在编排层：超时后循环立即回喂超时错误继续运转，不依赖工具自觉；省略则
+   * 退回装配注入的全局缺省（config defaults.toolTimeoutMs），两者皆无则无限制运行。
+   * 长耗时工具（批量、外部下载器）应显式声明高于缺省值，否则会被全局兜底误杀。
    */
   readonly timeoutMs?: number;
   /** 使用模型提供的、原始的、不可信的参数执行工具。 */

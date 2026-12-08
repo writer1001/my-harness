@@ -18,7 +18,7 @@ const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'coverage
 export const searchFileParameters = z.object({
   query: z.string().min(1).describe('文件名包含的字符串，忽略大小写'),
   path: z.string().optional().describe('搜索根目录（相对项目根，"." 或省略 = 项目根）'),
-  maxResults: z.number().int().min(1).max(100).default(20).optional().describe('最多返回条数，默认 20'),
+  max_results: z.number().int().min(1).max(100).default(20).optional().describe('最多返回条数，默认 20'),
 });
 
 export type SearchFileArgs = z.infer<typeof searchFileParameters>;
@@ -42,7 +42,7 @@ export class SearchFileTool implements Tool {
   async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {
     const parsed = parseToolArgs(searchFileParameters, args);
     if (!parsed.ok) {return parsed;}
-    const { query, path, maxResults = 20 } = parsed.data;
+    const { query, path, max_results: maxResults = 20 } = parsed.data;
     // 第二道护栏：搜索起点必须在项目根内；目录参数允许 "."。
     const loc = withinRootDir(this.root, path);
     if (!loc.ok) {return loc;}

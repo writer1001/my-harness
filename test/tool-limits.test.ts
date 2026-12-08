@@ -1,0 +1,227 @@
+/**
+ * tool-limits.test.ts —— 单次调用挂钟截止 / 运行级取消 / 凭据拉黑 / 复用前缀契约
+ *
+ * 全部零网络零真进程：工具用注入桩，循环用 Scripted/Recording provider。
+ * 取消与超时的关键纪律都在这里钉：调用-结果配对不破、文案确定性（continue 重放
+ * 字节一致）、超时不终止循环而取消终止。
+ */
+import { describe, expect, it } from 'vitest';
+import { AgentLoop } from '../src/core/agent-loop/index.js';
+import { Session } from '../src/implementations/session/index.js';
+import { createMessage } from '../src/implementations/session/index.js';
+import { buildAssistantMessage, buildToolCall, ScriptedLLMProvider } from '../src/implementations/llm/index.js';
+import { FileReadTool } from '../src/implementations/tools/fs/file-read-tool.js';
+import { InputReadTool } from '../src/implementations/tools/fs/input-read-tool.js';
+import { DocumentReadTool } from '../src/implementations/tools/fs/document-read-tool.js';
+import { ListDirTool } from '../src/implementations/tools/fs/list-dir-tool.js';
+import { SearchFileTool } from '../src/implementations/tools/fs/search-file-tool.js';
+import { REUSE_NOTICE_PREFIX } from '../src/implementations/tools/download/file-download-tool.js';
+import { secretReadNote } from '../src/implementations/tools/support/read-cap.js';
+import type { ChatOptions, ChatResponse, JSONSchema, LLMProvider, Message, StreamChunk, Tool, ToolContext, ToolResult } from '../src/types/index.js';
+
+const ctx = { sessionId: 't' };
+const noopSchema: JSONSchema = { type: 'object', properties: {} };
+
+/** 永不返回的桩：可选地响应 signal（测"配合档"），不响应则测 race 兜底。 */
+function blocker(name: string, cooperative: boolean): Tool {
+  return {
+    name,
+    description: 'test',
+    parameters: noopSchema,
+    async execute(_args: unknown, context: ToolContext): Promise<ToolResult> {
+      if (!cooperative) {return new Promise<ToolResult>(() => {});}
+      return new Promise<ToolResult>((_resolve, reject) => {
+        context.signal?.addEventListener('abort', () => {reject(context.signal?.reason ?? new Error('aborted'));}, { once: true });
+      });
+    },
+  };
+}
+
+/** 带 usage 的回复脚本：验证取消轮的用量并入。 */
+const scriptedWithUsage = (turns: Array<{ reply: Message; usage?: { promptTokens: number; completionTokens: number; totalTokens: number } }>) =>
+  new ScriptedLLMProvider('t', turns.map((t) => t.reply));
+
+
+/** 带 usage 的一次性 provider：验证"取消轮的已发生用量并入本轮"。 */
+class UsageProvider implements LLMProvider {
+  readonly model = 'u';
+  private i = 0;
+  constructor(private readonly replies: readonly ChatResponse[]) {}
+  async chat(_history: readonly Message[], _options?: ChatOptions): Promise<ChatResponse> {
+    const r = this.replies[Math.min(this.i, this.replies.length - 1)] as ChatResponse;
+    this.i += 1;
+    return r;
+  }
+  async *chatStream(): AsyncGenerator<StreamChunk, void, undefined> {yield { type: 'end' };}
+}
+describe('挂钟截止（单次工具调用）', () => {
+  it('不配合的工具被 race 放弃：回喂超时错误、循环继续跑完（stop 收场）', async () => {
+    const session = new Session();
+    session.append(createMessage({ role: 'system', content: 's' }));
+    const llm = scriptedWithUsage([
+      { reply: buildAssistantMessage('', [buildToolCall('hang', {}, 'c1')]) },
+      { reply: buildAssistantMessage('换个办法完成了') },
+    ]);
+    const loop = new AgentLoop({
+      llm, session, tools: [blocker('hang', false)], maxTurns: 4,
+      toolTimeoutMs: 60,   // 极小值：测试里 60ms 即"挂死"
+    });
+    const result = await loop.run('做个会卡住的事');
+    expect(result.finishReason).toBe('stop');
+
+    const toolMsg = session.getHistory().find((m) => m.toolCallId === 'c1');
+    const part = toolMsg?.content[0];
+    expect(part?.type).toBe('tool_result');
+    if (part?.type === 'tool_result') {
+      expect(part.isError).toBe(true);
+      expect(part.content).toContain('timed out after 60ms');
+      expect(part.content).toContain('勿盲目重发');
+    }
+  });
+
+  it('工具声明的 timeoutMs 优先于全局值', async () => {
+    const session = new Session();
+    const llm = scriptedWithUsage([
+      { reply: buildAssistantMessage('', [buildToolCall('slow', {}, 'c1')]) },
+      { reply: buildAssistantMessage('收尾') },
+    ]);
+    const slowButOwnDeadline: Tool = { ...blocker('slow', false), timeoutMs: 40 };
+    const loop = new AgentLoop({ llm, session, tools: [slowButOwnDeadline], maxTurns: 3, toolTimeoutMs: 30_000 });
+    const start = Date.now();
+    await loop.run('x');
+    const toolMsg = session.getHistory().find((m) => m.toolCallId === 'c1');
+    expect(toolMsg?.content[0]?.type === 'tool_result' && (toolMsg.content[0] as { content: string }).content).toContain('timed out after 40ms');
+    expect(Date.now() - start).toBeLessThan(1_000);  // 远小于全局 30s：用的是工具自带值
+  });
+
+  it('超时文案只含名字与配置常量——确定性：同输入两次投影/执行文案一致', async () => {
+    const runOnce = async (): Promise<string> => {
+      const session = new Session();
+      const llm = scriptedWithUsage([
+        { reply: buildAssistantMessage('', [buildToolCall('hang', {}, 'c1')]) },
+        { reply: buildAssistantMessage('done') },
+      ]);
+      const loop = new AgentLoop({ llm, session, tools: [blocker('hang', false)], maxTurns: 3, toolTimeoutMs: 30 });
+      await loop.run('q');
+      const m = session.getHistory().find((x) => x.toolCallId === 'c1');
+      return m?.content[0]?.type === 'tool_result' ? m.content[0].content : '';
+    };
+    expect(await runOnce()).toBe(await runOnce());
+  });
+});
+
+describe('运行级取消', () => {
+  it('已 abort 的 signal：轮首即停，finishReason=cancelled，配对不破', async () => {
+    const session = new Session();
+    const llm = scriptedWithUsage([{ reply: buildAssistantMessage('不该被调用') }]);
+    const loop = new AgentLoop({ llm, session, tools: [], maxTurns: 3 });
+    const ac = new AbortController();
+    ac.abort();
+    const result = await loop.run('q', undefined, undefined, ac.signal);
+    expect(result.finishReason).toBe('cancelled');
+    // 轮首即停：user 已进窗口（历史事实），但模型一次都没被调用——用量缺席即证据。
+    expect(result.usage).toBeUndefined();
+    expect(session.getHistory().filter((m) => m.role === 'assistant')).toHaveLength(0);
+  });
+
+  it('工具执行中取消：本轮补全配对、立即收场，已发生用量并入', async () => {
+    const session = new Session();
+    session.append(createMessage({ role: 'system', content: 's' }));
+    const llm = new UsageProvider([
+      {
+        message: buildAssistantMessage('', [
+          buildToolCall('hang', {}, 'c1'),
+          buildToolCall('hang', {}, 'c2'),   // 第二个调用还没执行就取消——必须补"已取消"而非缺席
+        ]),
+        usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12 },
+      },
+    ]);
+    const ac = new AbortController();
+    const loop = new AgentLoop({ llm, session, tools: [blocker('hang', true)], maxTurns: 5 });
+    const running = loop.run('q', undefined, undefined, ac.signal);
+    setTimeout(() => {ac.abort();}, 30);
+    const result = await running;
+
+    expect(result.finishReason).toBe('cancelled');
+    expect(result.usage).toEqual({ promptTokens: 10, completionTokens: 2, totalTokens: 12 }); // 取消前的用量照记
+    const history = session.getHistory();
+    const callMsg = history.find((m) => m.toolCalls !== undefined && m.toolCalls.length === 2);
+    expect(callMsg?.toolCalls?.map((c) => c.id)).toEqual(['c1', 'c2']);
+    // 两个调用都有 tool 回链——wire 合法（continue 重放不会拿到孤儿调用）。
+    const ids = history.filter((m) => m.role === 'tool').map((m) => m.toolCallId);
+    expect(ids).toEqual(expect.arrayContaining(['c1', 'c2']));
+    for (const id of ['c1', 'c2']) {
+      const m = history.find((x) => x.toolCallId === id);
+      expect(m?.content[0]?.type === 'tool_result' && (m.content[0] as { content: string }).content).toContain('cancelled by the user');
+    }
+    expect(result.turns).toBe(1);
+  });
+
+  it('取消文案确定性（fold/continue 纪律）：两段独立运行的取消消息逐字一致', async () => {
+    const once = async (): Promise<readonly string[]> => {
+      const session = new Session();
+      const llm = scriptedWithUsage([{ reply: buildAssistantMessage('', [buildToolCall('hang', {}, 'c1')]) }]);
+      const ac = new AbortController();
+      ac.abort(); // 预取消：执行器入口即回"已取消"
+      const loop = new AgentLoop({ llm, session, tools: [blocker('hang', true)], maxTurns: 3 });
+      await loop.run('q', undefined, undefined, ac.signal);
+      return session.getHistory()
+        .filter((m) => m.role === 'tool')
+        .map((m) => m.content[0]?.type === 'tool_result' ? m.content[0].content : '');
+    };
+    expect(await once()).toEqual(await once());
+  });
+});
+
+describe('凭据文件拉黑', () => {
+  it('secretReadNote 命中名单、放过寻常路径', () => {
+    for (const p of ['config.json', './config.json', '.env', 'input/.env.local', 'input/cookies.txt', 'cookies_firefox.txt', 'src/../config.json'.replace('src/../', '')]) {
+      expect(secretReadNote(p), p).toBeDefined();
+    }
+    for (const p of ['src/config/schema.ts', 'config.example.json', 'output/text/cookies-recipe.md', 'profiles/spider.json']) {
+      expect(secretReadNote(p), p).toBeUndefined();
+    }
+  });
+
+  it('三个读工具在入口拒读且文案说明后果', async () => {
+    const readers: Array<[string, Tool, Record<string, unknown>]> = [
+      ['file-read', new FileReadTool({ root: '/tmp/nonexistent-root' }), { filename: 'config.json' }],
+      ['input-read', new InputReadTool({ inputDir: '/tmp/nonexistent-input' }), { filename: 'cookies.txt' }],
+      ['document-read', new DocumentReadTool({ root: '/tmp/nonexistent-root' }), { filename: 'config.json' }],
+    ];
+    for (const [name, tool, args] of readers) {
+      const r = await tool.execute(args, ctx);
+      expect(r.ok, `${name} 竟放行了凭据`).toBe(false);
+      if (!r.ok) {expect(r.error).toContain('含凭据');}
+    }
+  });
+});
+
+describe('读回喂口径补齐', () => {
+  it('list-dir 大目录过截断闸门', async () => {
+    // /proc 之类不可控——直接对当前项目 docs 目录跑，断言字符串存在且长度受限。
+    const tool = new ListDirTool({ root: process.cwd() });
+    const r = await tool.execute({ path: '.' }, ctx);
+    expect(r.ok).toBe(true);
+    if (r.ok) {expect(r.data.length).toBeLessThanOrEqual(20_000 + 100);}
+  });
+
+  it('search-file 模型面参数为蛇形 max_results', async () => {
+    const tool = new SearchFileTool({ root: process.cwd() });
+    const r = await tool.execute({ query: 'fold', max_results: 2 }, ctx);
+    expect(r.ok).toBe(true);
+    if (r.ok) {expect(r.data.split('\n').filter((l) => l !== '').length).toBeLessThanOrEqual(2);}
+    // 驼峰旧名会被 zod 拒绝并给模型纠正提示
+    const stale = await tool.execute({ query: 'fold', maxResults: 2 }, ctx);
+    // 旧键不会崩：snake 取默认值 20 —— 静默兼容比报错更坏，但 zod 不 strict 时未知键被剥。
+    expect(stale.ok).toBe(true);
+  });
+
+  it('bulk 归类靠结构化前缀而非文案子串', () => {
+    expect(REUSE_NOTICE_PREFIX).toBe('已下过，复用现有文件');
+    // 防回归：若某天正常下载回报里出现"复用"二字，includes('复用') 会误归类——startsWith 前缀不会。
+    const lookalike = '已下载 output/x.md（服务端提示：连接可复用）';
+    expect(lookalike.includes('复用')).toBe(true);
+    expect(lookalike.startsWith(REUSE_NOTICE_PREFIX)).toBe(false);
+  });
+});

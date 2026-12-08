@@ -11,7 +11,7 @@ import { truncateText } from '../../../utils/truncate.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { projectRoot } from '../../../utils/project-root.js';
 import { resolveWithin, safeRelativeFilename } from '../support/path-safety.js';
-import { readCapped } from '../support/read-cap.js';
+import { readCapped, secretReadNote } from '../support/read-cap.js';
 import { parseToolArgs } from '../support/tool-args.js';
 
 const TEXT_ENCODINGS = ['utf-8', 'utf8', 'ascii', 'latin1', 'base64'] as const;
@@ -53,6 +53,9 @@ export class InputReadTool implements Tool {
     if (target === undefined) {
       return { ok: false, error: `Invalid arguments: "${filename}" escapes the input directory` };
     }
+    // 素材目录里也可能混进登录态（cookies.txt）：同样拉黑。
+    const secret = secretReadNote(filename);
+    if (secret !== undefined) {return { ok: false, error: secret };}
 
     const capped = await readCapped(target, this.maxFileBytes, '读取');
     if (!capped.ok) {return capped;}

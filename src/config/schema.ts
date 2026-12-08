@@ -54,6 +54,10 @@ export const userConfigSchema = z.object({
     // 折叠投影：发送时保留全文的最近工具轮数；0=关闭（旧行为：工具结果永久全文驻留）。
     toolFreshTurns: z.number().int().min(0).default(1)
       .describe('缺省 1：只保最近一轮工具结果全文，更早的折叠为 stub（确定性重算，史实仍存全量）'),
+    // 单次工具调用的挂钟截止（毫秒）：超时回喂错误继续循环，不依赖工具自觉；
+    // 工具自带 timeoutMs 优先于本值，长任务工具（批量/外部下载器）靠那层声明豁免。
+    toolTimeoutMs: z.number().int().min(0).default(600_000)
+      .describe('缺省 10 分钟；0=不限（不推荐：一个卡死的外部动作会拖住整轮）'),
   }),
   search: z.object({
     apiKey: z.string().min(1).describe('检索 API Key（Tavily；免费额度见 tavily.com）'),

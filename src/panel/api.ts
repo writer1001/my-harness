@@ -573,10 +573,10 @@ function collectViewer(): TurnViewer & { readonly notes: readonly string[] } {
 /**
  * 跑一轮任务 = `dsh prompt` / `dsh continue` 的网页等价：现场装配 runtime → runAndRecord → 丢弃。
  * 不持长驻会话态——史实在 trace，每轮重放（continue 同源路径），面板与 CLI 永远一致。
- * 同会话并发双跑由路由层的忙碌集拦截（这里不管）。
+ * 同会话并发双跑由路由层的忙碌集拦截（这里不管）；signal 来自请求断开，用户关页即弃本轮。
  */
 export async function runTurn(
-  ctx: PanelContext, o: { sessionId?: string; profile?: string; text: string },
+  ctx: PanelContext, o: { sessionId?: string; profile?: string; text: string }, signal?: AbortSignal,
 ): Promise<{ outcome: RunOutcome; notes: readonly string[] }> {
   const viewer = collectViewer();
   try {
@@ -586,9 +586,12 @@ export async function runTurn(
       ...(ctx.llm !== undefined ? { llm: ctx.llm } : {}),
       ...(ctx.presetDir !== undefined ? { presetDir: ctx.presetDir } : {}),
     });
-    const result = await runAndRecord(runtime, o.text, viewer);
+    const result = await runAndRecord(runtime, o.text, viewer, undefined, signal);
     if (result.finishReason === 'error') {
       return { outcome: { ok: false, error: result.error ?? '运行失败（见 trace）' }, notes: viewer.notes };
+    }
+    if (result.finishReason === 'cancelled') {
+      return { outcome: { ok: false, error: '本轮被取消（客户端已断开）' }, notes: viewer.notes };
     }
     return { outcome: { ok: true, sessionId: runtime.session.id }, notes: viewer.notes };
   } catch (error: unknown) {
@@ -639,7 +642,7 @@ export interface ProviderView {
 
 export interface ConfigView {
   readonly providers: readonly ProviderView[];
-  readonly defaults: { maxTurns: number; temperature: number; topP: number; maxTokens: number; toolFreshTurns: number };
+  readonly defaults: { maxTurns: number; temperature: number; topP: number; maxTokens: number; toolFreshTurns: number; toolTimeoutMs: number };
   readonly crawl: { robots: string; cookiesPath: string };
   readonly trace: { autoTitle: boolean };
   readonly cache: CacheSettingsView;
@@ -685,6 +688,7 @@ export async function configView(ctx: PanelContext): Promise<ConfigView> {
       maxTurns: num(rd['maxTurns'], d.maxTurns), temperature: num(rd['temperature'], d.temperature),
       topP: num(rd['topP'], d.topP), maxTokens: num(rd['maxTokens'], d.maxTokens),
       toolFreshTurns: num(rd['toolFreshTurns'], d.toolFreshTurns),
+      toolTimeoutMs: num(rd['toolTimeoutMs'], d.toolTimeoutMs),
     },
     crawl: {
       robots: typeof rcr['robots'] === 'string' ? rcr['robots'] : ctx.config.crawlRobots,
@@ -729,6 +733,7 @@ const FIELD_RULES: Readonly<Record<string, Validator>> = {
   'defaults.topP': float(0, 'topP'),
   'defaults.maxTokens': int(1, 'maxTokens'),
   'defaults.toolFreshTurns': int(0, 'toolFreshTurns'),
+  'defaults.toolTimeoutMs': int(0, 'toolTimeoutMs'),
   'crawl.robots': oneOf('respect', 'ignore'),
   'crawl.cookiesPath': text(false, 'cookiesPath'),
   'trace.autoTitle': bool,

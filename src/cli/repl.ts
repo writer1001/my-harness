@@ -9,6 +9,7 @@ import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import { renderWelcome } from './banner.js';
 import { createAnswerRenderer } from './answer.js';
+import { withInterrupt } from './interrupt.js';
 import { createTurnViewer } from './turn-view.js';
 import { runAndRecord, type BuiltRuntime } from '../app/runtime.js';
 import { startSpinner, stopSpinner, stdoutStyle, writeAnswer } from '../utils/logger.js';
@@ -18,12 +19,17 @@ import { renderMarkdown } from '../utils/markdown.js';
 export async function runPrompt(runtime: BuiltRuntime, text: string): Promise<void> {
   const viewer = createTurnViewer();
   const start = Date.now();
-  const result = await runAndRecord(runtime, text, viewer);
+  const result = await withInterrupt((signal) => runAndRecord(runtime, text, viewer, undefined, signal));
   viewer.finish(result, Date.now() - start);
 
   if (result.finishReason === 'error') {
     // 失败详情已由 viewer 总结行（stderr）播报；这里只定退出码。
     process.exitCode = 1;
+    return;
+  }
+  if (result.finishReason === 'cancelled') {
+    // 取消收场：历史已补配对并落账，无正文可渲染，退出码区别于失败。
+    process.exitCode = 130;
     return;
   }
   writeAnswer(renderMarkdown(result.text));
@@ -56,7 +62,7 @@ export async function runRepl(runtime: BuiltRuntime): Promise<void> {
       const viewer = createTurnViewer(renderer.ensureBreak);
       const turnStart = Date.now();
       startSpinner('处理中 …');
-      const result = await runAndRecord(runtime, input, viewer, renderer.onText);
+      const result = await withInterrupt((signal) => runAndRecord(runtime, input, viewer, renderer.onText, signal));
       stopSpinner();
 
       renderer.finish();

@@ -20,7 +20,7 @@ import { truncateText } from '../../../utils/truncate.js';
 import { parseToolArgs } from '../support/tool-args.js';
 import { MAX_TEXT_BODY, readCappedText } from '../support/safe-body.js';
 import { extractReadableText } from './fetch-tool.js';
-import { FetchPolicyError, safeFetch } from '../support/safe-fetch.js';
+import { FetchPolicyError, deadlineSignal, safeFetch } from '../support/safe-fetch.js';
 import { AGENT_UA, RobotsCache } from '../support/robots.js';
 import { isCacheableContentType, ResponseCache } from '../../cache/index.js';
 import { sleep } from '../../../utils/sleep.js';
@@ -78,8 +78,9 @@ export class SiteCrawlTool implements Tool {
     + 'respect 时遵守 robots）。结果每页截断返回。付费替代 web-crawl 更快更省，二者选一。';
   readonly parameters: JSONSchema = zodSchemaToToolParameters(siteCrawlParameters);
 
-  /** 整轮爬取的时间预算（非 Tool.timeoutMs：那是"单次调用截止"语义，这里是循环总预算）。 */
+  /** 整轮爬取的时间预算（单次 execute 的挂钟截止 = 本预算 + 收尾余量）。 */
   private readonly budgetMs: number;
+  readonly timeoutMs: number;
   private readonly robotsDefault: RobotsPolicyMode;
   private readonly allowPrivate: boolean;
   private readonly doFetch: typeof fetch;
@@ -88,6 +89,7 @@ export class SiteCrawlTool implements Tool {
 
   constructor(options: SiteCrawlToolOptions = {}) {
     this.budgetMs = options.timeoutMs ?? 120_000;
+    this.timeoutMs = this.budgetMs + 60_000;   // 留收尾与回喂余量，让预算自己先说话
     this.robotsDefault = options.robotsDefault ?? 'respect';
     this.allowPrivate = options.allowPrivate ?? false;
     this.doFetch = options.fetchImpl ?? fetch;
@@ -95,7 +97,7 @@ export class SiteCrawlTool implements Tool {
     this.cache = options.cache;
   }
 
-  async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {
+  async execute(args: unknown, context: ToolContext): Promise<ToolResult> {
     const parsed = parseToolArgs(siteCrawlParameters, args);
     if (!parsed.ok) {return parsed;}
     const { url, max_depth = 1, max_breadth = 10, limit = 20, same_origin = true,
@@ -148,7 +150,7 @@ export class SiteCrawlTool implements Tool {
         response = await safeFetch(item.url, {
           method: 'GET',
           headers: { 'User-Agent': AGENT_UA, Accept: 'text/html' },
-          signal: AbortSignal.timeout(Math.min(30_000, Math.max(1_000, deadline - Date.now()))),
+          signal: deadlineSignal(Math.min(30_000, Math.max(1_000, deadline - Date.now())), context.signal),
         }, this.doFetch, 5, this.allowPrivate);
         lastHitAt.set(new URL(item.url).origin, Date.now());
       } catch (error: unknown) {

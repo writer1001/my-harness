@@ -124,6 +124,15 @@ describe('loadConfig', () => {
     expect(off.defaults.toolFreshTurns).toBe(0);
   });
 
+  it('defaults.toolTimeoutMs：省略=600000（十分钟兜底）；显式 0=不限', async () => {
+    const bare = await loadConfig(await writeConfig(FULL));
+    expect(bare.defaults.toolTimeoutMs).toBe(600_000);
+    const off = await loadConfig(await writeConfig({
+      ...FULL, defaults: { ...FULL.defaults, toolTimeoutMs: 0 },
+    }));
+    expect(off.defaults.toolTimeoutMs).toBe(0);
+  });
+
   it('cache 块：省略=开启且取默认；enabled=false 则关', async () => {
     const bare = await loadConfig(await writeConfig(FULL));
     expect(bare.cache).toMatchObject({ enabled: true, ttlMs: 6 * 3_600_000, maxEntries: 500, maxBytes: 64 * 1024 * 1024 });

@@ -39,6 +39,8 @@ export class ShellTool implements Tool {
   private readonly executor: CommandExecutor;
   private readonly defaultCwd: string;
   private readonly maxOutputChars: number;
+  /** Tool 契约截止：参数 timeout_ms 上限 300s + 强杀与回喂余量；不靠它兜底，进程层自己先杀。 */
+  readonly timeoutMs = 360_000;
 
   constructor(options: ShellToolOptions) {
     this.executor = options.executor;
@@ -46,7 +48,7 @@ export class ShellTool implements Tool {
     this.maxOutputChars = options.maxOutputChars ?? 20_000;
   }
 
-  async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {
+  async execute(args: unknown, context: ToolContext): Promise<ToolResult> {
     const parsed = parseToolArgs(shellParameters, args);
     if (!parsed.ok) {return parsed;}
     const { command, cwd, timeout_ms = 30_000 } = parsed.data;
@@ -59,6 +61,7 @@ export class ShellTool implements Tool {
       const result = await this.executor.execute(command, {
         cwd: loc.target,
         timeoutMs: timeout_ms,
+        ...(context.signal !== undefined ? { signal: context.signal } : {}),
       });
       return { ok: true, data: formatResult(result, this.maxOutputChars) };
     } catch (error: unknown) {
@@ -70,7 +73,7 @@ export class ShellTool implements Tool {
 
 function formatResult(result: CommandResult, maxChars: number): string {
   const lines = [
-    `exit code: ${result.exitCode}${result.timedOut ? '（超时）' : ''}`,
+    `exit code: ${result.exitCode}${result.timedOut ? '（超时）' : ''}${result.aborted === true ? '（已取消）' : ''}`,
     `stdout:\n${truncateText(result.stdout.trimEnd(), maxChars)}`,
   ];
   if (result.stderr !== '') {

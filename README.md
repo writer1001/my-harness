@@ -34,7 +34,8 @@ pnpm exec playwright install chromium   # 动态页渲染需要；root 下另需
   // 可省略。按用途分流（下标指 llmProviders）：命名/压缩小调用可指定便宜后端
   // "routing": { "title": [0], "summarize": [0] },
 
-  // 模型默认参数，角色文件可以覆盖
+  // 模型默认参数，角色文件可以覆盖；toolTimeoutMs 可省略（缺省 600000）：单次工具调用挂钟截止，
+  // 工具自声明优先，0=不限（不推荐）
   "defaults": { "maxTurns": 10, "temperature": 0.7, "topP": 1, "maxTokens": 4096 },
 
   // 检索凭据
