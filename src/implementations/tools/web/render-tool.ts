@@ -20,7 +20,7 @@ import { chromium } from 'playwright';
 import type { Browser, Frame, Page } from 'playwright';
 import { z } from 'zod';
 import type { JSONSchema, RobotsPolicyMode, Tool, ToolContext, ToolResult } from '../../../types/index.js';
-import { isPrivateTarget } from '../support/private-ip.js';
+import { isPrivateTarget, proxyActiveFromEnv } from '../support/private-ip.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { parseNetscapeCookies } from '../../../utils/cookies.js';
 import { projectRoot } from '../../../utils/project-root.js';
@@ -62,6 +62,8 @@ export interface RenderToolOptions {
   readonly allowPrivate?: boolean; // 放行私有地址（仅测试本地服务器/内网演示用）
   readonly robotsDefault?: RobotsPolicyMode; // 礼貌策略（装配层注入），默认 respect
   readonly defaultCookiesFile?: string;      // config crawl.cookiesPath：参数缺省时的登录态文件
+  readonly proxy?: string;                   // config network.proxy：Chromium 在 Linux 上会读代理环境变量，但绕开启动器直接跑产物时读不到，所以仍显式递
+  readonly viaProxy?: boolean;               // 缺省由 proxy/环境推导：为真时 SSRF 只按字面量判（见 private-ip）
 }
 
 /** 常规桌面 Chrome UA：默认 UA 含 HeadlessChrome，会被部分站点降级或拦截。 */
@@ -85,6 +87,8 @@ export class RenderTool implements Tool {
   private readonly allowPrivate: boolean;
   private readonly robotsDefault: RobotsPolicyMode;
   private readonly defaultCookiesFile: string | undefined;
+  private readonly proxy: string | undefined;
+  private readonly viaProxy: boolean;
   private readonly robots: RobotsCache;
   /** hostname → 是否私有 的跨调用缓存：route 拦截逐请求触发，每次都 DNS 解析太慢。 */
   private readonly privateCache = new Map<string, Promise<boolean>>();
@@ -94,7 +98,9 @@ export class RenderTool implements Tool {
     this.allowPrivate = options.allowPrivate ?? false;
     this.robotsDefault = options.robotsDefault ?? 'respect';
     this.defaultCookiesFile = options.defaultCookiesFile;
-    this.robots = new RobotsCache({ allowPrivate: this.allowPrivate });
+    this.proxy = options.proxy;
+    this.viaProxy = options.viaProxy ?? (options.proxy !== undefined || proxyActiveFromEnv());
+    this.robots = new RobotsCache({ allowPrivate: this.allowPrivate, viaProxy: this.viaProxy });
   }
 
   async execute(args: unknown, context: ToolContext): Promise<ToolResult> {
@@ -164,6 +170,8 @@ export class RenderTool implements Tool {
         headless: true,
         channel: 'chromium',
         chromiumSandbox: process.getuid?.() !== 0, // root（WSL/容器）下沙箱不可用
+        // 代理经启动参数而非环境：Chromium 自带网络栈，与宿主的 fetch 实现两套配置面。
+        ...(this.proxy !== undefined ? { proxy: { server: this.proxy } } : {}),
       });
       const browserCtx = await browser.newContext({
         userAgent: DESKTOP_CHROME_UA,
@@ -265,7 +273,7 @@ export class RenderTool implements Tool {
   private isPrivate(hostname: string): Promise<boolean> {
     const cached = this.privateCache.get(hostname);
     if (cached !== undefined) {return cached;}
-    const fresh = isPrivateTarget(hostname);
+    const fresh = isPrivateTarget(hostname, { viaProxy: this.viaProxy });
     this.privateCache.set(hostname, fresh);
     return fresh;
   }

@@ -14,16 +14,20 @@
  * 定期盘点输出目录相对启动时刻的增量字节，超阈就强杀进程并清掉半成品。
  */
 import { spawn } from 'node:child_process';
-import { mkdir, readdir, rm, stat } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { mkdir, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import type { JSONSchema, Tool, ToolContext, ToolResult } from '../../../types/index.js';
-import { isPrivateTarget } from '../support/private-ip.js';
+import { isPrivateTarget, proxyActiveFromEnv } from '../support/private-ip.js';
+import { resolveWithin } from '../support/path-safety.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { projectRoot } from '../../../utils/project-root.js';
 import { appendManifest } from '../support/manifest.js';
 import { planMediaDir, sanitizeJob } from '../support/output-layout.js';
 import { parseToolArgs } from '../support/tool-args.js';
+
+/** yt-dlp --cookies-from-browser 的合法目标；白名单外一律拒，堵住"拿任意本地资源"的探索面。 */
+const COOKIES_BROWSERS = ['chrome', 'edge', 'firefox', 'brave', 'opera', 'safari', 'vivaldi'] as const;
 
 export const mediaDownloadParameters = z.object({
   url: z.string().describe('音视频页面的 URL（如 B站/YouTube 视频页；直链文件请用 file-download）'),
@@ -37,6 +41,15 @@ export const mediaDownloadParameters = z.object({
     .describe('URL 指向合集时是否下整套，默认只下单个视频'),
   job: z.string().min(1).optional()
     .describe('批量任务名：同批媒体聚到 output/jobs/<任务>/{audio,video}/，与零散产物分开'),
+  cookies: z.string().min(1).optional()
+    .describe('Netscape 格式 cookies 文件（相对项目根），登录态下受限内容；缺省用 config 的 crawl.cookiesPath，显式传则覆盖'),
+  cookies_browser: z.enum(COOKIES_BROWSERS).optional()
+    .describe('改从本机浏览器直接读登录态（与 cookies 互斥，显式传则优先）。前提是浏览器数据目录与本进程同侧可读：'
+      + 'Agent 跑在 WSL/容器里而浏览器装在 Windows/macOS 时读不到，请改用浏览器导出的 Netscape cookies 文件'),
+  subtitles: z.boolean().default(false).optional()
+    .describe('顺带下载字幕（人工+自动，vtt）——调研视频内容、翻译素材用；默认 false'),
+  sub_langs: z.string().regex(/^[A-Za-z0-9.,*?_-]+$/)
+    .optional().describe('字幕语言过滤（yt-dlp --sub-langs 语法，支持通配符如 "zh.*,en.*"），默认 zh.*,en.*'),
 });
 
 export type MediaDownloadToolArgs = z.infer<typeof mediaDownloadParameters>;
@@ -64,6 +77,9 @@ export interface MediaDownloadToolOptions {
   readonly binaryPath?: string;   // yt-dlp 可执行文件，默认 'yt-dlp'（走 PATH）
   readonly outputDir?: string;    // 覆盖缺省产物目录（测试用）；正式产物由 job/audio/video 规则归位
   readonly root?: string;
+  readonly cookiesFile?: string;  // 缺省 cookies（相对项目根，config crawl.cookiesPath）；与 web-render 同源
+  readonly proxy?: string;        // 出站代理（config network.proxy）：外部进程自带网络栈，显式传 --proxy 而不依赖环境继承
+  readonly viaProxy?: boolean;   // 缺省由 proxy/环境推导：为真时 SSRF 只按字面量判（见 private-ip）
   readonly timeoutMs?: number;    // 单次下载总时限，默认 15 分钟
   readonly guardPollMs?: number;  // 看门狗盘点间隔，默认 2000
   readonly runner?: YtDlpRunner;
@@ -73,7 +89,9 @@ export class MediaDownloadTool implements Tool {
   readonly name = 'media-download';
   readonly description =
     '下载音视频平台的资源（B站/YouTube 等页面链接），yt-dlp 解析真实流并合并分片；'
-    + '支持只要音轨、限清晰度、大小上限，按 audio/video 归入 output/（批量任务传 job）。直链文件用 file-download。';
+    + '支持只要音轨、限清晰度、大小上限、字幕（subtitles=true），按 audio/video 归入 output/（批量任务传 job）。'
+    + '受限内容走登录态：cookies 指 Netscape 文件（yt-dlp 会写回续期），或 cookies_browser 直读本机浏览器。'
+    + '标题/时长/上传者/简介随结果回喂。直链文件用 file-download。';
   readonly parameters: JSONSchema = zodSchemaToToolParameters(mediaDownloadParameters);
   readonly timeoutMs: number;     // Tool 契约：execute 挂钟截止（进程强杀 + 收尾余量）
   readonly runTimeoutMs: number;  // 外部进程自身的强杀线（装配项 timeoutMs）
@@ -81,6 +99,9 @@ export class MediaDownloadTool implements Tool {
   private readonly binary: string;
   private readonly root: string;
   private readonly fixedDir: string | undefined;
+  private readonly cookiesFile: string | undefined;
+  private readonly proxy: string | undefined;
+  private readonly viaProxy: boolean;
   private readonly run: YtDlpRunner;
   private readonly guardPollMs: number;
 
@@ -89,6 +110,9 @@ export class MediaDownloadTool implements Tool {
     this.root = resolve(options.root ?? projectRoot());
     // 可显式覆盖（测试）；否则每次调用按 job/audio_only 现算目录，不在实例里缓存任务态。
     this.fixedDir = options.outputDir !== undefined ? resolve(options.outputDir) : undefined;
+    this.cookiesFile = options.cookiesFile;
+    this.proxy = options.proxy;
+    this.viaProxy = options.viaProxy ?? (options.proxy !== undefined || proxyActiveFromEnv());
     // 两层截止分工：runTimeoutMs 杀外部进程（自报 timedOut 带文案），Tool.timeoutMs 再加
     // 余量——让内部强杀先到期，编排层 race 只兜"进程杀不动"的极端情况。
     this.runTimeoutMs = options.timeoutMs ?? 900_000;
@@ -101,7 +125,8 @@ export class MediaDownloadTool implements Tool {
   async execute(args: unknown, context: ToolContext): Promise<ToolResult> {
     const parsed = parseToolArgs(mediaDownloadParameters, args);
     if (!parsed.ok) {return parsed;}
-    const { url, audio_only = false, max_height, max_mb = 512, allow_playlist = false, job } = parsed.data;
+    const { url, audio_only = false, max_height, max_mb = 512, allow_playlist = false, job,
+      cookies, cookies_browser, subtitles = false, sub_langs } = parsed.data;
 
     if (!URL.canParse(url)) {
       return { ok: false, error: 'Invalid arguments: url must be an absolute URL' };
@@ -111,8 +136,35 @@ export class MediaDownloadTool implements Tool {
       return { ok: false, error: `Invalid arguments: unsupported protocol "${target.protocol}"` };
     }
     // SSRF 首跳校验。局限：yt-dlp 内部还会自行重定向，无法逐跳把关（见 architecture 技术债）。
-    if (await isPrivateTarget(target.hostname)) {
+    if (await isPrivateTarget(target.hostname, { viaProxy: this.viaProxy })) {
       return { ok: false, error: 'Invalid arguments: requests to localhost or private networks are not allowed' };
+    }
+
+    // 登录态优先级：cookies_browser（本机浏览器）> cookies（显式文件）> config 缺省文件。
+    // 文件语义与 web-render 同构：显式指定越界/缺失即报错，缺省文件问题静默跳过（匿名下载照常）。
+    // 注：yt-dlp 会写回 --cookies 文件续期登录态，所以缺省文件必须是可写的输入目录内路径。
+    let cookieArg: string[] | undefined;
+    if (cookies_browser !== undefined) {
+      cookieArg = ['--cookies-from-browser', cookies_browser];
+    } else if (cookies !== undefined) {
+      const resolved = resolveWithin(this.root, cookies);
+      if (resolved === undefined) {
+        return { ok: false, error: `Invalid arguments: cookies 路径 "${cookies}" 越出了项目根目录` };
+      }
+      const raw = await readFile(resolved, 'utf8').catch(() => undefined);
+      if (raw === undefined) {
+        return { ok: false, error: `Cookies 文件不可读：${cookies}` };
+      }
+      if (!hasCookieEntries(raw)) {
+        return { ok: false, error: `Cookies 文件没有有效条目（全是注释或空行）：${cookies}` };
+      }
+      cookieArg = ['--cookies', resolved];
+    } else if (this.cookiesFile !== undefined) {
+      const resolved = resolveWithin(this.root, this.cookiesFile);
+      const raw = resolved === undefined ? undefined : await readFile(resolved, 'utf8').catch(() => undefined);
+      if (resolved !== undefined && raw !== undefined && hasCookieEntries(raw)) {
+        cookieArg = ['--cookies', resolved];
+      }
     }
 
     // 产物归位：音轨进 audio/，视频进 video/；有 job 则聚到作业目录下。扩展名由 yt-dlp 定。
@@ -122,11 +174,15 @@ export class MediaDownloadTool implements Tool {
       '--no-warnings',
       '--restrict-filenames',
       '--print', 'after_move:filepath',
+      '--write-info-json',   // 旁车元数据：标题/时长/简介的来源，不进产物账本只进回报
       '--max-filesize', `${Math.ceil(max_mb)}M`,
       '-o', outTemplate,
       ...(allow_playlist ? [] : ['--no-playlist']),
       ...(audio_only ? ['-x', '--audio-format', 'mp3'] : []),
       ...(max_height !== undefined ? ['-f', audio_only ? 'ba/b' : `bv*[height<=${max_height}]+ba/b`] : []),
+      ...(subtitles ? ['--write-subs', '--write-auto-subs', '--sub-langs', sub_langs ?? 'zh.*,en.*'] : []),
+      ...(this.proxy !== undefined ? ['--proxy', this.proxy] : []),
+      ...(cookieArg ?? []),
       url,
     ];
 
@@ -180,10 +236,50 @@ export class MediaDownloadTool implements Tool {
 
     return {
       ok: true,
-      data: count > 1
-        ? `已下载 ${count} 个文件 → ${paths.map(shorten(this.root)).join('、')}`
-        : `已下载 → ${shorten(this.root)(last)}`,
+      data: [
+        count > 1
+          ? `已下载 ${count} 个文件 → ${paths.map(shorten(this.root)).join('、')}`
+          : `已下载 → ${shorten(this.root)(last)}`,
+        ...(await this.reportSidecars(last, mediaDir, subtitles)),
+      ].join('\n'),
     };
+  }
+
+  /**
+   * 旁车文件回报：info.json 提元数据（模型常据此答题，不回喂它就丢信息）；
+   * 字幕按主体文件名前缀匹配列出（不写账本——账本记主体媒体，旁车是可再生的附属）。
+   * 任一读取失败静默省略对应行，不打扰下载成功本身。
+   */
+  private async reportSidecars(last: string, mediaDir: string, subtitles: boolean): Promise<string[]> {
+    const lines: string[] = [];
+    const stem = join(dirname(last), basename(last, extname(last)));
+    const infoSchema = z.object({
+      title: z.string().optional(),
+      duration: z.number().optional(),
+      uploader: z.string().optional(),
+      view_count: z.number().optional(),
+      description: z.string().optional(),
+    }).passthrough();
+    try {
+      const info = infoSchema.parse(JSON.parse(await readFile(`${stem}.info.json`, 'utf8')));
+      const bits = [
+        info.title ?? '（无标题）',
+        ...(info.duration !== undefined ? [`${Math.round(info.duration)}s`] : []),
+        ...(info.uploader !== undefined ? [info.uploader] : []),
+        ...(info.view_count !== undefined ? [`播放 ${info.view_count}`] : []),
+      ];
+      lines.push(`📄 ${bits.join(' · ')}`);
+      const desc = (info.description ?? '').replace(/\s+/g, ' ').trim();
+      if (desc !== '') {lines.push(`简介: ${desc.slice(0, 200)}${desc.length > 200 ? '…' : ''}`);}
+    } catch {/* 无旁车或形状不对：没有元数据而已 */}
+    if (subtitles) {
+      try {
+        const base = basename(stem);
+        const subs = (await readdir(mediaDir)).filter((n) => /\.(vtt|srt)$/.test(n) && n.startsWith(base));
+        if (subs.length > 0) {lines.push(`💬 字幕: ${subs.slice(0, 6).map((n) => join(dirname(last), n)).map(shorten(this.root)).join('、')}`);}
+      } catch {/* 目录不可读：字幕行缺席 */}
+    }
+    return lines;
   }
 }
 
@@ -275,6 +371,18 @@ export function spawnYtDlp(
 /** 相对项目根展示路径，省 token。 */
 function shorten(root: string): (path: string) => string {
   return (path: string) => (path.startsWith(root) ? path.slice(root.length + 1) : path);
+}
+
+/**
+ * 文件里是否有至少一条非注释非空行。yt-dlp 对零有效条目的文件直接报
+ * "does not look like a Netscape format cookies file"并退出——与其让它白起一次
+ * 进程再抛外人看不懂的错，不如在入口判掉。
+ */
+function hasCookieEntries(text: string): boolean {
+  return text.split('\n').some((line) => {
+    const t = line.trim();
+    return t !== '' && !t.startsWith('#');
+  });
 }
 
 /** 取末尾 n 字符（错误信息太长时保尾部，yt-dlp 的关键报错在末行）。 */

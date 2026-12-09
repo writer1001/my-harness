@@ -65,7 +65,22 @@ export const userConfigSchema = z.object({
   /** 爬取行为（可整块省略，省略时按 respect 处理） */
   crawl: z.object({
     robots: robotsPolicySchema.describe('robots.txt：respect=遵守（含 Crawl-delay）；ignore=个人使用跳过检查'),
-    cookiesPath: z.string().min(1).optional().describe('Netscape 格式 cookies 文件路径（相对项目根），web-render 登录态自动注入'),
+    cookiesPath: z.string().min(1).optional().describe('Netscape 格式 cookies 文件路径（相对项目根）：web-render 登录态自动注入，media-download 缺省共用（yt-dlp 会写回续期）'),
+    // 站点浏览态（游客 cookie + Referer 链 + 撞访客墙时预热入口页）。只记站点下发的游客态，
+    // 不读用户凭据文件，也不跨进程落盘；关掉就退回"每个请求都是陌生的冷请求"。
+    session: z.boolean().default(true).describe('维持站点浏览态（缺省开；微博访客墙、X 游客令牌等靠它才能匿名读到内容）'),
+  }).optional(),
+  /** 网络出口（可整块省略 = 直连）。 */
+  network: z.object({
+    // 只收 http(s) 形式：Node 侧的代理开关只认这两类，socks 会被静默忽略。宁在装载期拒掉，
+    // 也不要同一份配置在 fetch 链路与浏览器链路上一半生效一半不生效。
+    proxy: z.string().trim().min(1).refine((value) => {
+      if (!URL.canParse(value)) {return false;}
+      const protocol = new URL(value).protocol;
+      return protocol === 'http:' || protocol === 'https:';
+    }, 'proxy 需为 http:// 或 https:// 形式的绝对 URL（socks 不被 Node fetch 支持，故拒）')
+      .optional()
+      .describe('出站代理（如 "http://127.0.0.1:7897"）。需经 ./dsh 启动才会作用于全局 fetch（启动器据此导出环境变量）；无头浏览器与外部下载器无论怎么启动都生效'),
   }).optional(),
   /** trace 行为（可整块省略）：新会话默认名 session_N；autoTitle 控制首轮后 AI 是否自动改标题 */
   trace: z.object({

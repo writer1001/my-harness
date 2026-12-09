@@ -124,12 +124,14 @@ export class RobotsCache {
   private readonly ttlMs: number;
   private readonly timeoutMs: number;
   private readonly allowPrivate: boolean;
+  private readonly viaProxy: boolean;
 
-  constructor(options: { fetchImpl?: typeof fetch; ttlMs?: number; timeoutMs?: number; allowPrivate?: boolean } = {}) {
+  constructor(options: { fetchImpl?: typeof fetch; ttlMs?: number; timeoutMs?: number; allowPrivate?: boolean; viaProxy?: boolean } = {}) {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.ttlMs = options.ttlMs ?? 30 * 60_000;
     this.timeoutMs = options.timeoutMs ?? 5_000;
     this.allowPrivate = options.allowPrivate ?? false;
+    this.viaProxy = options.viaProxy ?? false;
   }
 
   policy(origin: string): Promise<RobotsPolicy> {
@@ -153,7 +155,7 @@ export class RobotsCache {
     const response = await safeFetch(`${origin}/robots.txt`, {
       headers: { 'User-Agent': AGENT_UA },
       signal: AbortSignal.timeout(this.timeoutMs),
-    }, this.fetchImpl, 5, this.allowPrivate);
+    }, { fetchImpl: this.fetchImpl, maxRedirects: 5, allowPrivate: this.allowPrivate, viaProxy: this.viaProxy });
     if (!response.ok) {return ALLOW_ALL;}
     // 正文同样过体积闸门：拒收则当"拉不到"处理，fail-open 且不缓存。
     const body = await readCappedText(response, MAX_ROBOTS_BODY);

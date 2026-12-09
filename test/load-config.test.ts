@@ -124,6 +124,27 @@ describe('loadConfig', () => {
     expect(off.defaults.toolFreshTurns).toBe(0);
   });
 
+  it('crawl.session：省略=开；显式 false 才关（浏览态是缺省行为，关掉要用户主动负责）', async () => {
+    const bare = await loadConfig(await writeConfig(FULL));
+    expect(bare.crawlSession).toBe(true);
+    const off = await loadConfig(await writeConfig({ ...FULL, crawl: { robots: 'respect', session: false } }));
+    expect(off.crawlSession).toBe(false);
+  });
+
+  it('network.proxy：省略=直连；http(s) 绝对 URL 收下；socks 与碎片串装载期拒', async () => {
+    const bare = await loadConfig(await writeConfig(FULL));
+    expect(bare.networkProxy).toBeUndefined();
+
+    const viaHttp = await loadConfig(await writeConfig({ ...FULL, network: { proxy: 'http://127.0.0.1:7897' } }));
+    expect(viaHttp.networkProxy).toBe('http://127.0.0.1:7897');
+
+    // socks 会被 Node fetch 静默忽略：宁在装载期拒，不要同一配置两条链路一半生效一半不生效。
+    await expect(loadConfig(await writeConfig({ ...FULL, network: { proxy: 'socks5://127.0.0.1:7897' } })))
+      .rejects.toThrow(/proxy/);
+    await expect(loadConfig(await writeConfig({ ...FULL, network: { proxy: '127.0.0.1:7897' } })))
+      .rejects.toThrow(/proxy/);
+  });
+
   it('defaults.toolTimeoutMs：省略=600000（十分钟兜底）；显式 0=不限', async () => {
     const bare = await loadConfig(await writeConfig(FULL));
     expect(bare.defaults.toolTimeoutMs).toBe(600_000);

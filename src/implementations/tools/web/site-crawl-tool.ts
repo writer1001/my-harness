@@ -21,6 +21,7 @@ import { parseToolArgs } from '../support/tool-args.js';
 import { MAX_TEXT_BODY, readCappedText } from '../support/safe-body.js';
 import { extractReadableText } from './fetch-tool.js';
 import { FetchPolicyError, deadlineSignal, safeFetch } from '../support/safe-fetch.js';
+import { SiteSession } from '../support/site-session.js';
 import { AGENT_UA, RobotsCache } from '../support/robots.js';
 import { isCacheableContentType, ResponseCache } from '../../cache/index.js';
 import { sleep } from '../../../utils/sleep.js';
@@ -48,6 +49,8 @@ export interface SiteCrawlToolOptions {
   readonly timeoutMs?: number;       // 整次爬取总时限（Tool.timeoutMs 让给单次网络请求的含义，故内部叫 budgetMs），默认 120 秒
   readonly robotsDefault?: RobotsPolicyMode; // 与 config crawl.robots 对齐
   readonly allowPrivate?: boolean;   // 仅供测试/内网演示
+  readonly viaProxy?: boolean;       // 已知走代理：SSRF 只按字面量判（见 private-ip）
+  readonly session?: SiteSession;    // 站点浏览态：同域逐页带 Referer 与游客 cookie
   readonly fetchImpl?: typeof fetch;
   readonly cache?: ResponseCache;    // 逐页正文写入本地缓存（装配层注入）：被窗口折叠后模型可单页重取，零网络
 }
@@ -83,6 +86,8 @@ export class SiteCrawlTool implements Tool {
   readonly timeoutMs: number;
   private readonly robotsDefault: RobotsPolicyMode;
   private readonly allowPrivate: boolean;
+  private readonly viaProxy: boolean;
+  private readonly session: SiteSession;
   private readonly doFetch: typeof fetch;
   private readonly robots: RobotsCache;
   private readonly cache: ResponseCache | undefined;
@@ -92,8 +97,10 @@ export class SiteCrawlTool implements Tool {
     this.timeoutMs = this.budgetMs + 60_000;   // 留收尾与回喂余量，让预算自己先说话
     this.robotsDefault = options.robotsDefault ?? 'respect';
     this.allowPrivate = options.allowPrivate ?? false;
+    this.viaProxy = options.viaProxy ?? false;
+    this.session = options.session ?? new SiteSession();
     this.doFetch = options.fetchImpl ?? fetch;
-    this.robots = new RobotsCache({ fetchImpl: this.doFetch, allowPrivate: this.allowPrivate });
+    this.robots = new RobotsCache({ fetchImpl: this.doFetch, allowPrivate: this.allowPrivate, viaProxy: this.viaProxy });
     this.cache = options.cache;
   }
 
@@ -141,6 +148,10 @@ export class SiteCrawlTool implements Tool {
       const itemOrigin = new URL(item.url).origin;
       if (item.depth > 0) {
         const pacePolicy = this.robotsDefault === 'respect' ? await getPolicy(itemOrigin) : undefined;
+        // 节流基线取"本轮记录"与"浏览态记录"的较近者：后者跨调用存活，所以上一回合刚扫过这个站、
+        // 这一回合接着扫时仍会被拦一下——逐轮局部记录做不到这件事。
+        const remembered = this.session.lastHitAt(item.url);
+        if (remembered !== undefined && remembered > (lastHitAt.get(itemOrigin) ?? 0)) {lastHitAt.set(itemOrigin, remembered);}
         await pace(lastHitAt, itemOrigin, Math.max(delay_ms, (pacePolicy?.crawlDelaySec ?? 0) * 1_000));
       }
 
@@ -151,7 +162,9 @@ export class SiteCrawlTool implements Tool {
           method: 'GET',
           headers: { 'User-Agent': AGENT_UA, Accept: 'text/html' },
           signal: deadlineSignal(Math.min(30_000, Math.max(1_000, deadline - Date.now())), context.signal),
-        }, this.doFetch, 5, this.allowPrivate);
+        }, {
+          fetchImpl: this.doFetch, allowPrivate: this.allowPrivate, viaProxy: this.viaProxy, session: this.session,
+        });
         lastHitAt.set(new URL(item.url).origin, Date.now());
       } catch (error: unknown) {
         failed += 1;

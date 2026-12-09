@@ -56,7 +56,7 @@ async function fixture(): Promise<{ ctx: PanelContext; base: string; root: strin
       llmProviders: [{ type: 'openai-chat', baseUrl: 'https://x.test', model: 'm', apiKey: '', supportsVision: false, supportsTools: true }],
       defaults: { maxTurns: 2, temperature: 0, topP: 1, maxTokens: 64, toolFreshTurns: 1, toolTimeoutMs: 600_000 },
       profile: 'spider', searchApiKey: 'k', traceDir,
-      crawlRobots: 'ignore', traceAutoTitle: false, cache: cacheCfg,
+      crawlRobots: 'ignore', crawlSession: true, traceAutoTitle: false, cache: cacheCfg,
     },
     configPath,
     presetDir: join(root, 'profiles'),

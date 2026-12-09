@@ -7,6 +7,8 @@
  */
 import type { ResolvedConfig } from '../config/loader.js';
 import { ResponseCache } from '../implementations/cache/index.js';
+import { proxyActiveFromEnv } from '../implementations/tools/support/private-ip.js';
+import { SiteSession } from '../implementations/tools/support/site-session.js';
 import {
   createSearchProvider,
   FetchTool, RenderTool, SearchTool, CrawlTool, SiteCrawlTool, FileReadTool, FileWriteTool,
@@ -16,10 +18,25 @@ import {
 import type { ToolPlugin } from './plugin.js';
 import type { Disposer, ToolRegistry } from './registry.js';
 
+/**
+ * 本轮是否在走代理：配置项优先，其次看进程环境（用户可能只导了环境变量没写配置）。
+ * 取代理时 SSRF 判定只按字面量——本机 DNS 在污染环境下会把境外站返到保留段，
+ * 而那条解析结果描述的并不是真会走的路（真连接对象是代理）。
+ */
+function proxyKnown(config: ResolvedConfig): boolean {
+  return config.networkProxy !== undefined || proxyActiveFromEnv();
+}
+
 /** web 插件：网页抓取 + 动态页渲染 + 网页搜索 + 整站爬取（后两者共用 Tavily Key）。 */
 const webPlugin: ToolPlugin<ResolvedConfig> = {
   name: 'web',
   mount(registry) {
+    // 同一批工具共担一份站点浏览态：web-fetch 在 m.weibo.cn 建立的游客身份，site-crawl 接着用。
+    // 建在 mount 闭包里（工厂入参才拿得到 config），首次用到时按配置现建。
+    let session: SiteSession | undefined;
+    const sessionFor = (config: ResolvedConfig): SiteSession =>
+      session ??= new SiteSession({ enabled: config.crawlSession });
+
     const disposers: Disposer[] = [
       // 缓存按工厂入参 config 现建（ToolPlugin.mount 只收 registry，不得改签名）；
       // ResponseCache 本身无内存态，多一份实例只是多一层目录读写调度，代价可忽。
@@ -27,12 +44,16 @@ const webPlugin: ToolPlugin<ResolvedConfig> = {
         const cache = ResponseCache.fromConfig(config.cache);
         return new FetchTool({
           robotsDefault: config.crawlRobots,
+          viaProxy: proxyKnown(config),
+          session: sessionFor(config),
           ...(cache !== undefined ? { cache } : {}),
         });
       }),
       registry.register('web-render', (config) => new RenderTool({
         robotsDefault: config.crawlRobots,
         ...(config.crawlCookiesPath !== undefined ? { defaultCookiesFile: config.crawlCookiesPath } : {}),
+        ...(config.networkProxy !== undefined ? { proxy: config.networkProxy } : {}),
+        viaProxy: proxyKnown(config),
       })),
       registry.register('web-search', (config) => {
         const cache = ResponseCache.fromConfig(config.cache);
@@ -48,6 +69,8 @@ const webPlugin: ToolPlugin<ResolvedConfig> = {
         const cache = ResponseCache.fromConfig(config.cache);
         return new SiteCrawlTool({
           robotsDefault: config.crawlRobots,
+          viaProxy: proxyKnown(config),
+          session: sessionFor(config),
           ...(cache !== undefined ? { cache } : {}),
         });
       }),
@@ -63,11 +86,15 @@ const filesPlugin: ToolPlugin<ResolvedConfig> = {
     const disposers: Disposer[] = [
       registry.register('file-write', () => new FileWriteTool()),
       registry.register('file-read', () => new FileReadTool()),
-      registry.register('file-download', (config) => new FileDownloadTool({ robotsDefault: config.crawlRobots })),
-      registry.register('media-download', () => new MediaDownloadTool()),
+      registry.register('file-download', (config) => new FileDownloadTool({ robotsDefault: config.crawlRobots, viaProxy: proxyKnown(config) })),
+      registry.register('media-download', (config) => new MediaDownloadTool({
+        ...(config.crawlCookiesPath !== undefined ? { cookiesFile: config.crawlCookiesPath } : {}),
+        ...(config.networkProxy !== undefined ? { proxy: config.networkProxy } : {}),
+        viaProxy: proxyKnown(config),
+      })),
       registry.register('file-info', () => new FileInfoTool()),
       registry.register('document-read', () => new DocumentReadTool()),
-      registry.register('bulk-fetch', (config) => new BulkFetchTool({ robotsDefault: config.crawlRobots })),
+      registry.register('bulk-fetch', (config) => new BulkFetchTool({ robotsDefault: config.crawlRobots, viaProxy: proxyKnown(config) })),
       registry.register('input-read', () => new InputReadTool()),
     ];
     return () => {for (const dispose of disposers) {dispose();}};

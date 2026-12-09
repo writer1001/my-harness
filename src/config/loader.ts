@@ -51,6 +51,8 @@ export interface ResolvedConfig {
   readonly traceDir: string;
   readonly crawlRobots: RobotsPolicyMode;   // 缺省 respect（crawl 块省略时）
   readonly crawlCookiesPath?: string;       // 省略 = 不注入登录态
+  readonly crawlSession: boolean;           // 站点浏览态（游客 cookie/Referer/预热），缺省开
+  readonly networkProxy?: string;          // 省略 = 直连；启用时由启动器导出为环境变量
   readonly traceAutoTitle: boolean;         // 首轮后 AI 自动命名（缺省开）
   readonly cache: CacheConfig;              // 已解析为绝对目录与毫秒/字节单位
 }
@@ -107,8 +109,10 @@ export async function loadConfig(
     searchApiKey: fromFile.search.apiKey,
     traceDir: overrides.traceDir ?? fromFile.traceDir,
     crawlRobots: fromFile.crawl?.robots ?? 'respect',
+    crawlSession: fromFile.crawl?.session ?? true,
     traceAutoTitle: fromFile.trace?.autoTitle ?? true,
     ...(fromFile.crawl?.cookiesPath !== undefined ? { crawlCookiesPath: fromFile.crawl.cookiesPath } : {}),
+    ...(fromFile.network?.proxy !== undefined ? { networkProxy: fromFile.network.proxy } : {}),
     cache,
   };
 }

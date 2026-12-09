@@ -54,7 +54,7 @@ afterEach(async () => {
 });
 
 /** 起一个指向临时 root、放行 127.0.0.1 测试服务器的工具实例。 */
-async function localTool(extra: { defaultCookiesFile?: string } = {}): Promise<{ tool: RenderTool; root: string }> {
+async function localTool(extra: { defaultCookiesFile?: string; proxy?: string } = {}): Promise<{ tool: RenderTool; root: string }> {
   const root = await mkdtemp(join(tmpdir(), 'myharness-render-'));
   created.push(root);
   return { tool: new RenderTool({ root, allowPrivate: true, robotsDefault: 'ignore', ...extra }), root };
@@ -78,6 +78,28 @@ describe('RenderTool（web-render）参数与安全（不启浏览器）', () =>
 });
 
 describe('RenderTool 真实渲染（本地 JS 空壳页）', () => {
+  it('proxy 配了就真的走代理：不可解析的主机经由本地正向代理取回内容', async () => {
+    // 正向代理：按 HTTP/1.1 代理语义服务绝对形式 URI（GET http://host/path），不转发上游。
+    // 目标主机故意用不可解析的 .invalid：能拿到内容就是“没自己解析、交给了代理”的硬证据。
+    const seen: string[] = [];
+    const proxy = http.createServer((req, res) => {
+      seen.push(req.url ?? '');
+      res.setHeader('content-type', 'text/html');
+      res.end('<!doctype html><html><body><h1>VIA_PROXY</h1></body></html>');
+    });
+    await new Promise<void>((r) => proxy.listen(0, '127.0.0.1', r));
+    const proxyOrigin = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+    try {
+      const { tool } = await localTool({ proxy: proxyOrigin });
+      const result = await tool.execute({ url: 'http://unresolvable-host.invalid/page' }, ctx);
+      expect(result.ok).toBe(true);
+      if (result.ok) {expect(result.data).toContain('VIA_PROXY');}
+      expect(seen[0]).toBe('http://unresolvable-host.invalid/page');
+    } finally {
+      await new Promise<void>((r) => proxy.close(() => r()));
+    }
+  }, 60_000);
+
   it('text 模式拿到 JS 执行后的内容（原始 HTML 里没有）', async () => {
     const { tool } = await localTool();
     const result = await tool.execute({ url: origin, wait_selector: '.late', extra_wait_ms: 100 }, ctx);

@@ -138,6 +138,107 @@ describe('MediaDownloadTool（media-download）', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {expect(result.error).toContain('超上限 50MB');}
   });
+
+  it('proxy 配置透传为 --proxy（外部进程不吃宿主环境变量）', async () => {
+    const captured: string[][] = [];
+    const tool = new MediaDownloadTool({
+      root: '/fake-root',
+      proxy: 'http://127.0.0.1:7897',
+      runner: async (_b, args) => { captured.push([...args]); return ok('/r/a.mp4'); },
+    });
+    await tool.execute({ url: 'https://example.test/v' }, ctx);
+    const args = captured[0] ?? [];
+    expect(args[args.indexOf('--proxy') + 1]).toBe('http://127.0.0.1:7897');
+    // 未配代理的实例不应带上该参数
+    const plain = new MediaDownloadTool({ root: '/fake-root', runner: async (_b, a) => { captured.push([...a]); return ok('/r/a.mp4'); } });
+    await plain.execute({ url: 'https://example.test/v' }, ctx);
+    expect(captured[1]).not.toContain('--proxy');
+  });
+
+  it('cookies 三层语义：显式文件注入绝对路径、越界拒、缺省文件不存在静默跳过', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'myharness-cookies-'));
+    created.push(root);
+    await mkdir(join(root, 'input'), { recursive: true });
+    await writeFile(join(root, 'input', 'cookies.txt'), 'example.test\tTRUE\t/\tFALSE\t0\tsess\tabc123');
+    const captured: string[][] = [];
+    const runner: YtDlpRunner = async (_b, args) => { captured.push([...args]); return ok('/r/a.mp4'); };
+    const tool = new MediaDownloadTool({ root, runner });
+
+    const hit = await tool.execute({ url: 'https://example.test/v', cookies: 'input/cookies.txt' }, ctx);
+    expect(hit.ok).toBe(true);
+    const args = captured[0] ?? [];
+    expect(args[args.indexOf('--cookies') + 1]).toBe(join(root, 'input', 'cookies.txt'));
+
+    const escape = await tool.execute({ url: 'https://example.test/v', cookies: '../etc/hosts' }, ctx);
+    expect(escape.ok).toBe(false);
+    if (!escape.ok) {expect(escape.error).toContain('越出');}
+
+    const missing = await tool.execute({ url: 'https://example.test/v', cookies: 'input/none.txt' }, ctx);
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) {expect(missing.error).toContain('不可读');}
+
+    // 零有效条目的文件 yt-dlp 会拒（实测），入口判掉免得白起进程
+    await writeFile(join(root, 'input', 'empty-ck.txt'), '# Netscape\n\n');
+    const empty = await tool.execute({ url: 'https://example.test/v', cookies: 'input/empty-ck.txt' }, ctx);
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) {expect(empty.error).toContain('有效条目');}
+
+    // 装配缺省文件不存在 → 匿名照跑，不带 --cookies
+    const silent = new MediaDownloadTool({ root, runner, cookiesFile: 'input/none.txt' });
+    const r = await silent.execute({ url: 'https://example.test/v' }, ctx);
+    expect(r.ok).toBe(true);
+    expect(captured[captured.length - 1]).not.toContain('--cookies');
+  });
+
+  it('cookies_browser 白名单枚举（非法值拒绝，合法值透传）', async () => {
+    const captured: string[][] = [];
+    const tool = new MediaDownloadTool({ root: '/fake-root', runner: async (_b, args) => { captured.push([...args]); return ok('/r/a.mp4'); } });
+    const bad = await tool.execute({ url: 'https://example.test/v', cookies_browser: 'netscape' }, ctx);
+    expect(bad.ok).toBe(false);
+    const good = await tool.execute({ url: 'https://example.test/v', cookies_browser: 'firefox' }, ctx);
+    expect(good.ok).toBe(true);
+    const args = captured[0] ?? [];
+    expect(args[args.indexOf('--cookies-from-browser') + 1]).toBe('firefox');
+  });
+
+  it('subtitles 追加字幕开关；info.json 元数据与字幕路径随回报（旁车不进账本）', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'myharness-meta-'));
+    created.push(root);
+    const dir = join(root, 'output', 'video');
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, 'my-video [abc].mp4');
+    await writeFile(file, 'x');
+    await writeFile(join(dir, 'my-video [abc].info.json'), JSON.stringify({
+      title: '吾标题', duration: 125, uploader: '某人', view_count: 42, description: '一二三 '.repeat(80),
+    }));
+    await writeFile(join(dir, 'my-video [abc].zh-CN.vtt'), 'WEBVTT');
+    const captured: string[][] = [];
+    const tool = new MediaDownloadTool({ root, runner: async (_b, args) => { captured.push([...args]); return ok(file); } });
+
+    const result = await tool.execute({ url: 'https://example.test/v', subtitles: true, sub_langs: 'zh.*,en.*' }, ctx);
+    expect(result.ok).toBe(true);
+    const args = captured[0] ?? [];
+    expect(args).toContain('--write-subs');
+    expect(args).toContain('--write-auto-subs');
+    expect(args).toContain('--write-info-json');
+    if (result.ok) {
+      expect(result.data).toContain('吾标题');
+      expect(result.data).toContain('125s');
+      expect(result.data).toContain('my-video [abc].zh-CN.vtt');
+      expect(result.data.length).toBeLessThan(700); // 简介截断生效
+    }
+    // 不开字幕时不请求字幕，但元数据照旧（--write-info-json 常开）
+    const plain = await tool.execute({ url: 'https://example.test/v' }, ctx);
+    expect(plain.ok).toBe(true);
+    const plainArgs = captured[1] ?? [];
+    expect(plainArgs).not.toContain('--write-subs');
+    expect(plainArgs).toContain('--write-info-json');
+    if (plain.ok) {expect(plain.data).toContain('吾标题');}
+    // 旁车不进产物账本：两次下载各记一行主体媒体，附属文件始终无账
+    const entries = await readManifest(root);
+    expect(entries.filter((e) => e.path.endsWith('.mp4'))).toHaveLength(2);
+    expect(entries.some((e) => e.path.endsWith('.info.json') || e.path.endsWith('.vtt'))).toBe(false);
+  });
 });
 
 describe('spawnYtDlp 体积看门狗（真实进程）', () => {

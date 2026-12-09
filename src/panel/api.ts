@@ -643,7 +643,8 @@ export interface ProviderView {
 export interface ConfigView {
   readonly providers: readonly ProviderView[];
   readonly defaults: { maxTurns: number; temperature: number; topP: number; maxTokens: number; toolFreshTurns: number; toolTimeoutMs: number };
-  readonly crawl: { robots: string; cookiesPath: string };
+  readonly crawl: { robots: string; cookiesPath: string; session: boolean };
+  readonly network: { proxy: string };
   readonly trace: { autoTitle: boolean };
   readonly cache: CacheSettingsView;
   readonly profile: string;
@@ -669,6 +670,7 @@ export async function configView(ctx: PanelContext): Promise<ConfigView> {
   const rd = group('defaults');
   const rc = group('cache');
   const rcr = group('crawl');
+  const rn = group('network');
   const rt = group('trace');
   const d = ctx.config.defaults;
   const rawProviders = Array.isArray(raw['llmProviders'])
@@ -693,8 +695,10 @@ export async function configView(ctx: PanelContext): Promise<ConfigView> {
     crawl: {
       robots: typeof rcr['robots'] === 'string' ? rcr['robots'] : ctx.config.crawlRobots,
       cookiesPath: typeof rcr['cookiesPath'] === 'string' ? rcr['cookiesPath'] : ctx.config.crawlCookiesPath ?? '',
+      session: typeof rcr['session'] === 'boolean' ? rcr['session'] : ctx.config.crawlSession,
     },
     trace: { autoTitle: typeof rt['autoTitle'] === 'boolean' ? rt['autoTitle'] : ctx.config.traceAutoTitle },
+    network: { proxy: typeof rn['proxy'] === 'string' ? rn['proxy'] : ctx.config.networkProxy ?? '' },
     cache: {
       enabled: typeof rc['enabled'] === 'boolean' ? rc['enabled'] : ctx.cache.enabled,
       ttlHours: num(rc['ttlHours'], Math.round(ctx.cache.ttlMs / 360_000) / 10),
@@ -726,6 +730,16 @@ const oneOf = (...allow: string[]): Validator => (raw) => {
   const v = raw ?? '';
   return allow.includes(v) ? { ok: true, value: v } : { ok: false, error: `只能为 ${allow.join('/')}` };
 };
+/** 代理串：空=删除该键（直连）；非空必须是 http(s) 绝对 URL——与 config/schema 同规。 */
+const proxyUrl: Validator = (raw) => {
+  const v = (raw ?? '').trim();
+  if (v === '') {return { ok: true, value: v };}
+  if (!URL.canParse(v)) {return { ok: false, error: 'proxy 需为绝对 URL' };}
+  const protocol = new URL(v).protocol;
+  return protocol === 'http:' || protocol === 'https:'
+    ? { ok: true, value: v }
+    : { ok: false, error: 'proxy 只支持 http:// 或 https://（socks 不被 Node fetch 支持）' };
+};
 
 const FIELD_RULES: Readonly<Record<string, Validator>> = {
   'defaults.maxTurns': int(1, 'maxTurns'),
@@ -736,6 +750,8 @@ const FIELD_RULES: Readonly<Record<string, Validator>> = {
   'defaults.toolTimeoutMs': int(0, 'toolTimeoutMs'),
   'crawl.robots': oneOf('respect', 'ignore'),
   'crawl.cookiesPath': text(false, 'cookiesPath'),
+  'crawl.session': bool,
+  'network.proxy': proxyUrl,
   'trace.autoTitle': bool,
   'cache.enabled': bool,
   'cache.ttlHours': float(0.01, 'ttlHours'),
@@ -748,12 +764,16 @@ const FIELD_RULES: Readonly<Record<string, Validator>> = {
 
 export interface ConfigPatchItem { readonly path: string; readonly value: string | number | boolean }
 
+/** 面板上"清空即不配"的可选字符串字段：空写要删键而非写入空串。 */
+const DELETE_ON_EMPTY = new Set(['crawl.cookiesPath', 'network.proxy']);
+
 /**
  * jsonc modify **逐字段局部修补**回写：未触字段（含注释/键序/密钥）逐字节不动。
  * 先全部校验后写盘（任一非法 → 整单拒，不留半套修改）。
+ * 参数只取 configPath：写配置不需要整个面板上下文，收窄后单测能直接递一个路径。
  */
 export async function saveConfig(
-  ctx: PanelContext, form: Record<string, string>,
+  ctx: Pick<PanelContext, 'configPath'>, form: Record<string, string>,
 ): Promise<{ ok: true; patched: readonly ConfigPatchItem[] } | { ok: false; error: string }> {
   const patched: ConfigPatchItem[] = [];
   for (const [field, rule] of Object.entries(FIELD_RULES)) {
@@ -766,21 +786,65 @@ export async function saveConfig(
   let textDoc: string;
   try {textDoc = await readFile(ctx.configPath, 'utf8');}
   catch {return { ok: false, error: '配置文件不可读' };}
+  const original = textDoc;
   const formatting = { eol: textDoc.includes('\r\n') ? '\r\n' : '\n', insertSpaces: true, tabSize: 2 };
   for (const item of patched) {
-    // cookiesPath 清写 = 删键（schema 为 min(1).optional()，写空串下次加载必爆）。
-    const value = item.path === 'crawl.cookiesPath' && item.value === '' ? undefined : item.value;
+    // 空写 = 删键（这些字段 schema 是 min(1).optional()，写空串下次加载必爆）。
+    const value = item.value === '' && DELETE_ON_EMPTY.has(item.path) ? undefined : item.value;
     const edits = modify(textDoc, item.path.split('.'), value, { formattingOptions: formatting });
     if (edits.length === 0) {return { ok: false, error: `无法定位配置项 ${item.path}` };}
     textDoc = applyEdits(textDoc, edits);
+    // 子键删完后的空对象要一并抹掉：给用户留个 "network": {} 是噪声，也是一次无意义的 diff。
+    // 只处理两段式路径：第一段才是父键（单段顶层键本身就是被删对象）。
+    const [parentKey, leafKey] = item.path.split('.');
+    if (value === undefined && leafKey !== undefined && parentKey !== undefined) {
+      const doc: unknown = parseJsonc(textDoc);
+      const parent = typeof doc === 'object' && doc !== null
+        ? (doc as Record<string, unknown>)[parentKey]
+        : undefined;
+      if (typeof parent === 'object' && parent !== null && Object.keys(parent).length === 0) {
+        textDoc = applyEdits(textDoc, modify(textDoc, [parentKey], undefined, { formattingOptions: formatting }));
+      }
+    }
   }
-  await writeFile(ctx.configPath, textDoc, 'utf8');
+  await writeFile(ctx.configPath, restoreTrailingNotes(original, textDoc), 'utf8');
   return { ok: true, patched };
 }
 
 /**
- * 运行态热同步：能安全就地生效的立即生效（defaults/trace/crawl/cache 换算/新会话默认 profile）；
+ * 把被新增键挤跑的行尾注释归位。
+ *
+ * jsonc 在对象末尾插新键时，以"最后一个属性的行尾"为插入点，于是原本属于末键的
+ * `// 说明` 会被顶到新键（或它的收尾括号）后面——值与语法都对，读起来却成了张冠李戴。
+ * 面板是用户改配置的主入口，注释错位会逐次累积，因此插完就把它贴回原键行。
+ * 只处理"键行→行尾注释"这一形态；注释本就在位则不动。
+ */
+function restoreTrailingNotes(before: string, after: string): string {
+  const bl = before.split(/\r?\n/);
+  const al = after.split(/\r?\n/);
+  const eol = after.includes('\r\n') ? '\r\n' : '\n';
+  const notes: Array<{ key: string; note: string }> = [];
+  for (const line of bl) {
+    const m = /^\s*"([^"]+)".*\S\s+(\/\/.*)$/.exec(line);
+    if (m?.[1] !== undefined && m[2] !== undefined) {notes.push({ key: m[1], note: m[2] });}
+  }
+  if (notes.length === 0) {return after;}
+  for (const { key, note } of notes) {
+    const keyIdx = al.findIndex((l) => l.trimStart().startsWith(`"${key}"`));
+    if (keyIdx < 0 || al[keyIdx]?.includes(note) === true) {continue;}
+    const drift = al.findIndex((l) => l.includes(note));
+    if (drift < 0) {continue;}
+    al[drift] = (al[drift] ?? '').replace(/\s*\/\/.*$/, '');
+    al[keyIdx] = `${(al[keyIdx] ?? '').trimEnd()}  ${note}`;
+  }
+  return al.join(eol);
+}
+
+/**
+ * 运行态热同步：能安全就地生效的立即生效（defaults/trace/crawl/cache/network.proxy 换算/新会话默认 profile）；
  * traceDir 与 cache.dir 改的是"目录位置"——正在浏览的页与已建索引会错位，标注重启生效。
+ * network.proxy 就地只作用于浏览器与外部下载器（装配时传参）；全局 fetch 认的是进程启动前的
+ * 环境变量，改完需重启面板才能作于 web-fetch 一类（UI 已标注）。
  */
 export function applyLiveConfig(ctx: PanelContext, patched: readonly ConfigPatchItem[]): PanelContext {
   let cache = ctx.cache;
@@ -789,6 +853,8 @@ export function applyLiveConfig(ctx: PanelContext, patched: readonly ConfigPatch
   let traceAutoTitle = ctx.config.traceAutoTitle;
   let crawlRobots = ctx.config.crawlRobots;
   let crawlCookiesPath = ctx.config.crawlCookiesPath;
+  let crawlSession = ctx.config.crawlSession;
+  let networkProxy = ctx.config.networkProxy;
   for (const { path, value } of patched) {
     const v = String(value);
     if (path.startsWith('defaults.')) {
@@ -797,12 +863,19 @@ export function applyLiveConfig(ctx: PanelContext, patched: readonly ConfigPatch
     } else if (path === 'trace.autoTitle') {traceAutoTitle = value === true;}
     else if (path === 'crawl.robots') {crawlRobots = v === 'ignore' ? 'ignore' : 'respect';}
     else if (path === 'crawl.cookiesPath') {crawlCookiesPath = v === '' ? undefined : v;}
+    else if (path === 'crawl.session') {crawlSession = value === true;}
+    else if (path === 'network.proxy') {networkProxy = v === '' ? undefined : v;}
     else if (path === 'profile') {config = { ...config, profile: v };}
     else if (path.startsWith('cache.')) {
       cache = recomputeCacheConfig(cache, { [path.slice('cache.'.length)]: value });
     }
   }
-  config = { ...config, defaults, traceAutoTitle, crawlRobots,
-    ...(crawlCookiesPath !== undefined ? { crawlCookiesPath } : {}) };
+  // 可清除的键要先摘再装：条件展开遇到 undefined 时，旧值会从 ...config 里活着下来，
+  // 于是"面板清空了但本轮仍然带着它"——写盘与内存态说谎，直到重启才对齐。
+  const { crawlCookiesPath: staleCookies, networkProxy: staleProxy, ...fixed } = config;
+  void staleCookies; void staleProxy;
+  config = { ...fixed, defaults, traceAutoTitle, crawlRobots, crawlSession,
+    ...(crawlCookiesPath !== undefined ? { crawlCookiesPath } : {}),
+    ...(networkProxy !== undefined ? { networkProxy } : {}) };
   return { ...ctx, config, cache };
 }

@@ -45,6 +45,7 @@ export interface FileDownloadToolOptions {
   readonly timeoutMs?: number;  // 下载总时限，默认 300 秒
   readonly fetchImpl?: typeof fetch;
   readonly robotsDefault?: RobotsPolicyMode; // 礼貌策略（装配层由 config crawl.robots 注入），默认 respect
+  readonly viaProxy?: boolean;   // 已知走代理：SSRF 只按字面量判（见 private-ip）
 }
 
 export class FileDownloadTool implements Tool {
@@ -59,6 +60,7 @@ export class FileDownloadTool implements Tool {
   private readonly root: string;
   private readonly doFetch: typeof fetch;
   private readonly robotsDefault: RobotsPolicyMode;
+  private readonly viaProxy: boolean;
   private readonly robots: RobotsCache;
 
   constructor(options: FileDownloadToolOptions = {}) {
@@ -68,7 +70,8 @@ export class FileDownloadTool implements Tool {
     this.requestTimeoutMs = options.timeoutMs ?? 300_000;
     this.doFetch = options.fetchImpl ?? fetch;
     this.robotsDefault = options.robotsDefault ?? 'respect';
-    this.robots = new RobotsCache({ fetchImpl: this.doFetch });
+    this.viaProxy = options.viaProxy ?? false;
+    this.robots = new RobotsCache({ fetchImpl: this.doFetch, viaProxy: this.viaProxy });
   }
 
   async execute(args: unknown, context: ToolContext): Promise<ToolResult> {
@@ -110,7 +113,7 @@ export class FileDownloadTool implements Tool {
         method: 'GET',
         headers: { 'User-Agent': AGENT_UA, Accept: '*/*' },
         signal: deadlineSignal(this.requestTimeoutMs, context.signal),
-      }, this.doFetch);
+      }, { fetchImpl: this.doFetch, viaProxy: this.viaProxy });
     } catch (error: unknown) {
       if (error instanceof FetchPolicyError) {
         return { ok: false, error: error.message };

@@ -27,5 +27,46 @@ if [ ! -e "$TSX" ]; then
   exit 1
 fi
 
+# 出站代理：Node 只在进程启动前读代理环境变量（运行中改写实测无效），因此必须在这里导出。
+# 取信顺序与 loader 一致——配置文件优先，其次沿用环境里已有的值；两者皆无则完全不碰环境。
+# 无头浏览器与外部下载器不吃这套环境（自带网络栈），由装配层按同一配置项显式传参。
+CONFIG_JSON="$PROJECT_ROOT/config.json"
+# --config 改写了配置来源，启动器得跟上，否则会从一份没在用的文件里读代理。
+# 相对路径按调用者 cwd 解析（本脚本不改 cwd），与装载层看到的路径同一口径。
+PREV=""
+for ARG in "$@"; do
+  case "$PREV" in
+    --config) CONFIG_JSON="$ARG"; break ;;
+  esac
+  case "$ARG" in
+    --config=*) CONFIG_JSON="${ARG#--config=}"; break ;;
+  esac
+  PREV="$ARG"
+done
+CFG_PROXY=""
+if [ -f "$CONFIG_JSON" ] && command -v node >/dev/null 2>&1; then
+  CFG_PROXY=$(CONFIG_JSON="$CONFIG_JSON" RESOLVE_FROM="$PROJECT_ROOT/package.json" node --input-type=commonjs -e '
+    const { createRequire } = require("node:module");
+    const fs = require("node:fs");
+    try {
+      const file = process.env.CONFIG_JSON;
+      // 从项目根解析依赖，而不是从配置文件所在目录：--config 指向 /tmp 时，后者会
+      // 抽不到 jsonc-parser，而异常被吞——表现为"代理静默不生效"这种难查现场。
+      const jsonc = createRequire(process.env.RESOLVE_FROM)("jsonc-parser");
+      const doc = jsonc.parse(fs.readFileSync(file, "utf8"));
+      const proxy = doc && doc.network && doc.network.proxy;
+      if (typeof proxy === "string") { process.stdout.write(proxy.trim()); }
+    } catch { /* 配置读不动就当没配代理：启动器不做诊断，真正的报错归装载层 */ }
+  ' 2>/dev/null || true)
+fi
+PROXY="${CFG_PROXY:-${HTTPS_PROXY:-${https_proxy:-}}}"
+if [ -n "$PROXY" ]; then
+  # NO_PROXY 的缺省值要分两步写：同一条 export 里引用它自己，在 set -u 下是"未设置"。
+  NO_PROXY="${NO_PROXY:-localhost,127.0.0.1,::1}"
+  export HTTP_PROXY="$PROXY" HTTPS_PROXY="$PROXY" http_proxy="$PROXY" https_proxy="$PROXY"
+  export NO_PROXY no_proxy="$NO_PROXY"
+  export NODE_USE_ENV_PROXY=1
+fi
+
 exec "$TSX" "$ENTRY" "$@"
 

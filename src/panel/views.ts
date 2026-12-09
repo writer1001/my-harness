@@ -351,7 +351,9 @@ ${num('defaults.toolTimeoutMs', '工具截止(ms)', view.defaults.toolTimeoutMs,
 <h2>爬取与行为（crawl / trace / profile）</h2>
 <div class="settings">
 ${sel('crawl.robots', 'robots', [['respect', 'respect 遵守'], ['ignore', 'ignore 跳过']], view.crawl.robots)}
+${sel('crawl.session', '站点浏览态', [['true', '开（游客 cookie/预热）'], ['false', '关（每次冷请求）']], String(view.crawl.session))}
 ${txt('crawl.cookiesPath', 'cookies 路径', view.crawl.cookiesPath, 'input/cookies.txt')}
+${txt('network.proxy', '出站代理（fetch 侧重启生效）', view.network.proxy, 'http://127.0.0.1:7897，留空=直连')}
 ${sel('trace.autoTitle', 'AI 自动命名', [['true', '开'], ['false', '关']], String(view.trace.autoTitle))}
 ${sel('profile', '默认角色', profiles.map((p) => [p, p]), view.profile)}
 </div>

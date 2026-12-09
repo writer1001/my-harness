@@ -41,8 +41,14 @@ pnpm exec playwright install chromium   # 动态页渲染需要；root 下另需
   // 检索凭据
   "search": { "apiKey": "tvly-你的Key" },
 
-  // 可省略。robots 是否遵守站点声明；cookiesPath 是 Netscape 格式的登录态文件
-  "crawl": { "robots": "respect", "cookiesPath": "input/cookies.txt" },
+  // 可省略：出站代理。Node 只在进程启动前读代理环境变量，所以下游的 fetch 靠 ./dsh（或 pnpm dsh）
+  // 启动时由启动器导出；无头浏览器与 yt-dlp 不吃这套环境，装配层按同一配置项显式传参。
+  // 代理软件需开“允许局域网连接”才能在 WSL 里访问（NAT 模式下地址是网关 IP，不是 WLAN IP）。
+  // "network": { "proxy": "http://127.0.0.1:7897" },
+
+  // 可省略。robots 是否遵守站点声明；cookiesPath 是 Netscape 格式的登录态文件；
+  // session 是否维持站点浏览态（游客 cookie、来路、撞访客墙时预热入口页），缺省开
+  "crawl": { "robots": "respect", "cookiesPath": "input/cookies.txt", "session": true },
 
   // 可省略。首轮结束后是否让框架发一次小调用给会话起标题
   "trace": { "autoTitle": true },

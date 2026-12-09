@@ -18,6 +18,7 @@ import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { truncateText } from '../../../utils/truncate.js';
 import { parseToolArgs } from '../support/tool-args.js';
 import { FetchPolicyError, deadlineSignal, safeFetch } from '../support/safe-fetch.js';
+import { SiteSession } from '../support/site-session.js';
 import { MAX_TEXT_BODY, readCappedText } from '../support/safe-body.js';
 import { AGENT_UA, RobotsCache } from '../support/robots.js';
 import { sleep } from '../../../utils/sleep.js';
@@ -48,6 +49,8 @@ export interface FetchToolOptions {
   readonly retryDelayMs?: number;    // 初始退避间隔，默认 1000
   readonly robotsDefault?: RobotsPolicyMode; // 礼貌策略（装配层由 config crawl.robots 注入），默认 respect
   readonly allowPrivate?: boolean;   // 仅供测试本地服务器；对外装配不开放
+  readonly viaProxy?: boolean;       // 已知走代理：SSRF 只按字面量判，不被污染的 DNS 误杀（见 private-ip）
+  readonly session?: SiteSession;    // 站点浏览态（cookie jar / Referer 链 / 访客预热）；缺省自建且启用
   readonly cache?: ResponseCache;    // 文本响应磁盘缓存（装配层注入；未开启则不传）
   readonly maxBodyBytes?: number;    // 响应体体积闸门，默认 MAX_TEXT_BODY；测试用小值验证拒读路径
 }
@@ -65,6 +68,8 @@ export class FetchTool implements Tool {
   private readonly retryDelayMs: number;
   private readonly robotsDefault: RobotsPolicyMode;
   private readonly allowPrivate: boolean;
+  private readonly viaProxy: boolean;
+  private readonly session: SiteSession;
   private readonly robots: RobotsCache;
   private readonly cache: ResponseCache | undefined;
   private readonly maxBodyBytes: number;
@@ -80,7 +85,9 @@ export class FetchTool implements Tool {
     this.timeoutMs = this.requestTimeoutMs * (this.maxRetries + 1) + this.retryDelayMs * this.maxRetries + 15_000;
     this.robotsDefault = options.robotsDefault ?? 'respect';
     this.allowPrivate = options.allowPrivate ?? false;
-    this.robots = new RobotsCache({ fetchImpl: this.doFetch, allowPrivate: this.allowPrivate });
+    this.viaProxy = options.viaProxy ?? false;
+    this.session = options.session ?? new SiteSession();
+    this.robots = new RobotsCache({ fetchImpl: this.doFetch, allowPrivate: this.allowPrivate, viaProxy: this.viaProxy });
     this.cache = options.cache;
     this.maxBodyBytes = options.maxBodyBytes ?? MAX_TEXT_BODY;
   }
@@ -112,7 +119,8 @@ export class FetchTool implements Tool {
     }
 
     // 缓存查询在 robots 之后：新鲜命中不发网络；过期但有服务器指纹则带条件头再验证。
-    // 仅 GET 参与（HEAD 结果与 GET 不同形）。
+    // 仅 GET 参与（HEAD 结果与 GET 不同形）。缓存键刻意只用模型传入的头——会话头（Cookie/Referer）
+    // 随浏览轨迹变化，进了键就等于每请求一条新缓存，命中率归零。
     const cache = this.cache;
     const cacheKey = cache !== undefined && use_cache && method === 'GET'
       ? ResponseCache.key('web-fetch', [url, stableHeaders(headers)])
@@ -136,7 +144,18 @@ export class FetchTool implements Tool {
           method,
           headers: { 'User-Agent': AGENT_UA, ...headers, ...conditional },
           signal,
-        }, this.doFetch, 5, this.allowPrivate);
+        }, {
+          fetchImpl: this.doFetch, allowPrivate: this.allowPrivate, viaProxy: this.viaProxy, session: this.session,
+        });
+
+        // 访客墙（432/401/403/跳登录）：先走一次入口页建立游客态再重试——实测这是微博、
+        // 小红书一类站的唯一匿名通路。markWarmed 保证每主机只试一次，不会反复挠门。
+        if (method === 'GET' && !response.ok
+          && this.session.shouldWarmUp(url, response.status, response.url)) {
+          this.session.markWarmed(url);
+          await this.warmUp(url, context.signal);
+          continue;
+        }
 
         // 304：服务器确认内容未变——只花一个空头，刷新时间窗后复用旧副本。
         if (response.status === 304 && cache !== undefined && cacheKey !== undefined && stale !== undefined) {
@@ -166,6 +185,16 @@ export class FetchTool implements Tool {
         const raw = bodyRead.text;
         const contentType = response.headers.get('content-type') ?? '';
         const body = isHtmlContent(contentType, raw) ? extractReadableText(raw) : raw;
+
+        // 空正文是反爬的常见成败形态：访客墙不总是回 403/432，也会回 200 但把你打发走。
+        // 实测现场：微博容器接口同一会话里第二发返 200 零字节。不显式说出来的话，
+        // 模型会把它当成"这个号确实没内容"——静默失效比报错难查得多。
+        if (body.trim() === '') {
+          return {
+            ok: false,
+            error: `HTTP ${response.status} 但正文为空（可能是访客墙、需要登录态或接口已变）；不要据此断定该页无内容`,
+          };
+        }
 
         const truncated = offset > 0
           ? `[偏移 ${offset}]（总长 ${body.length}）\n` + truncateText(body.slice(offset), max_chars)
@@ -208,6 +237,25 @@ export class FetchTool implements Tool {
         return { ok: false, error: `Network Error: ${reason}` };
       }
     }
+  }
+
+  /**
+   * 访客预热：取站点根页，跟完重定向链（入口页常 302 到通行证域，游客 cookie 在那里下发）。
+   * 正文不读也不报错——要的是 jar 里多出的几条 cookie，不是内容；因此也不计入重试次数。
+   */
+  private async warmUp(url: string, signal?: AbortSignal): Promise<void> {
+    const entry = SiteSession.entryUrl(url);
+    if (entry === undefined) {return;}
+    try {
+      const response = await safeFetch(entry, {
+        method: 'GET',
+        headers: { 'User-Agent': AGENT_UA, Accept: 'text/html' },
+        signal: deadlineSignal(this.requestTimeoutMs, signal),
+      }, {
+        fetchImpl: this.doFetch, allowPrivate: this.allowPrivate, viaProxy: this.viaProxy, session: this.session,
+      });
+      await response.body?.cancel().catch(() => {});
+    } catch {/* 预热失败不阻断：重试原请求后会走正常错误分支 */}
   }
 }
 

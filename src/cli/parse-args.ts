@@ -164,10 +164,11 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
 
   // 子命令 trace：list / show / rename / remove。
   // rename/remove 为保留词：标题恰为它们时用 ID/文件路径定位（开发阶段接受此取舍，换取无歧义解析）。
+  // list 同例显式接住：不接则被当成会话目标，报出"未找到会话：list"这种让人怀疑人生的错。
   if (command === 'trace') {
     const withDir = <T extends object>(rest: T): T & { outputDir?: string } => outputDir !== undefined ? { ...rest, outputDir } : rest;
     const second = positionals[1];
-    if (second === undefined) {return withDir({ type: 'trace', action: 'list' } as const);}
+    if (second === undefined || second === 'list') {return withDir({ type: 'trace', action: 'list' } as const);}
 
     if (second === 'rename') {
       const target = positionals[2];

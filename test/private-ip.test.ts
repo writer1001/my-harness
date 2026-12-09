@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { isPrivateHost, isPrivateTarget } from '../src/implementations/tools/support/private-ip.js';
+import { isPrivateHost, isPrivateTarget, proxyActiveFromEnv } from '../src/implementations/tools/support/private-ip.js';
 
 describe('isPrivateHost', () => {
   it('拦截 loopback', () => {
@@ -99,5 +99,33 @@ describe('isPrivateTarget 域名解析拦截', () => {
     expect(await mix.isPrivateTarget('mix.test')).toBe(true);
     const clean = await withLookup([{ address: '93.184.216.34', family: 4 }, { address: '142.250.0.1', family: 4 }]);
     expect(await clean.isPrivateTarget('clean.test')).toBe(false);
+  });
+});
+
+describe('走代理时的判定退化（实测现场：污染 DNS 把 youtube/google 返到保留段）', () => {
+  const poisoned = { resolve: async () => ['157.240.7.20', '127.0.0.1'] };
+
+  it('viaProxy=true 时不再拿解析结果当证据（否则境外站全体被误杀）', async () => {
+    expect(await isPrivateTarget('blocked-overseas.test', { viaProxy: true, ...poisoned })).toBe(false);
+    // 同一输入不开代理则仍拦：退化只关"解析结果"这一层，不是关掉闸门
+    expect(await isPrivateTarget('blocked-overseas.test', poisoned)).toBe(true);
+  });
+
+  it('字面量一层不动：代理开着也拦得住回环/内网/元数据地址与换皮写法', async () => {
+    for (const host of ['127.0.0.1', 'localhost', 'api.localhost', '169.254.169.254', '192.168.1.1', '10.0.0.1', '[::ffff:127.0.0.1]', '[::1]']) {
+      expect(await isPrivateTarget(host, { viaProxy: true, ...poisoned }), host).toBe(true);
+    }
+  });
+
+  it('公网 IP 字面量依旧放行（不查 DNS）', async () => {
+    expect(await isPrivateTarget('93.184.216.34', { viaProxy: true, ...poisoned })).toBe(false);
+    expect(await isPrivateTarget('93.184.216.34', poisoned)).toBe(false);
+  });
+
+  it('proxyActiveFromEnv 认 Node 实际取信的那组变量', () => {
+    expect(proxyActiveFromEnv({})).toBe(false);
+    expect(proxyActiveFromEnv({ HTTPS_PROXY: '  ' })).toBe(false);   // 空串不算已配
+    expect(proxyActiveFromEnv({ https_proxy: 'http://127.0.0.1:7897' })).toBe(true);
+    expect(proxyActiveFromEnv({ ALL_PROXY: 'http://x:1' })).toBe(true);
   });
 });

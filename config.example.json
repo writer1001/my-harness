@@ -13,7 +13,16 @@
   // "routing": { "title": [0], "summarize": [0] },
   "defaults": { "maxTurns": 10, "temperature": 0.7, "topP": 1, "maxTokens": 4096, "toolFreshTurns": 1 },
   "search": { "apiKey": "在这里填你的 Tavily Key" },
-  "crawl": { "robots": "respect", "cookiesPath": "input/cookies.txt" },
+  "crawl": { "robots": "respect", "cookiesPath": "input/cookies.txt", "session": true },
+  // 可省略：站点浏览态（缺省开）。维持游客 cookie、Referer 链，并在撞上访客墙（432/401/403/跳登录）
+  // 时先走一次入口页再重试。只记站点下发的游客态，不读用户凭据文件，也不落盘（重启即重走）。
+  // 注意它不是万能钥匙：实测能解锁 X 的游客内容，解锁不了微博（那边需要执行 JS，属协议逆向，不做）。
+  // 关掉后每个请求都是冷请求，相当一部分站会直接拒。
+  // 可选：出站代理。需经 ./dsh（或 pnpm dsh）启动才会作用于全局 fetch——Node 只在
+  // 进程启动前读代理环境变量，启动器据此导出；浏览器与外部下载器另由装配层显式传参。
+  // WSL 里地址用宿主机网关 IP（ip route 看到的 default via），不是 WLAN IP；代理软件需开“允许局域网连接”。
+  // 只收 http(s)：socks 会被运行时取回能力静默忽略，故装载期就拒。
+  // "network": { "proxy": "http://127.0.0.1:7897" },
   "trace": { "autoTitle": true },
   "cache": { "enabled": true, "ttlHours": 6, "maxEntries": 500, "maxMb": 64, "dir": ".cache/web" },
   "profile": "spider",

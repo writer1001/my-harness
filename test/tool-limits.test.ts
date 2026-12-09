@@ -206,15 +206,18 @@ describe('读回喂口径补齐', () => {
     if (r.ok) {expect(r.data.length).toBeLessThanOrEqual(20_000 + 100);}
   });
 
-  it('search-file 模型面参数为蛇形 max_results', async () => {
+  it('search-file 模型面参数为蛇形 max_results；旧驼峰键显式拒绝', async () => {
     const tool = new SearchFileTool({ root: process.cwd() });
     const r = await tool.execute({ query: 'fold', max_results: 2 }, ctx);
     expect(r.ok).toBe(true);
     if (r.ok) {expect(r.data.split('\n').filter((l) => l !== '').length).toBeLessThanOrEqual(2);}
-    // 驼峰旧名会被 zod 拒绝并给模型纠正提示
+    // 静默剥键会让模型误以为参数生效（A-2 锁定的意图）：顶层未知键必须报错并提示核对参数名。
     const stale = await tool.execute({ query: 'fold', maxResults: 2 }, ctx);
-    // 旧键不会崩：snake 取默认值 20 —— 静默兼容比报错更坏，但 zod 不 strict 时未知键被剥。
-    expect(stale.ok).toBe(true);
+    expect(stale.ok).toBe(false);
+    if (!stale.ok) {
+      expect(stale.error).toContain('maxResults');
+      expect(stale.error).toContain('核对参数名');
+    }
   });
 
   it('bulk 归类靠结构化前缀而非文案子串', () => {

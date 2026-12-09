@@ -125,14 +125,41 @@ export function isPrivateHost(hostname: string): boolean {
 /**
  * 完整判定：先查字面量；不是 IP 形式才做域名解析，把每个解析结果再过一遍字面量判定。
  * 已是公网 IP 字面量的不再查 DNS——答案不可能比字面量更好。
+ *
+ * `viaProxy` 为真时跳过域名解析那一步，只按字面量判。理由：请求交给代理后，本机解析出的地址
+ * 描述的是一条**不会走的路**（实际连接对象是代理），拿它当 SSRF 证据会误杀——被污染的 DNS 会把
+ * 境外站点返到保留段地址，造成"配了代理仍被判定为内网"。不是放松：字面量一层照旧全量拦，
+ * 模型直接写 http://127.0.0.1、http://169.254.169.254、http://[::ffff:127.0.0.1] 依旧被拒；
+ * 真要让代理去访问内网，那是代理软件的策略，不在本层职责内。
+ *
+ * resolve 可注入（缺省用系统解析），以便测试把"域名解到内网"这一危险形状离线复现。
  */
-export async function isPrivateTarget(hostname: string): Promise<boolean> {
+export async function isPrivateTarget(
+  hostname: string,
+  options: { viaProxy?: boolean; resolve?: (host: string) => Promise<readonly string[]> } = {},
+): Promise<boolean> {
   const bare = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (isPrivateHost(bare)) {return true;}
   if (isIP(bare) !== 0) {return false;}
+  if (options.viaProxy === true) {return false;}
 
+  const resolve = options.resolve ?? defaultResolve;
   try {
-    const addresses = await lookup(bare, { all: true });
-    return addresses.some((entry) => isPrivateHost(entry.address));
+    const addresses = await resolve(bare);
+    return addresses.some(isPrivateHost);
   } catch {return false;}
+}
+
+async function defaultResolve(host: string): Promise<readonly string[]> {
+  const entries = await lookup(host, { all: true });
+  return entries.map((entry) => entry.address);
+}
+
+/**
+ * 环境里是否已配代理（与 Node 取信的变量名同集）。用于装配层判定：用户只导环境变量
+ * 而没写配置项时，实际出口同样是代理，SSRF 判定得跟着退化。
+ */
+export function proxyActiveFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  return ['ALL_PROXY', 'all_proxy', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy']
+    .some((key) => (env[key] ?? '').trim() !== '');
 }

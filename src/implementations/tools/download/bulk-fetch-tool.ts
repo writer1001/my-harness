@@ -35,12 +35,14 @@ export interface BulkFetchToolOptions {
   readonly fetchImpl?: typeof fetch; // 透传给 FileDownloadTool（测试注入）
   readonly budgetMs?: number;        // 整轮时间预算（每条自带 300s 下载超时，无总预算会死等），默认 10 分钟
   readonly robotsDefault?: RobotsPolicyMode; // 透传给内部 file-download（礼貌开关归 config）
+  readonly viaProxy?: boolean;       // 透传给内部 file-download（走代理时 SSRF 只按字面量判）
 }
 
 export class BulkFetchTool implements Tool {
   readonly name = 'bulk-fetch';
   readonly description =
-    '按清单文件批量下载资源：读 input/ 下的 URL 清单（每行一个，支持 # 注释），'
+    '按清单文件批量下载资源：读项目根内任意位置的 URL 清单（每行一个，支持 # 注释）——'
+    + '调研中自己 file-write 一份清单再喂进来是正当用法，不必预置在 input/。'
     + '逐条走 file-download 的护栏（去重、类型归位、大小上限、记账），返回汇总报告。';
   readonly parameters: JSONSchema = zodSchemaToToolParameters(bulkFetchParameters);
 
@@ -57,6 +59,7 @@ export class BulkFetchTool implements Tool {
     this.downloader = new FileDownloadTool({
       root: this.root,
       robotsDefault: options.robotsDefault ?? 'respect',
+      ...(options.viaProxy !== undefined ? { viaProxy: options.viaProxy } : {}),
       ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
     });
   }

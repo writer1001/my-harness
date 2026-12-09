@@ -23,9 +23,12 @@ pnpm test             # vitest run
 ```
 
 The root `./dsh` wrapper resolves its own location and runs `src/main.ts` with the project-local
-runner, so it needs no build and does not change the caller's working directory. Some media tools
-need binaries on PATH, and dynamic-page rendering needs a browser install; both report what is
-missing instead of failing silently.
+runner, so it needs no build and does not change the caller's working directory. It also exports
+`network.proxy` from `config.json` as proxy env vars before starting Node — Node reads those only
+at process bootstrap, so bypassing the wrapper (`node dist/main.js`) leaves the runtime's built-in
+fetch direct; the headless browser and yt-dlp still get the proxy because the assembly layer passes
+it explicitly. Some media tools need binaries on PATH, and dynamic-page rendering needs a browser
+install; both report what is missing instead of failing silently.
 
 ## Repository layout
 
@@ -129,6 +132,10 @@ could bypass it.
   random values, so fold determinism and byte-identical replays hold for them too. Long-running
   tools must declare a timeoutMs above the config fallback, or the global cap kills them.
 - Cache and manifest failures degrade to diagnostics and never abort the primary operation.
+- Site session state (visitor cookies, referer trail) is memory-only: never seeded from the user's
+  credential file, never persisted to disk, and cookie values never reach tool output, traces, or
+  logs (diagnostics report counts only). It adds no pacing of its own — request intervals stay under
+  the robots policy switch.
 
 ## Definition of done
 
