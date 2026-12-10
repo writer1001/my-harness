@@ -91,6 +91,18 @@ export const userConfigSchema = z.object({
    */
   pluginDirs: z.array(z.string().min(1).max(200)).default([])
     .describe('缺省空=不装载外部插件。写了目录即授权其中的代码以本框架同等权限运行'),
+  /**
+   * 长期记忆（可整块省略 = 取下列缺省）。
+   *
+   * 不设开关字段：关掉记忆就是把 memory-write 从角色工具表里去掉，再加一个布尔量会与角色
+   * 名单构成两处真相（两边不一致时到底算开还是关，没人说得清）。
+   */
+  memory: z.object({
+    dir: z.string().min(1).max(120).default('memory')
+      .describe('记忆目录（相对项目根）。每条目一个 markdown，条目名由 name 拼成'),
+    indexMaxChars: z.number().int().min(200).max(20_000).default(3000)
+      .describe('注入系统提示的索引长度预算（字符）：超出则按序截断并告知还剩几条未列'),
+  }).optional(),
   /** trace 行为（可整块省略）：新会话默认名 session_N；autoTitle 控制首轮后 AI 是否自动改标题 */
   trace: z.object({
     autoTitle: z.boolean().default(true).describe('首轮结束后用小调用给会话起标题（默认开）；关闭则保留 session_N 默认名'),

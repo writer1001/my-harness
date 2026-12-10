@@ -78,6 +78,10 @@ export const RETENTION: Readonly<Record<string, Retention>> = {
   'shell':      { level: 'costly', hint: '命令输出不缓存；如仍需要可重跑（注意副作用），结论应已写入回答/产物' },
   'bilibili':   { level: 'costly', hint: '站点接口结果不入本地缓存：重发会重请 B 站（有风控可能）；关键信息应已记进回答或笔记' },
   'task':       { level: 'costly', hint: '子代理的最终结论；重发 task 会重跑并重花额度（不会续用同一子会话），需要过程细节可按回报里的子会话 ID 读 traces/<id>.jsonl' },
+  // 本仓文件类工具的结果都是"盘上有东西"：改动与命中都能靠重读/重扫再现，所以走正常窗口。
+  'file-edit':      { level: 'on-disk', hint: '文件改动已落盘：用 file-read 重读确认，或搜 traces 里的本轮记录' },
+  'search-content': { level: 'on-disk', hint: '重发同查询会重扫本地文件（零网络，但比缓存慢）；关键位置应已写进回答' },
+  'memory-write':   { level: 'on-disk', hint: '记忆已落盘：按回报里的路径 file-read 该文件，或等下次装配进索引' },
   'todo-write': { level: 'lost', hint: '清单以最新一次提交为准' },
 };
 

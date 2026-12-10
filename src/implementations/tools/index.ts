@@ -52,6 +52,15 @@ export type { ShellToolArgs, ShellToolOptions } from './agent/shell/index.js';
 export { SearchFileTool, searchFileParameters } from './fs/search-file-tool.js';
 export type { SearchFileArgs, SearchFileOptions } from './fs/search-file-tool.js';
 
+export { SearchContentTool, searchContentParameters } from './fs/search-content-tool.js';
+export type { SearchContentArgs, SearchContentToolOptions } from './fs/search-content-tool.js';
+
+export { FileEditTool, fileEditParameters } from './fs/file-edit-tool.js';
+export type { FileEditArgs, FileEditToolOptions } from './fs/file-edit-tool.js';
+
+export { MemoryWriteTool, memoryWriteParameters } from './memory/memory-write-tool.js';
+export type { MemoryWriteArgs, MemoryWriteToolOptions } from './memory/memory-write-tool.js';
+
 export { TodoWriteTool, todoWriteParameters } from './agent/todo-write-tool.js';
 export type { TodoWriteArgs } from './agent/todo-write-tool.js';
 

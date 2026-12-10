@@ -13,6 +13,8 @@
     "site-crawl",
     "file-read",
     "file-write",
+    "file-edit",
+    "memory-write",
     "document-read",
     "list-dir"
   ],

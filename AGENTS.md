@@ -135,6 +135,11 @@ could bypass it.
   random values, so fold determinism and byte-identical replays hold for them too. Long-running
   tools must declare a timeoutMs above the config fallback, or the global cap kills them.
 - Cache and manifest failures degrade to diagnostics and never abort the primary operation.
+- Any tool that touches the filesystem takes its base directory from the mount context
+  (`MountContext.root`, injectable via `buildRuntime({ root })`) rather than calling
+  `projectRoot()` itself. A plugin-style tool that resolves its own root silently writes into the
+  real repository during tests — this actually happened: a memory entry landed in the repo root
+  and then poisoned the next run's injected index.
 - Site session state (visitor cookies, referer trail) is memory-only: never seeded from the user's
   credential file, never persisted to disk, and cookie values never reach tool output, traces, or
   logs (diagnostics report counts only). It adds no pacing of its own — request intervals stay under

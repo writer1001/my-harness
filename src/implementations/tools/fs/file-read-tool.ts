@@ -12,7 +12,8 @@ import { truncateText } from '../../../utils/truncate.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { projectRoot } from '../../../utils/project-root.js';
 import { safeRelativeFilename, withinRoot } from '../support/path-safety.js';
-import { readCapped, secretReadNote } from '../support/read-cap.js';
+import { readCapped } from '../support/read-cap.js';
+import { secretReadNote } from '../support/secret-path.js';
 import { parseToolArgs } from '../support/tool-args.js';
 
 const TEXT_ENCODINGS = ['utf-8', 'utf8', 'ascii', 'latin1', 'base64'] as const;

@@ -361,8 +361,11 @@ export async function queryInput(ctx: PanelContext): Promise<readonly InputFileR
   return out;
 }
 
-/** 文件路由允许的顶层目录——.env / config.json / .cache 从路由层面就够不着。 */
-const ALLOWED_TOP = new Set(['output', 'input', 'docs', 'profiles']);
+/**
+ * 文件路由允许的顶层目录——.env / config.json / .cache 从路由层面就够不着。
+ * memory 在内：它是用户自己的知识资产（默认进版本库），面板要能翻看与清理。
+ */
+const ALLOWED_TOP = new Set(['output', 'input', 'docs', 'profiles', 'memory']);
 
 export interface PanelPathOk { readonly ok: true; readonly target: string }
 export interface PanelPathDeny { readonly ok: false; readonly reason: 'outside' | 'notallowed' }

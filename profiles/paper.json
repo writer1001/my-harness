@@ -12,6 +12,8 @@
     "document-read",
     "file-read",
     "file-write",
+    "file-edit",
+    "memory-write",
     "file-info",
     "web-fetch",
     "web-search",

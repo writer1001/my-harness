@@ -20,6 +20,9 @@
     "document-read",
     "bulk-fetch",
     "input-read",
+    "file-edit",
+    "search-content",
+    "memory-write",
     "todo-write",
     "bilibili"
   ],

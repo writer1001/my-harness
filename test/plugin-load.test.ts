@@ -78,12 +78,13 @@ export default {
 `;
 }
 
-/** 最小挂载上下文：插件装载只用到 services，config 字段留空形状。 */
-function fakeContext(services: PluginServices): MountContext {
+/** 最小挂载上下文：插件装载只用到 services 与 root，config 字段留空形状。 */
+function fakeContext(services: PluginServices, root = '/tmp/whatever'): MountContext {
   const config = {
     pluginDirs: [], crawlRobots: 'respect', crawlSession: true, traceAutoTitle: false,
+    memoryDir: 'memory', memoryIndexMaxChars: 3000,
   } as unknown as ResolvedConfig;
-  return { ...config, services };
+  return { ...config, services, root };
 }
 
 describe('loadExternalPlugins 成功路径', () => {

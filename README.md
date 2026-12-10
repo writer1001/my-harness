@@ -57,6 +57,11 @@ pnpm exec playwright install chromium   # 动态页渲染需要；root 下另需
   // 写法与约束见 plugins/README.md。
   // "pluginDirs": ["plugins"],
 
+  // 可省略：长期记忆。一条一文件放在这个目录里，下次运行会把标题与"何时看"作为索引
+  // 追加到系统提示末尾（空目录则完全不追加）。写入入口是 memory-write 工具。
+  // 目录默认进版本库，是用户自己的知识资产；不要往里写密钥。
+  // "memory": { "dir": "memory", "indexMaxChars": 3000 },
+
   // 可省略。首轮结束后是否让框架发一次小调用给会话起标题
   "trace": { "autoTitle": true },
 

@@ -11,9 +11,8 @@ import type { JSONSchema, Tool, ToolContext, ToolResult } from '../../../types/i
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { projectRoot } from '../../../utils/project-root.js';
 import { withinRootDir } from '../support/path-safety.js';
+import { shouldSkipDir } from '../support/scan-ignore.js';
 import { parseToolArgs } from '../support/tool-args.js';
-
-const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', '.next', '.cache', 'out']);
 
 export const searchFileParameters = z.object({
   query: z.string().min(1).describe('文件名包含的字符串，忽略大小写'),
@@ -72,7 +71,7 @@ export class SearchFileTool implements Tool {
         return;
       }
       if (entry.isDirectory()) {
-        if (IGNORED_DIRS.has(entry.name)) {
+        if (shouldSkipDir(entry.name)) {
           continue;
         }
         await this.search(join(dir, entry.name), query, maxResults, out);

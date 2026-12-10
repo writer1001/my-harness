@@ -12,6 +12,8 @@ import { AgentLoop, compactSession, type AgentRunResult } from '../core/agent-lo
 import { createLLMProvider, LLMProviderRouter, type LLMProviderConfig } from '../implementations/llm/index.js';
 import { createSystemMessage, Session } from '../implementations/session/index.js';
 import { isTodoStore, type TodoItem, type TodoStore } from '../implementations/tools/agent/todo-write-tool.js';
+import { isMemoryStore, type MemoryUsage } from '../implementations/tools/memory/memory-write-tool.js';
+import { MemoryStore } from '../implementations/memory/store.js';
 import type { SubagentOutcome, SubagentSpawner } from '../implementations/tools/index.js';
 import { loadPreset, mountBuiltinPlugins, ToolRegistry, type MountContext } from '../preset/index.js';
 import { createPluginServices, loadExternalPlugins } from '../plugin/index.js';
@@ -31,6 +33,8 @@ export interface BuiltRuntime {
   /** 压缩摘要小调用专用路由（config.routing.summarize）；缺省同上。 */
   readonly summarizeLlm: LLMProvider;
   readonly todo?: Tool & TodoStore;
+  /** 记忆工具实例（角色引用了才有）：收尾时用它判定本轮是否一行没写。 */
+  readonly memory?: Tool & MemoryUsage;
   readonly context?: ContextConfig;
   readonly recorder: TraceRecorder;
   readonly info: WelcomeInfo;
@@ -58,6 +62,11 @@ export interface BuildRuntimeOptions {
   readonly llm?: LLMProvider;
   /** profiles 目录覆盖（面板测试用）；缺省 loadPreset 内部规则。 */
   readonly presetDir?: string;
+  /**
+   * 项目根覆盖：记忆目录与插件目录这类锚在仓库根的路径由此注入。
+   * 不开放就无法测跨进程闭环（测试会去扫真实仓的 memory/）；生产调用不传，行为不变。
+   */
+  readonly root?: string;
   /** 轮次上限覆盖（子代理预算闸）：优先级高于角色与全局缺省——护栏由装配施加，不靠角色自觉。 */
   readonly maxTurns?: number;
   /** 复用父运行时的后端实例（子装配用）：同一批 provider 不应为子任务再 new 一份。 */
@@ -119,14 +128,14 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
       profileName = options.profile;
     }
 
-    // 装载外部插件：pluginDirs 为空即完全不装载（那是信任开关，不是性开关）。必须在角色装载
+    // 装载外部插件：pluginDirs 为空即完全不装载（那是信任开关，不是性能开关）。必须在角色装载
     // 之前，否则引用了插件工具的角色会在解析时报"未知工具"。后于内置挂载才能检出重名。
     // 新增工具名由登记簿差集算出，供下面的"装了却没引用"诊断用。
     if (config.pluginDirs.length > 0) {
       const beforeNames = new Set(registry.names());
       const loaded = await loadExternalPlugins({
         dirs: config.pluginDirs,
-        root: projectRoot(),
+        root: options.root ?? projectRoot(),
         registry,
         services,
       });
@@ -135,7 +144,10 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
     }
 
     const preset = await loadPreset(profileName, {
-      registry, context: { ...config, services, ...(spawner !== undefined ? { subagent: spawner } : {}) },
+      registry, context: {
+        ...config, services, root: options.root ?? projectRoot(),
+        ...(spawner !== undefined ? { subagent: spawner } : {}),
+      },
       ...(options.presetDir !== undefined ? { presetDir: options.presetDir } : {}),
     });
     // 装了插件而本角色一个都没引用：几乎肯定是角色漏写。不提示的话用户只看到
@@ -154,13 +166,24 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
     if (todoTool !== undefined && restoreTodos !== undefined) {
       todoTool.restore(restoreTodos);
     }
+    const memoryTool = preset.tools.find(isMemoryStore);
+
+    // 记忆索引追加到系统提示**末尾**：服务商的前缀缓存在第一个不相同的字节处失效，
+    // 所以把会变的部分放尾部，角色提示与工具声明这些不变的前缀才能稳定命中。
+    // 索引只在装配时算一次，会话中途新写的记忆不会反过来扰动已定型的窗口（避免同一会话里
+    // 看到两套记忆现状）；子运行时装载同样走这里，所以子代理也拿得到长期记忆。
+    const memoryStore = new MemoryStore({ root: options.root ?? projectRoot(), dir: config.memoryDir });
+    const memoryIndex = await memoryStore.indexText(config.memoryIndexMaxChars);
+    const systemPrompt = memoryIndex.text === ''
+      ? preset.systemPrompt
+      : `${preset.systemPrompt}\n\n${memoryIndex.text}`;
 
     const session = restoreHistory !== undefined && options.restoreSessionId !== undefined
       ? new Session({
           id: options.restoreSessionId,
-          initialHistory: [createSystemMessage(preset.systemPrompt), ...restoreHistory],
+          initialHistory: [createSystemMessage(systemPrompt), ...restoreHistory],
         })
-      : beginSession(preset.systemPrompt);
+      : beginSession(systemPrompt);
 
     const agent = new AgentLoop({
       llm, session, tools,
@@ -179,6 +202,7 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
       titleLlm: routers.title,
       summarizeLlm: routers.summarize,
       ...(todoTool !== undefined ? { todo: todoTool } : {}),
+      ...(memoryTool !== undefined ? { memory: memoryTool } : {}),
       ...(preset.context !== undefined ? { context: preset.context } : {}),
       recorder: new TraceRecorder({ outputDir: config.traceDir }),
       newSession: options.restoreSessionId === undefined,
@@ -364,6 +388,13 @@ export async function runAndRecord(
   });
 
   await runtime.recorder.writeTodos(runtime.session.id, runtime.todo?.getTodos() ?? []);
+
+  // 记忆提示：多轮任务跑完一条都没记，说明有价值的结论正随时丢弃（窗口会被压缩与投影）。
+  // 只是一句 stderr 提示，不烧任何调用——自动复盘得额外发一轮模型请求，而多数轮确实无东西可记。
+  if (runtime.memory !== undefined && runtime.memory.writtenCount() === 0
+    && settled.finishReason === 'stop' && settled.turns >= 4) {
+    viewer.note('本轮未写长期记忆：若有跨会话有用的结论（验证过的做法、踩过的坑），值得 memory-write 记一条');
+  }
 
   // 首轮成功且开启 autoTitle：AI 总结标题追加为 meta（覆盖默认名的显示）。
   // 失败静默保默认名（命名是装饰，不是主流程）；prompt 模式进程退出前 await 完成。

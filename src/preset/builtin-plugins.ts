@@ -9,11 +9,13 @@ import type { ResolvedConfig } from '../config/loader.js';
 import type { SubagentSpawner } from '../implementations/tools/index.js';
 import type { PluginServices } from '../plugin/sdk.js';
 import { ResponseCache } from '../implementations/cache/index.js';
+import { MemoryStore } from '../implementations/memory/store.js';
 import { proxyActiveFromEnv } from '../utils/net-error.js';
 import { SiteSession } from '../implementations/tools/support/site-session.js';
 import {
   createSearchProvider,
   FetchTool, RenderTool, SearchTool, CrawlTool, SiteCrawlTool, FileReadTool, FileWriteTool,
+  FileEditTool, SearchContentTool, MemoryWriteTool,
   InputReadTool, FileDownloadTool, MediaDownloadTool, FileInfoTool, DocumentReadTool,
   BulkFetchTool, ListDirTool, LocalCommandExecutor, SearchFileTool, ShellTool, TodoWriteTool,
   TaskTool, BilibiliTool,
@@ -34,6 +36,11 @@ import type { Disposer, ToolRegistry } from './registry.js';
  */
 export interface MountContext extends ResolvedConfig {
   readonly services: PluginServices;
+  /**
+   * 本次装配的项目根（测试可注入临时目录）。碰文件的工具一律用它而不是自己调
+   * projectRoot()：否则测试会静默写进真实仓——真实发生过（memory 写到了仓根）。
+   */
+  readonly root: string;
   readonly subagent?: SubagentSpawner;
 }
 
@@ -98,12 +105,18 @@ const webPlugin: ToolPlugin<MountContext> = {
   },
 };
 
-/** files 插件：文件写入 / 读取 + 产物体检 + 直链/媒体下载 + 用户素材只读。 */
+/** files 插件：文件写入 / 读取 / 就地修改 + 内容搜索 + 产物体检 + 直链/媒体下载 + 用户素材只读 + 记忆写入。 */
 const filesPlugin: ToolPlugin<MountContext> = {
   name: 'files',
   mount(registry) {
     const disposers: Disposer[] = [
       registry.register('file-write', () => new FileWriteTool()),
+      registry.register('file-edit', (config) => new FileEditTool({ root: config.root })),
+      registry.register('search-content', (config) => new SearchContentTool({ root: config.root })),
+      // 记忆工具与装配层的索引注入必须指向同一目录：两边都取 config.root。
+      registry.register('memory-write', (config) => new MemoryWriteTool({
+        store: new MemoryStore({ root: config.root, dir: config.memoryDir }),
+      })),
       registry.register('file-read', () => new FileReadTool()),
       registry.register('file-download', (config) => new FileDownloadTool({ robotsDefault: config.crawlRobots, viaProxy: proxyKnown(config) })),
       registry.register('media-download', (config) => new MediaDownloadTool({

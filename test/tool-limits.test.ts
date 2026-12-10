@@ -16,7 +16,7 @@ import { DocumentReadTool } from '../src/implementations/tools/fs/document-read-
 import { ListDirTool } from '../src/implementations/tools/fs/list-dir-tool.js';
 import { SearchFileTool } from '../src/implementations/tools/fs/search-file-tool.js';
 import { REUSE_NOTICE_PREFIX } from '../src/implementations/tools/download/file-download-tool.js';
-import { secretReadNote } from '../src/implementations/tools/support/read-cap.js';
+import { secretReadNote } from '../src/implementations/tools/support/secret-path.js';
 import type { ChatOptions, ChatResponse, JSONSchema, LLMProvider, Message, StreamChunk, Tool, ToolContext, ToolResult } from '../src/types/index.js';
 
 const ctx = { sessionId: 't' };

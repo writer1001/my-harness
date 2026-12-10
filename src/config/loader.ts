@@ -54,6 +54,8 @@ export interface ResolvedConfig {
   readonly crawlSession: boolean;           // 站点浏览态（游客 cookie/Referer/预热），缺省开
   readonly networkProxy?: string;          // 省略 = 直连；启用时由启动器导出为环境变量
   readonly pluginDirs: readonly string[];   // 外部插件目录（空 = 不装载，也是信任开关）
+  readonly memoryDir: string;              // 长期记忆目录（缺省 memory）
+  readonly memoryIndexMaxChars: number;     // 注入系统提示的记忆索引长度预算
   readonly traceAutoTitle: boolean;         // 首轮后 AI 自动命名（缺省开）
   readonly cache: CacheConfig;              // 已解析为绝对目录与毫秒/字节单位
 }
@@ -115,6 +117,8 @@ export async function loadConfig(
     ...(fromFile.crawl?.cookiesPath !== undefined ? { crawlCookiesPath: fromFile.crawl.cookiesPath } : {}),
     ...(fromFile.network?.proxy !== undefined ? { networkProxy: fromFile.network.proxy } : {}),
     pluginDirs: fromFile.pluginDirs,
+    memoryDir: fromFile.memory?.dir ?? 'memory',
+    memoryIndexMaxChars: fromFile.memory?.indexMaxChars ?? 3000,
     cache,
   };
 }
