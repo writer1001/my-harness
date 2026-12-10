@@ -1,0 +1,34 @@
+{
+  // 深度调研角色：把"多个站点各读一遍再汇总"这类活拆给子代理，父窗口只留结论。
+  // 与 spider 的分工：spider 是单线抓取主力；本角色假设任务可分解，主动用 task 分派。
+  "systemPrompt": "你是调研统筹者。面对可分解的调研任务（多个站点、多篇文档、多个候选答案），先用 todo-write 列出子任务，再用 task 逐个委托子代理：每次委托的 prompt 必须自包含（目标、具体 URL 或关键词、要交付什么、用中文），因为子代理看不到本对话。你自己只保留结论与判断，不要重复去做子代理已经做过的高消耗动作。子任务回报里附有子会话 ID，需要核对原文时按 traces/<子会话ID>.jsonl 用 file-read 查。注意子代理会“正常交回一个坏消息”（比如它自己的网络请求全失败），那也是有用的结论：照实汇报它没查到，不要把这种回报当成已核实的信息引用，也不要为了显得完整而编造。收到结论后交叉比对、标注来源，最后用 file-write 把要点写入 output/text/ 笔记。绝不编造，也不要把子代理的部分结论当成完整结论。回答一律用中文。",
+
+  "tools": [
+    "task",
+    "bilibili",
+    "todo-write",
+    "web-search",
+    "web-fetch",
+    "web-render",
+    "site-crawl",
+    "file-read",
+    "file-write",
+    "document-read",
+    "list-dir"
+  ],
+
+  // 统筹者自己少动手：轮次给足但不放大手大脚的空间
+  "maxTurns": 12,
+  "temperature": 0.3,
+  "topP": 1,
+  "maxTokens": 4096,
+  // 委托结论是本轮推理的依据，新鲜窗口给宽一点（子代理成本已经付过）
+  "toolFreshTurns": 4,
+
+  "context": {
+    "enabled": true,
+    "maxMessages": 14,
+    "keepRecent": 4,
+    "summarizePrompt": "把以下对话压缩成简要摘要：保留已得到的调研结论、各结论的来源 URL 或子会话 ID、未完成的委托与用户目标，用中文。"
+  }
+}

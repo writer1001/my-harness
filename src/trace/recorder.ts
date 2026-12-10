@@ -30,8 +30,8 @@ export interface TraceCompactRecord {
   readonly usage?: TokenUsage;
 }
 
-/** 标题的来源：default=session_N 占位；auto=AI 首轮生成；manual=用户 rename。 */
-export type TraceTitleOrigin = 'default' | 'auto' | 'manual';
+/** 标题的来源：default=session_N 占位；auto=AI 首轮生成；manual=用户 rename；sub=子代理会话。 */
+export type TraceTitleOrigin = 'default' | 'auto' | 'manual' | 'sub';
 
 /** meta 事件：会话标题的一条声明。文件只追加，改名=追加新 meta；读取方取**最后一条**生效。 */
 export interface TraceMetaRecord {
@@ -40,6 +40,8 @@ export interface TraceMetaRecord {
   readonly title: string;
   readonly at: string;
   readonly origin: TraceTitleOrigin;
+  /** 仅 origin='sub'：派出本会话的父会话 id（审计与列表标记用；父删不连带删子）。 */
+  readonly parent?: string;
 }
 
 /** trace 的一条记录：meta / run / compact（同一份聊天日志，混合追加）。 */
@@ -73,9 +75,12 @@ export class TraceRecorder {
     await this.append(sessionId, { type: 'compact', summary, keepRecent, ...(usage !== undefined ? { usage } : {}) });
   }
 
-  /** 追加一条 meta（标题声明）；default 名在新会话首轮开写时落定。 */
-  async appendMeta(sessionId: string, title: string, origin: TraceTitleOrigin): Promise<void> {
-    await this.append(sessionId, { type: 'meta', sessionId, title, at: new Date().toISOString(), origin });
+  /** 追加一条 meta（标题声明）；default 名在新会话首轮开写时落定，sub 名额外带父 id。 */
+  async appendMeta(sessionId: string, title: string, origin: TraceTitleOrigin, parent?: string): Promise<void> {
+    await this.append(sessionId, {
+      type: 'meta', sessionId, title, at: new Date().toISOString(), origin,
+      ...(parent !== undefined ? { parent } : {}),
+    });
   }
 
   /**

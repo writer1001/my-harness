@@ -17,6 +17,7 @@ import { cleanHtml } from './html-cleaner.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { truncateText } from '../../../utils/truncate.js';
 import { parseToolArgs } from '../support/tool-args.js';
+import { proxyHint } from '../../../utils/net-error.js';
 import { FetchPolicyError, deadlineSignal, safeFetch } from '../support/safe-fetch.js';
 import { SiteSession } from '../support/site-session.js';
 import { MAX_TEXT_BODY, readCappedText } from '../support/safe-body.js';
@@ -222,6 +223,7 @@ export class FetchTool implements Tool {
         if (stale !== undefined && cacheKey !== undefined) {
           return { ok: true, data: annotateHit(stale.body, max_chars, offset, '再验证失败，返回本地旧副本') };
         }
+        const hint = proxyHint(error);
         const reason = error instanceof Error ? error.message : String(error);
 
         // 超时/中止 → 可重试；其它（断网、DNS）→ 不重试，直接失败。
@@ -234,7 +236,7 @@ export class FetchTool implements Tool {
           return { ok: false, error: `Network Error: request timed out after ${this.timeoutMs}ms` };
         }
 
-        return { ok: false, error: `Network Error: ${reason}` };
+        return { ok: false, error: `Network Error: ${reason}${hint === undefined ? '' : `（${hint}）`}` };
       }
     }
   }

@@ -200,6 +200,52 @@ describe('空正文不算成功（静默失效护栏）', () => {
   });
 });
 
+describe('会话态反感的自适应降级（实测：B站带游客 cookie 反而 412）', () => {
+  const seed = (): SiteSession => {
+    const s = new SiteSession();
+    s.observe('https://api.bilibili.com/x/web-interface/view', fakeResponse([['set-cookie', 'buvid3=AAA; Path=/; Max-Age=3600']]));
+    return s;
+  };
+
+  it('带 cookie 碰上 412 → 该主机从此不发 cookie', () => {
+    const s = seed();
+    expect(s.requestHeaders('https://api.bilibili.com/x/space/arc/search?mid=1').Cookie).toBe('buvid3=AAA');
+    s.observe('https://api.bilibili.com/x/space/arc/search?mid=1', fakeResponse412());
+    expect(s.requestHeaders('https://api.bilibili.com/x/space/arc/search?mid=2').Cookie).toBeUndefined();
+    expect(s.stats.cookies).toBe(0);   // 该主机的 cookie 已抹干
+  });
+
+  it('401/403 不触发降级：那往往是"还缺登录态"，预热能解，不能当成 cookie 有害', () => {
+    for (const status of [401, 403, 432]) {
+      const s = seed();
+      const res = new Response('', { status });
+      s.observe('https://api.bilibili.com/x/space/arc/search', res);
+      expect(s.requestHeaders('https://api.bilibili.com/x/space/arc/search?next=1').Cookie, String(status)).toBe('buvid3=AAA');
+    }
+  });
+
+  it('不带 cookie 时吃 412 不归因会话态（该主机之前的记录不该被误杀）', () => {
+    const s = new SiteSession();
+    s.observe('https://other.test/api', new Response('', { status: 412 }));   // 此时 jar 为空
+    s.observe('https://other.test/api', fakeResponse([['set-cookie', 'k=v; Path=/']]));
+    expect(s.requestHeaders('https://other.test/next').Cookie).toBe('k=v');    // 没带 cookie 被拒不等于 cookie 有害
+    // 另一台已带 cookie 的主机不受牽连
+    const kept = seed();
+    expect(kept.requestHeaders('https://api.bilibili.com/x/player/stat').Cookie).toBe('buvid3=AAA');
+  });
+
+  it('Referer 链不因降级一并关掉：两者是完全不同的机制', () => {
+    const s = seed();
+    s.observe('https://api.bilibili.com/x/space/arc/search?mid=1', fakeResponse412());
+    const headers = s.requestHeaders('https://api.bilibili.com/x/player/stat?aid=2');   // 换了路径，不自我 refer
+    expect(headers.Cookie).toBeUndefined();
+    expect(headers.Referer).toBeDefined();
+  });
+});
+
+/** 412 响应（风控拒），带 cookie 时触发会话态降级。 */
+function fakeResponse412(): Response {return new Response('', { status: 412 });}
+
 /** 造一个带指定响应头的 Response；url 用于模拟跟完重定向后的终点。 */
 function fakeResponse(headers: readonly (readonly [string, string])[], url = ''): Response {
   const res = new Response('', { status: 200, headers: headers.map(([k, v]) => [k, v]) });

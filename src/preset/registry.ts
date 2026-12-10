@@ -64,8 +64,28 @@ export class ToolRegistry<TCtx> {
     return [...this.factories.keys()];
   }
 
+  /**
+   * 当前登记的浅快照，配 {@link restoreSnapshot} 使用。
+   *
+   * 存在的理由只有一条：批量装载外部插件时，中途失败必须能**整体退回装载前**，而不是
+   * 留下一个"配置里并未启用、却能被调用"的残余工具。倒序调 disposer 做不到这件事
+   * （其中某一个抛错就中断了），快照可以。
+   */
+  snapshot(): RegistrySnapshot {
+    return [...this.factories];
+  }
+
+  /** 恢复到快照：抹掉快照之后的新增，并原样还原快照里的条目（工厂引用不重建）。 */
+  restoreSnapshot(snapshot: RegistrySnapshot): void {
+    this.factories.clear();
+    for (const [name, factory] of snapshot) {this.factories.set(name, factory as ToolFactory<TCtx>);}
+  }
+
   /** 当前登记数量。 */
   get size(): number {
     return this.factories.size;
   }
 }
+
+/** 登记簿的内部状态快照：名称与工厂引用的成对集合（不依赖上下文类型）。 */
+export type RegistrySnapshot = readonly (readonly [string, ToolFactory<never>])[];

@@ -50,6 +50,11 @@ interface HostTrail {
   lastAt?: number;
   /** 是否已做过访客预热（只试一次，免得卡死的站被反复敲门）。 */
   warmed: boolean;
+  /**
+   * 该主机对会话态反感：带上游客 cookie 反而被风控拒（实测 B站投稿列表 200→412）。
+   * 命中一次即置位，后续不再对该主机发 cookie。只记现象不归因。
+   */
+  cookieHarmful: boolean;
 }
 
 const MAX_HOSTS = 64;
@@ -75,7 +80,8 @@ export class SiteSession {
     if (!this.enabled) {return {};}
     const host = hostOf(url);
     if (host === undefined) {return {};}
-    const cookie = this.cookieHeaderFor(host, pathOf(url));
+    const muted = this.trails.get(host)?.cookieHarmful === true;
+    const cookie = muted ? undefined : this.cookieHeaderFor(host, pathOf(url));
     const referer = this.trails.get(host)?.lastUrl;
     return {
       ...(cookie !== undefined ? { Cookie: cookie } : {}),
@@ -94,6 +100,12 @@ export class SiteSession {
     this.recordCookies(host, response.headers.getSetCookie?.() ?? []);
     const trail = this.trailFor(host);
     trail.lastAt = Date.now();
+    // 带 cookie 却被 412 拒 → 归因到会话态，该主机从此不发 cookie。
+    // 只认 412：401/403 往往是"还缺登录态"，那是预热能解的，不能当成 cookie 有害。
+    if (response.status === 412 && this.cookieHeaderFor(host, pathOf(requestUrl)) !== undefined) {
+      trail.cookieHarmful = true;
+      this.forgetCookiesOf(host);
+    }
     // Referer 记请求终点：跟完重定向后落地的那一页，才是"我确实看过"的证据。
     const landed = hostOf(response.url) !== undefined ? response.url : requestUrl;
     trail.lastUrl = landed;
@@ -171,9 +183,14 @@ export class SiteSession {
       }
       if (oldest !== undefined) {this.trails.delete(oldest);}
     }
-    const fresh: HostTrail = { warmed: false };
+    const fresh: HostTrail = { warmed: false, cookieHarmful: false };
     this.trails.set(host, fresh);
     return fresh;
+  }
+
+  /** 抹掉对该主机生效的全部 cookie（含后缀匹配命中的）。 */
+  private forgetCookiesOf(host: string): void {
+    this.cookies = this.cookies.filter((c) => !cookieApplies(c, host.toLowerCase()));
   }
 
   private recordCookies(host: string, rawCookies: readonly string[]): void {

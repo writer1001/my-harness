@@ -107,7 +107,8 @@ function listTable(entries: readonly TraceListEntry[]): string {
   const header = ['标题', '会话ID', '对话', '最后活跃'];
   // 标题是列主角（teal），ID/计数/时间是注脚（slate）——表格配色同样守"每列各安其位"。
   const rows = entries.map((entry) => [
-    stdoutStyle.teal(entry.title),
+    // 子代理会话加 ↳ 前缀：它们是委托派生物，混在列表里不该伪装成用户自己开的会话。
+    (entry.parentSession !== undefined ? stdoutStyle.slate('↳ ') : '') + stdoutStyle.teal(entry.title),
     stdoutStyle.slate(entry.sessionId),
     stdoutStyle.slate(`${entry.userMessages} 条`),
     stdoutStyle.slate(formatMinute(entry.modifiedAt)),

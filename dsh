@@ -30,6 +30,11 @@ fi
 # 出站代理：Node 只在进程启动前读代理环境变量（运行中改写实测无效），因此必须在这里导出。
 # 取信顺序与 loader 一致——配置文件优先，其次沿用环境里已有的值；两者皆无则完全不碰环境。
 # 无头浏览器与外部下载器不吃这套环境（自带网络栈），由装配层按同一配置项显式传参。
+#
+# 控制面例外（实测换来的）：代理一旦不可用，进程级导出会让**本来不需要代理的模型端点**
+# 也集体 fetch failed（实测：直连时 deepseek 返 401、modelscope 返 200，经死代理两者都挂）——
+# 采集出不去可以接受，连对话都发不出去不行。所以缺省把模型端点主机一并列入 NO_PROXY。
+# 真要模型也走代理（比如配的是境外 OpenAI），在环境里自己设 NO_PROXY，本脚本尊重已设值。
 CONFIG_JSON="$PROJECT_ROOT/config.json"
 # --config 改写了配置来源，启动器得跟上，否则会从一份没在用的文件里读代理。
 # 相对路径按调用者 cwd 解析（本脚本不改 cwd），与装载层看到的路径同一口径。
@@ -44,8 +49,9 @@ for ARG in "$@"; do
   PREV="$ARG"
 done
 CFG_PROXY=""
+CFG_HOSTS=""
 if [ -f "$CONFIG_JSON" ] && command -v node >/dev/null 2>&1; then
-  CFG_PROXY=$(CONFIG_JSON="$CONFIG_JSON" RESOLVE_FROM="$PROJECT_ROOT/package.json" node --input-type=commonjs -e '
+  PROBE=$(CONFIG_JSON="$CONFIG_JSON" RESOLVE_FROM="$PROJECT_ROOT/package.json" node --input-type=commonjs -e '
     const { createRequire } = require("node:module");
     const fs = require("node:fs");
     try {
@@ -53,16 +59,23 @@ if [ -f "$CONFIG_JSON" ] && command -v node >/dev/null 2>&1; then
       // 从项目根解析依赖，而不是从配置文件所在目录：--config 指向 /tmp 时，后者会
       // 抽不到 jsonc-parser，而异常被吞——表现为"代理静默不生效"这种难查现场。
       const jsonc = createRequire(process.env.RESOLVE_FROM)("jsonc-parser");
-      const doc = jsonc.parse(fs.readFileSync(file, "utf8"));
-      const proxy = doc && doc.network && doc.network.proxy;
-      if (typeof proxy === "string") { process.stdout.write(proxy.trim()); }
+      const doc = jsonc.parse(fs.readFileSync(file, "utf8")) || {};
+      const proxy = doc.network && typeof doc.network.proxy === "string" ? doc.network.proxy.trim() : "";
+      const hosts = (Array.isArray(doc.llmProviders) ? doc.llmProviders : [])
+        .map((p) => { try { return p && typeof p.baseUrl === "string" ? new URL(p.baseUrl).hostname : ""; } catch { return ""; } })
+        .filter(Boolean).join(",");
+      process.stdout.write(proxy + "\n" + hosts);
     } catch { /* 配置读不动就当没配代理：启动器不做诊断，真正的报错归装载层 */ }
   ' 2>/dev/null || true)
+  CFG_PROXY=$(printf '%s\n' "$PROBE" | sed -n 1p)
+  CFG_HOSTS=$(printf '%s\n' "$PROBE" | sed -n 2p)
 fi
 PROXY="${CFG_PROXY:-${HTTPS_PROXY:-${https_proxy:-}}}"
 if [ -n "$PROXY" ]; then
   # NO_PROXY 的缺省值要分两步写：同一条 export 里引用它自己，在 set -u 下是"未设置"。
-  NO_PROXY="${NO_PROXY:-localhost,127.0.0.1,::1}"
+  BYPASS="localhost,127.0.0.1,::1"
+  if [ -n "$CFG_HOSTS" ]; then BYPASS="$BYPASS,$CFG_HOSTS"; fi
+  NO_PROXY="${NO_PROXY:-$BYPASS}"
   export HTTP_PROXY="$PROXY" HTTPS_PROXY="$PROXY" http_proxy="$PROXY" https_proxy="$PROXY"
   export NO_PROXY no_proxy="$NO_PROXY"
   export NODE_USE_ENV_PROXY=1

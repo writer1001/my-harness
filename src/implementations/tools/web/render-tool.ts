@@ -20,7 +20,12 @@ import { chromium } from 'playwright';
 import type { Browser, Frame, Page } from 'playwright';
 import { z } from 'zod';
 import type { JSONSchema, RobotsPolicyMode, Tool, ToolContext, ToolResult } from '../../../types/index.js';
-import { isPrivateTarget, proxyActiveFromEnv } from '../support/private-ip.js';
+import { isPrivateTarget } from '../support/private-ip.js';
+import { proxyActiveFromEnv } from '../../../utils/net-error.js';
+import {
+  BLOCKED_FOR_SHOT, BLOCKED_FOR_TEXT, browserContextOptions, browserLaunchOptions, decideRoute,
+} from '../support/browser-launch.js';
+import { DESKTOP_CHROME_UA } from '../../fetcher/fetcher.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { parseNetscapeCookies } from '../../../utils/cookies.js';
 import { projectRoot } from '../../../utils/project-root.js';
@@ -66,14 +71,11 @@ export interface RenderToolOptions {
   readonly viaProxy?: boolean;               // 缺省由 proxy/环境推导：为真时 SSRF 只按字面量判（见 private-ip）
 }
 
-/** 常规桌面 Chrome UA：默认 UA 含 HeadlessChrome，会被部分站点降级或拦截。 */
-const DESKTOP_CHROME_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-
-/** text/html 模式屏蔽的静态资源类型：正文提取不需要，砍掉提速省流量。 */
-const BLOCKED_FOR_TEXT = new Set(['image', 'media', 'font']);
-const BLOCKED_FOR_SHOT = new Set(['media']);
-
+/**
+ * 无头浏览器渲染工具：面向**模型**取动态页的正文、源码或截图。
+ * UA、启动参数与静态资源拦截清单均在 browser-launch / fetcher——适配器的原始标记需求走
+ * fetcher 的重通道，两边共用同一套策略，免得两处分叉。
+ */
 export class RenderTool implements Tool {
   readonly name = 'web-render';
   readonly description =
@@ -165,18 +167,9 @@ export class RenderTool implements Tool {
     const onAbort = (): void => { void browser?.close().catch(() => {}); };
     context.signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      // channel:'chromium' 用完整 Chromium 的新无头模式（比 headless-shell 渲染保真）。
-      browser = await chromium.launch({
-        headless: true,
-        channel: 'chromium',
-        chromiumSandbox: process.getuid?.() !== 0, // root（WSL/容器）下沙箱不可用
-        // 代理经启动参数而非环境：Chromium 自带网络栈，与宿主的 fetch 实现两套配置面。
-        ...(this.proxy !== undefined ? { proxy: { server: this.proxy } } : {}),
-      });
-      const browserCtx = await browser.newContext({
-        userAgent: DESKTOP_CHROME_UA,
-        viewport: { width: 1_280, height: 800 },
-      });
+      // 启动参数与真浏览器保持一致（新无头模式、root 下关沙箱、代理走启动参数）。
+      browser = await chromium.launch(browserLaunchOptions(this.proxy));
+      const browserCtx = await browser.newContext(browserContextOptions());
       browserCtx.setDefaultTimeout(timeout_ms);
 
       if (cookieText !== undefined) {
@@ -192,19 +185,17 @@ export class RenderTool implements Tool {
       const page = await browserCtx.newPage();
       const blocked = mode === 'screenshot' ? BLOCKED_FOR_SHOT : BLOCKED_FOR_TEXT;
 
-      // 每个网络请求都过一遍策略：协议白名单 + 私有地址（堵"页面 JS 打内网"通道）。
+      // 每个网络请求都过一遍共用策略：资源类型、协议白名单、私有地址。
       await page.route('**/*', (route) => {
         void (async () => {
-          try {
-            const request = route.request();
-            if (blocked.has(request.resourceType())) {await route.abort(); return;}
-            const requestUrl = new URL(request.url());
-            if (requestUrl.protocol !== 'http:' && requestUrl.protocol !== 'https:') {await route.abort(); return;}
-            if (!this.allowPrivate && await this.isPrivate(requestUrl.hostname)) {await route.abort(); return;}
-            await route.continue();
-          } catch {
-            await route.abort().catch(() => {});
-          }
+          const request = route.request();
+          const decision = await decideRoute(request.url(), request.resourceType(), {
+            blockedTypes: blocked,
+            allowPrivate: this.allowPrivate,
+            isPrivateHost: (host) => this.isPrivate(host),
+          });
+          if (decision === 'abort') {await route.abort().catch(() => {});}
+          else {await route.continue().catch(() => {});}
         })();
       });
 

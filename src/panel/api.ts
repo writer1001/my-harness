@@ -50,6 +50,8 @@ export interface SessionSummary {
   readonly toolCalls: number;
   readonly usage?: TokenUsage;
   readonly modifiedAt: string;
+  /** 子代理会话的父 id：列表里标记来源并可回跳（非子会话缺席）。 */
+  readonly parentSession?: string;
 }
 
 const addUsageOpt = (a: TokenUsage | undefined, b: TokenUsage | undefined): TokenUsage | undefined => {
@@ -108,6 +110,7 @@ export async function querySessions(
       toolCalls,
       ...(usage !== undefined ? { usage } : {}),
       modifiedAt: entry.modifiedAt,
+      ...(entry.parentSession !== undefined ? { parentSession: entry.parentSession } : {}),
     };
     all.push(summary);   // facets 取自**未过滤全集**；只往 matched 塞会让下拉永远空
     if (query.status !== undefined && query.status !== '' && summary.status !== query.status) {continue;}

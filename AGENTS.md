@@ -42,6 +42,7 @@ src/implementations/tools/      tools by domain: web/, download/, fs/, agent/, s
 src/implementations/cache/      on-disk response cache
 src/core/agent-loop/            orchestration, window compaction, send-time fold projection
 src/preset/                     tool registry, plugins, role loading
+src/plugin/                     external plugin loading and the plugin API surface
 src/config/                     user config schema and loader
 src/cli/                        argument parsing, terminal presentation, subcommand handlers
                                 (trace browsing, cache stats, prune batch cleanup)
@@ -49,6 +50,8 @@ src/panel/                      local web panel: data assembly, templates, route
 src/app/                        runtime assembly, session naming, turn recording
 src/trace/                      append-only history writer and reader
 src/main.ts                     thin entry: parse, load config, dispatch
+plugins/                        external plugins (opt-in via `pluginDirs`); each subdirectory is one
+                                plugin, and it may import only from `src/plugin/sdk.js`
 test/                           vitest files, committed, covered by typecheck:all
 ```
 
@@ -144,6 +147,35 @@ could bypass it.
 3. Every changed module's `README.md` is updated, and `docs/architecture.md` when a concept moved.
 4. Public APIs keep their contract comments.
 5. Each fixed bug leaves one regression assertion in `test/`.
+
+## Verification scope (smallest gate that can see the change)
+
+The scarce resource is tool calls, not test time — the whole suite runs in under a minute. So
+**batch every check into one script run** instead of spreading it across calls, and scope the
+tests rather than always running everything.
+
+- **Every change:** `tsc -p tsconfig.test.json --noEmit`. It covers src and test, costs seconds,
+  and is the only gate that sees cross-file signature breakage.
+- **Leaf change** (one tool's internals, one view function): that gate plus its own test file.
+- **Shared-surface change** (`types/`, `utils/`, `config/`, `preset/`, `core/`,
+  `implementations/tools/support/`, `panel/api.ts`): the full suite once. Those modules are
+  imported everywhere, and the guards that matter — RETENTION coverage, registry mount/unmount
+  symmetry, config shape, panel field rules — live in other test files.
+- **Twice** only for async, child-process, browser or abort-race changes; repeating a
+deterministic data edit tells nothing new.
+- **Before staging, in the same script:** build, no leftover `.tmp-*`, per-file line endings,
+  `git diff --cached --check`.
+
+Never call a shared-surface change done on a leaf-scoped run.
+
+## Command execution on this host
+
+The outer shell is PowerShell, and it mangles quotes, `$` and heredocs inside `bash -c "…"`.
+**Any command containing quotes, variables, loops or a heredoc goes into a file**: write
+`.tmp-<name>.sh`, then run `wsl -d Ubuntu -e bash /root/projects/my-harness/.tmp-<name>.sh`.
+Inline one-liners are for a single bare command with no quoting. Scratch `.ts` probes must run
+under tsx — `node --experimental-strip-types` cannot resolve this project's `.js`-suffixed ESM
+imports. Independent tool calls go out in parallel rather than one per turn.
 
 ## Documentation style
 

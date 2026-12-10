@@ -6,6 +6,7 @@
  * 切换——中途换后端会让用户看到重复输出，宁可报错也不重复。
  */
 import type { ChatOptions, ChatResponse, LLMProvider, Message, StreamChunk } from '../../types/index.js';
+import { annotateNetworkError } from '../../utils/net-error.js';
 import { diag } from '../../utils/logger.js';
 
 export class LLMProviderRouter implements LLMProvider {
@@ -30,7 +31,8 @@ export class LLMProviderRouter implements LLMProvider {
         diag('llm', `${provider.model} 调用失败，尝试下一个：${error instanceof Error ? error.message : String(error)}`);
       }
     }
-    throw lastError;
+    // 全线失败才补强：连接类失败且环境里有代理时，让最终异常自带"可能是代理没在跑"。
+    throw annotateNetworkError(lastError);
   }
 
   async *chatStream(
@@ -49,11 +51,11 @@ export class LLMProviderRouter implements LLMProvider {
       } catch (error: unknown) {
         lastError = error;
         if (produced) {
-          throw error; // 已产出增量，切换会造成重复输出，只能上抛
+          throw annotateNetworkError(error); // 已产出增量，切换会造成重复输出，只能上抛
         }
         diag('llm', `${provider.model} 流式调用失败，尝试下一个：${error instanceof Error ? error.message : String(error)}`);
       }
     }
-    throw lastError;
+    throw annotateNetworkError(lastError);
   }
 }

@@ -55,6 +55,12 @@ export type { SearchFileArgs, SearchFileOptions } from './fs/search-file-tool.js
 export { TodoWriteTool, todoWriteParameters } from './agent/todo-write-tool.js';
 export type { TodoWriteArgs } from './agent/todo-write-tool.js';
 
+export { TaskTool, taskParameters } from './agent/task-tool.js';
+export type { TaskToolArgs, TaskToolOptions, SubagentRequest, SubagentOutcome, SubagentSpawner } from './agent/task-tool.js';
+
+export { BilibiliTool, bilibiliParameters } from './sites/bilibili-tool.js';
+export type { BilibiliArgs, BilibiliToolOptions } from './sites/bilibili-tool.js';
+
 export {
   createSearchProvider,
   SearchTool,

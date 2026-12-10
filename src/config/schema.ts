@@ -82,6 +82,15 @@ export const userConfigSchema = z.object({
       .optional()
       .describe('出站代理（如 "http://127.0.0.1:7897"）。需经 ./dsh 启动才会作用于全局 fetch（启动器据此导出环境变量）；无头浏览器与外部下载器无论怎么启动都生效'),
   }).optional(),
+  /**
+   * 外部插件目录（可整块省略 = 不装载）。
+   *
+   * 留空就是这道功能的开关：外部插件与框架同权限，它读什么文件、发什么请求、起不起子进程，
+   * 框架不拦也不沙箱。所以信任必须是用户写下来的，而不是默认的。
+   * 每项是相对项目根的目录，目录下的每个一级子目录为一个插件。
+   */
+  pluginDirs: z.array(z.string().min(1).max(200)).default([])
+    .describe('缺省空=不装载外部插件。写了目录即授权其中的代码以本框架同等权限运行'),
   /** trace 行为（可整块省略）：新会话默认名 session_N；autoTitle 控制首轮后 AI 是否自动改标题 */
   trace: z.object({
     autoTitle: z.boolean().default(true).describe('首轮结束后用小调用给会话起标题（默认开）；关闭则保留 session_N 默认名'),

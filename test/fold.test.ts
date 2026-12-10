@@ -7,8 +7,7 @@ import { AgentLoop, type AgentRunResult } from '../src/core/agent-loop/index.js'
 import { createMessage } from '../src/implementations/session/index.js';
 import { Session } from '../src/implementations/session/index.js';
 import { buildAssistantMessage, buildToolCall } from '../src/implementations/llm/index.js';
-import { mountBuiltinPlugins, ToolRegistry } from '../src/preset/index.js';
-import type { ResolvedConfig } from '../src/config/loader.js';
+import { mountBuiltinPlugins, ToolRegistry, type MountContext } from '../src/preset/index.js';
 import { TraceRecorder } from '../src/trace/recorder.js';
 import { listTraces, readTraceFile, replayHistory } from '../src/trace/reader.js';
 import type { ChatOptions, ChatResponse, LLMProvider, Message, StreamChunk, Tool, ToolContext, ToolResult } from '../src/types/index.js';
@@ -209,7 +208,7 @@ describe('RETENTION 分级窗口（重取代价决定新鲜期）', () => {
   });
 
   it('覆盖断言：登记簿每个工具都在 RETENTION 表；表里无死条目；注销对称', () => {
-    const registry = new ToolRegistry<ResolvedConfig>();
+    const registry = new ToolRegistry<MountContext>();
     const dispose = mountBuiltinPlugins(registry);
     const names = registry.names();
     expect(names.length).toBeGreaterThan(10);

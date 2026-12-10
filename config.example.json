@@ -22,9 +22,14 @@
   // 进程启动前读代理环境变量，启动器据此导出；浏览器与外部下载器另由装配层显式传参。
   // WSL 里地址用宿主机网关 IP（ip route 看到的 default via），不是 WLAN IP；代理软件需开“允许局域网连接”。
   // 只收 http(s)：socks 会被运行时取回能力静默忽略，故装载期就拒。
+  // 模型端点不走代理：启动器把 llmProviders 里的地址列入例外，代理挂了也只影响采集，不影响对话。
   // "network": { "proxy": "http://127.0.0.1:7897" },
   "trace": { "autoTitle": true },
   "cache": { "enabled": true, "ttlHours": 6, "maxEntries": 500, "maxMb": 64, "dir": ".cache/web" },
   "profile": "spider",
+  // 可省略：外部插件目录（相对项目根）。留空 = 不装载，这就是信任开关：
+  // 插件代码与框架同权限（可读项目文件、发任意请求、起子进程），不沙箱。
+  // 目录下的每个一级子目录为一个插件，入口 index.ts|js|plugin.ts|js。详见 plugins/README.md。
+  // "pluginDirs": ["plugins"],
   "traceDir": "traces"
 }

@@ -5,6 +5,7 @@ export {
   extractAssistantTurns,
   lastRunProfile,
   latestTitle,
+  latestParent,
   listTraces,
   readTodos,
   readTraceFile,

@@ -155,11 +155,5 @@ async function defaultResolve(host: string): Promise<readonly string[]> {
   return entries.map((entry) => entry.address);
 }
 
-/**
- * 环境里是否已配代理（与 Node 取信的变量名同集）。用于装配层判定：用户只导环境变量
- * 而没写配置项时，实际出口同样是代理，SSRF 判定得跟着退化。
- */
-export function proxyActiveFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
-  return ['ALL_PROXY', 'all_proxy', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy']
-    .some((key) => (env[key] ?? '').trim() !== '');
-}
+// 代理是否在环境里生效（proxyActiveFromEnv）由 utils/net-error.ts 提供：控制面与数据面共用，
+// 且它只是纯环境读取。本模块只负责地址本身的私有性判定。

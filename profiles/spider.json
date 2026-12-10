@@ -20,7 +20,8 @@
     "document-read",
     "bulk-fetch",
     "input-read",
-    "todo-write"
+    "todo-write",
+    "bilibili"
   ],
 
   // —— 以下为可选覆盖项：写了覆盖 config.defaults，不写则用 config 里的全局默认 ——

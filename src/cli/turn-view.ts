@@ -74,6 +74,14 @@ export function createTurnViewer(preBreak: () => void = () => {}): TurnViewer {
   };
 }
 
+/**
+ * 静默 viewer：子代理的过程播报无处可放（父轮的 stderr 正被自己的进度占据），
+ * 所以子运行只收集不输出。事实仍全部进了子会话的 trace，事后可查。
+ */
+export function createSilentViewer(): TurnViewer {
+  return { onEvent: () => {}, note: () => {}, finish: () => {} };
+}
+
 /** 总结行（导出便于单测）：收敛绿、轮次上限琥珀、失败玫红、取消注脚蓝；数据段注脚蓝。 */
 export function summaryLine(result: AgentRunResult, elapsedMs: number): string {
   const stats = `${result.turns} 轮 · ${result.toolCallsCount} 次工具 · ${fmtMs(elapsedMs)}`

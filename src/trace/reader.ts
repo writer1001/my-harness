@@ -12,6 +12,8 @@ export interface TraceListEntry {
   readonly filePath: string;
   readonly userMessages: number;
   readonly modifiedAt: string;
+  /** 子代理会话的父 id（非子会话为 undefined）：列表据此标记，并提醒删除不影响父会话。 */
+  readonly parentSession?: string;
 }
 
 /** 读 trace 文件；每行经 Zod 收窄成 meta/run/compact（坏行跳过，形状不符即弃）。 */
@@ -44,6 +46,7 @@ export async function listTraces(outputDir = 'traces'): Promise<readonly TraceLi
         0,
       );
       const info = await stat(filePath);
+      const parent = latestParent(records);
       entries.push({
         sessionId: name.slice(0, -('.jsonl'.length)),
         // 标题取最后一条 meta（default→auto→manual 的覆盖链），无 meta 回退 sessionId。
@@ -51,6 +54,7 @@ export async function listTraces(outputDir = 'traces'): Promise<readonly TraceLi
         filePath,
         userMessages,
         modifiedAt: info.mtime.toISOString(),
+        ...(parent !== undefined ? { parentSession: parent } : {}),
       });
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -67,6 +71,15 @@ export function latestTitle(records: readonly TraceRecord[]): string | undefined
     if (record.type === 'meta') {title = record.title;}
   }
   return title;
+}
+
+/** 子代理归属：最后一条带 parent 的 meta（改名追加新 meta 不应丢掉父指针）。 */
+export function latestParent(records: readonly TraceRecord[]): string | undefined {
+  let parent: string | undefined;
+  for (const record of records) {
+    if (record.type === 'meta' && record.parent !== undefined) {parent = record.parent;}
+  }
+  return parent;
 }
 
 /**

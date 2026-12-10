@@ -44,11 +44,18 @@ pnpm exec playwright install chromium   # 动态页渲染需要；root 下另需
   // 可省略：出站代理。Node 只在进程启动前读代理环境变量，所以下游的 fetch 靠 ./dsh（或 pnpm dsh）
   // 启动时由启动器导出；无头浏览器与 yt-dlp 不吃这套环境，装配层按同一配置项显式传参。
   // 代理软件需开“允许局域网连接”才能在 WSL 里访问（NAT 模式下地址是网关 IP，不是 WLAN IP）。
+  // 模型端点始终直连：启动器把 llmProviders 的地址列入 NO_PROXY，代理挂了不影响对话只影响采集。
   // "network": { "proxy": "http://127.0.0.1:7897" },
 
   // 可省略。robots 是否遵守站点声明；cookiesPath 是 Netscape 格式的登录态文件；
   // session 是否维持站点浏览态（游客 cookie、来路、撞访客墙时预热入口页），缺省开
   "crawl": { "robots": "respect", "cookiesPath": "input/cookies.txt", "session": true },
+
+  // 可省略：外部插件目录（相对项目根）。留空 = 不装载，这就是信任开关——插件代码与框架
+  // 同权限（可读项目文件、发任意请求、起子进程），不沙箱。目录里每个一级子目录为一个插件。
+  // 仓内 `plugins/arxiv` 提供了一个 arxiv-search；启用后配合 profiles/paper.json 做论文调研。
+  // 写法与约束见 plugins/README.md。
+  // "pluginDirs": ["plugins"],
 
   // 可省略。首轮结束后是否让框架发一次小调用给会话起标题
   "trace": { "autoTitle": true },

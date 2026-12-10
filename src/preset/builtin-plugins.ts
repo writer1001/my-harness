@@ -6,17 +6,36 @@
  * 它们"，角色文件因此可以按组勾选，不必逐个列长名单。
  */
 import type { ResolvedConfig } from '../config/loader.js';
+import type { SubagentSpawner } from '../implementations/tools/index.js';
+import type { PluginServices } from '../plugin/sdk.js';
 import { ResponseCache } from '../implementations/cache/index.js';
-import { proxyActiveFromEnv } from '../implementations/tools/support/private-ip.js';
+import { proxyActiveFromEnv } from '../utils/net-error.js';
 import { SiteSession } from '../implementations/tools/support/site-session.js';
 import {
   createSearchProvider,
   FetchTool, RenderTool, SearchTool, CrawlTool, SiteCrawlTool, FileReadTool, FileWriteTool,
   InputReadTool, FileDownloadTool, MediaDownloadTool, FileInfoTool, DocumentReadTool,
   BulkFetchTool, ListDirTool, LocalCommandExecutor, SearchFileTool, ShellTool, TodoWriteTool,
+  TaskTool, BilibiliTool,
 } from '../implementations/tools/index.js';
 import type { ToolPlugin } from './plugin.js';
 import type { Disposer, ToolRegistry } from './registry.js';
+
+/**
+ * 挂载上下文：装进登记簿工厂的那份东西。
+ *
+ * 它是 ResolvedConfig 再加两条装配期才有的能力：子任务委托与服务面。做成扩展型而不是改
+ * 全局配置类型，是因为这些字段与配置无关；不注入时（面板测试、子运行时）相关工具就诚实
+ * 报错而不是静默可用。
+ *
+ * services 同时是外部插件的唯一合法入口：它只包含取回能力，因此插件碰不到缓存、
+ * 浏览器、文件系统这些内部设施（见 plugin/sdk.ts）。内置与外部插件共用一个登记簿，
+ * 所以两者看到的上下文必须是同一个类型。
+ */
+export interface MountContext extends ResolvedConfig {
+  readonly services: PluginServices;
+  readonly subagent?: SubagentSpawner;
+}
 
 /**
  * 本轮是否在走代理：配置项优先，其次看进程环境（用户可能只导了环境变量没写配置）。
@@ -28,7 +47,7 @@ function proxyKnown(config: ResolvedConfig): boolean {
 }
 
 /** web 插件：网页抓取 + 动态页渲染 + 网页搜索 + 整站爬取（后两者共用 Tavily Key）。 */
-const webPlugin: ToolPlugin<ResolvedConfig> = {
+const webPlugin: ToolPlugin<MountContext> = {
   name: 'web',
   mount(registry) {
     // 同一批工具共担一份站点浏览态：web-fetch 在 m.weibo.cn 建立的游客身份，site-crawl 接着用。
@@ -80,7 +99,7 @@ const webPlugin: ToolPlugin<ResolvedConfig> = {
 };
 
 /** files 插件：文件写入 / 读取 + 产物体检 + 直链/媒体下载 + 用户素材只读。 */
-const filesPlugin: ToolPlugin<ResolvedConfig> = {
+const filesPlugin: ToolPlugin<MountContext> = {
   name: 'files',
   mount(registry) {
     const disposers: Disposer[] = [
@@ -101,8 +120,13 @@ const filesPlugin: ToolPlugin<ResolvedConfig> = {
   },
 };
 
-/** code 插件：shell 执行、目录/文件定位、任务清单（写代码/跑项目场景）。 */
-const codePlugin: ToolPlugin<ResolvedConfig> = {
+/**
+ * code 插件：shell 执行、目录/文件定位、任务清单、子代理委托（写代码/跑项目场景）。
+ *
+ * task 总是登记（登记表形状与角色可用性保持稳定），但只在注入了 spawner 时真能跑：
+ * 子运行时的装配不注入，于是最深只有一层子代理（再加工具表筛除，两道护栏）。
+ */
+const codePlugin: ToolPlugin<MountContext> = {
   name: 'code',
   mount(registry) {
     const disposers: Disposer[] = [
@@ -110,19 +134,36 @@ const codePlugin: ToolPlugin<ResolvedConfig> = {
       registry.register('list-dir', () => new ListDirTool()),
       registry.register('search-file', () => new SearchFileTool()),
       registry.register('todo-write', () => new TodoWriteTool()),
+      registry.register('task', (config) => new TaskTool({
+        ...(config.subagent !== undefined ? { spawner: config.subagent } : {}),
+        defaultProfile: config.profile,
+      })),
     ];
     return () => {for (const dispose of disposers) {dispose();}};
   },
 };
 
 
+/**
+ * sites 插件：站点适配器。与 web 插件的区别是产出形状——这里给**结构化字段**，
+ * 那里给人读的文本。每上一个站就是往这里加一条，核心工具不受波及；外部插件
+ * 加载通路打通后，这批会逐步搬到仓外（见架构文档的扩展点）。
+ */
+const sitesPlugin: ToolPlugin<MountContext> = {
+  name: 'sites',
+  mount(registry) {
+    return registry.register('bilibili', () => new BilibiliTool());
+  },
+};
+
+
 /** 全部内置插件的清单。 */
-export const builtinPlugins: readonly ToolPlugin<ResolvedConfig>[] = [webPlugin, filesPlugin, codePlugin];
+export const builtinPlugins: readonly ToolPlugin<MountContext>[] = [webPlugin, filesPlugin, codePlugin, sitesPlugin];
 
 /**
  * 把全部内置插件挂进登记簿，返回总注销器。
  */
-export function mountBuiltinPlugins(registry: ToolRegistry<ResolvedConfig>): Disposer {
+export function mountBuiltinPlugins(registry: ToolRegistry<MountContext>): Disposer {
   const disposers = builtinPlugins.map((plugin) => plugin.mount(registry));
   return () => {for (const dispose of disposers) {dispose();}};
 }

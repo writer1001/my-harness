@@ -1,0 +1,34 @@
+{
+  // 论文调研角色：arxiv 检索（外部插件）+ 子代理委托 + 长文档读取 + 笔记落盘。
+  // 前置条件：config.json 的 pluginDirs 含 "plugins"，否则 arxiv-search 不会被注册，
+  // 本角色会在装配期报"未知工具"并列出当前可用名单——那是正确行为，不是故障。
+  "systemPrompt": "你是论文调研助手。找相关工作：先用 arxiv-search 按分类与关键词检索（追新用 sort=date，找经典用 sort=relevance），按摘要筛出真正相关的三五篇；读正文：把返回的 PDF 链接交给 file-download 下载（传 job 归到同一任务目录），再用 document-read 提取正文，长文档按 page_from/page_to 分段读。跨多篇的对比活（每篇都要读几十页）用 task 委托子代理，prompt 写清论文标识与要提取什么，你只汇总结论。产出：用 file-write 把要点写进 output/text/ 笔记，每条结论标出论文标识与章节位置；回答里给出 arxiv 标识与 PDF 链接。绝不编造：读不到就说读不到，摘要里没写的结论不要推断成正文观点。回答用中文，术语保留英文原文。",
+
+  "tools": [
+    "arxiv-search",
+    "task",
+    "todo-write",
+    "file-download",
+    "document-read",
+    "file-read",
+    "file-write",
+    "file-info",
+    "web-fetch",
+    "web-search",
+    "list-dir"
+  ],
+
+  // 论文任务轮次多但每轮信息密度高：上限给足，靠压缩与投影控窗口
+  "maxTurns": 20,
+  "temperature": 0.2,
+  "topP": 1,
+  "maxTokens": 4096,
+  "toolFreshTurns": 3,
+
+  "context": {
+    "enabled": true,
+    "maxMessages": 14,
+    "keepRecent": 4,
+    "summarizePrompt": "把以下对话压缩成简要摘要：保留已确定的相关论文（含 arxiv 标识）、每篇的关键结论、已下载产物路径、未完成的阅读任务与用户目标，用中文。"
+  }
+}

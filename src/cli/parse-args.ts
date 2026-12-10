@@ -226,6 +226,12 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
   }
 
 
-  // 都不是 → 不认识的命令。
-  return { type: 'error', message: `未知命令 "${command}"` };
+  // 都不是 → 不认识的命令。不猜意图（按长度或空格判"像不像任务"对中文天然失效：
+  // 一句中文任务往往不到 16 字又不含空格），而是无条件给出两条出路：漏写了 prompt 子命令，
+  // 以与完整的子命令名单。后者本来就是用户接下来要查的东西，不必让人再去跑一次 --help。
+  return {
+    type: 'error',
+    message: `未知命令 "${command.length > 24 ? `${command.slice(0, 24)}…` : command}"。`
+      + '若这是一段任务，请写成 dsh prompt "…"；子命令：prompt / continue / trace / cache / prune / panel / preview',
+  };
 }

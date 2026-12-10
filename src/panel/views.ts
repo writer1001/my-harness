@@ -183,7 +183,11 @@ export function sessionsPage(
   const facets = view.facets ?? {};
   const rows = view.rows.map((s) => {
     const u = s.usage;
-    return `<tr><td><a href="/s/${encodeURIComponent(s.sessionId)}">${esc(s.title)}</a></td>
+    // 子任务标记：不是警报也不是状态，用注脚色，并指回派出它的会话。
+    const sub = s.parentSession !== undefined
+      ? ` <a class="mut small" href="/s/${encodeURIComponent(s.parentSession)}" title="子代理会话，由该会话派出">↳ 子任务</a>`
+      : '';
+    return `<tr><td><a href="/s/${encodeURIComponent(s.sessionId)}">${esc(s.title)}</a>${sub}</td>
 <td class="mut small">${esc(s.profile)}</td>
 <td><span class="status s-${esc(s.status)}"></span></td>
 <td>${s.runs}</td>

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { isPrivateHost, isPrivateTarget, proxyActiveFromEnv } from '../src/implementations/tools/support/private-ip.js';
+import { isPrivateHost, isPrivateTarget } from '../src/implementations/tools/support/private-ip.js';
+import { proxyActiveFromEnv } from '../src/utils/net-error.js';
 
 describe('isPrivateHost', () => {
   it('拦截 loopback', () => {

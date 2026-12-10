@@ -54,6 +54,10 @@ const LEVEL_MULTIPLIER: Record<RetentionLevel, number> = {
  * 工具名 → 重取分级 + 指引。新工具接入必须在这里登记（test/fold.test.ts 断言
  * 登记簿全量覆盖，漏了就红）；工具侧要保证指引兑现得了——"cached" 的前提是
  * 结果真的进了 ResponseCache，"on-disk" 的前提是产物确实落盘并写了账。
+ *
+ * task（子代理结论）归 costly 而不是 lost：子会话已独立落盘（traces/<子id>.jsonl），
+ * 折叠后仍有一条本地读的回取路径，不是真丢了；但重跑要重花额度，所以双倍窗口才折，
+ * 顺带给父代理把结论消化进回答的时间。
  */
 export const RETENTION: Readonly<Record<string, Retention>> = {
   'web-fetch':  { level: 'cached',  hint: '重发同一 web-fetch 走本地缓存（0 网络）；读中段传 offset' },
@@ -72,6 +76,8 @@ export const RETENTION: Readonly<Record<string, Retention>> = {
   'web-render': { level: 'costly', hint: '动态页未留存：重发将重开浏览器（约 1 秒），页面可能已变' },
   'web-crawl':  { level: 'costly', hint: '云端结果未留存本地：重跑耗 Tavily 额度——关键清单应已提炼进回答' },
   'shell':      { level: 'costly', hint: '命令输出不缓存；如仍需要可重跑（注意副作用），结论应已写入回答/产物' },
+  'bilibili':   { level: 'costly', hint: '站点接口结果不入本地缓存：重发会重请 B 站（有风控可能）；关键信息应已记进回答或笔记' },
+  'task':       { level: 'costly', hint: '子代理的最终结论；重发 task 会重跑并重花额度（不会续用同一子会话），需要过程细节可按回报里的子会话 ID 读 traces/<id>.jsonl' },
   'todo-write': { level: 'lost', hint: '清单以最新一次提交为准' },
 };
 
