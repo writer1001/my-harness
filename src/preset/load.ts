@@ -11,6 +11,7 @@ import type { ContextConfig, Tool } from '../types/index.js';
 import { presetConfigSchema } from './schema.js';
 import type { ToolRegistry } from './registry.js';
 import { parseJsonc } from '../utils/jsonc.js';
+import { projectRoot } from '../utils/project-root.js';
 
 export interface LoadPresetOptions<TCtx> {
   readonly registry: ToolRegistry<TCtx>;
@@ -32,6 +33,11 @@ export interface LoadedPreset {
 
 const DEFAULT_PRESET_DIR = 'profiles';
 
+/**
+ * 缺省角色目录锚项目根而不是 cwd：bench 每题在临时目录启动也要认得仓库里的角色库。
+ * 从任意目录调 ./dsh 而丢角色，与"从任意目录调 ./dsh 而找不到配置"是同一类根锚点病。
+ */
+
 export async function loadPreset<TCtx>(
   name: string,
   options: LoadPresetOptions<TCtx>,
@@ -40,7 +46,7 @@ export async function loadPreset<TCtx>(
     throw new Error(`Invalid preset name "${name}": only letters, digits, "-" and "_" are allowed`);
   }
 
-  const path = resolve(options.presetDir ?? DEFAULT_PRESET_DIR, `${name}.json`);
+  const path = resolve(options.presetDir ?? resolve(projectRoot(), DEFAULT_PRESET_DIR), `${name}.json`);
   let raw: string;
   try {
     raw = await readFile(path, 'utf8');

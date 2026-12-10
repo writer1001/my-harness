@@ -103,6 +103,24 @@ export const userConfigSchema = z.object({
     indexMaxChars: z.number().int().min(200).max(20_000).default(3000)
       .describe('注入系统提示的索引长度预算（字符）：超出则按序截断并告知还剩几条未列'),
   }).optional(),
+  /**
+   * 评测适配（可整块省略 = 取下列缺省）。启动形态由平台契约规定：
+   * `dsh --baseurl <地址> --key <凭据> prompt "<题目>"`，每题在独立临时目录里跑一轮。
+   * 这里只放"跑之前可能要拧的旋钮"；协议细节（<hb_result> 标记、trace 行形状、产物盘点）
+   * 写死在 src/bench/，不做成配置——契约没有可调项，留旋钮只会调出不被平台认可的成绩。
+   */
+  bench: z.object({
+    profile: z.string().min(1)
+      .describe('缺省 bench：评测角色文件（profiles/bench.json，缺文件即装配报错，不静默换角色）'),
+    model: z.string().min(1).optional()
+      .describe('模型名覆盖；平台参数不含模型名，缺省依次试 GET /models → llmProviders[0].model'),
+    supportsTools: z.boolean()
+      .describe('平台端点是否支持原生 tool_calls（缺省 true）；false 时套文本协议兜底'),
+    budgetMs: z.number().int().min(10_000).max(3_600_000)
+      .describe('整题挂钟预算：平台缺省 600s 强杀，这里取 540s 留收尾；单题时限不同在此覆盖'),
+    toolCapMs: z.number().int().min(1_000).max(600_000)
+      .describe('单次工具调用的硬顶：连"工具自声明优先"的豁免也封顶——限时环境里一个长下载能吃光整题预算'),
+  }).partial().optional(),
   /** trace 行为（可整块省略）：新会话默认名 session_N；autoTitle 控制首轮后 AI 是否自动改标题 */
   trace: z.object({
     autoTitle: z.boolean().default(true).describe('首轮结束后用小调用给会话起标题（默认开）；关闭则保留 session_N 默认名'),

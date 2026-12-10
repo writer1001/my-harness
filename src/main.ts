@@ -14,6 +14,7 @@ import { runCacheCommand } from './cli/cache.js';
 import { runPrune } from './cli/prune.js';
 import { runTraceCommand } from './cli/trace.js';
 import { startPanel } from './panel/server.js';
+import { runBench, reportBenchFailure } from './bench/index.js';
 import { loadConfig } from './config/loader.js';
 import { buildRuntime } from './app/runtime.js';
 import { projectRoot } from './utils/project-root.js';
@@ -34,6 +35,21 @@ async function main(): Promise<void> {
   }
   if (parsed.type === 'preview') {
     await runPreview(parsed.mode);
+    return;
+  }
+  // bench 形态（平台评测）：配置读取、装配、落盘、结果块全在 src/bench，这里只派发。
+  // 能交卷就已在 runBench 里 exit 0；走到 catch 意味着一块都交不出（非零）。
+  if (parsed.type === 'bench') {
+    try {
+      await runBench({
+        baseUrl: parsed.baseUrl, key: parsed.key, text: parsed.text,
+        ...(parsed.configPath !== undefined ? { configPath: parsed.configPath } : {}),
+        ...(parsed.profile !== undefined ? { profile: parsed.profile } : {}),
+      });
+    } catch (error: unknown) {
+      reportBenchFailure(error);
+      process.exitCode = 1;
+    }
     return;
   }
   // panel 族需要 config（traceDir/缓存目录由它定）；监听循环会撑住进程直到 Ctrl+C。

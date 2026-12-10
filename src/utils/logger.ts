@@ -4,6 +4,7 @@
  * 解决的核心问题：`dsh prompt "…" > report.md` 要求"文件里只有正文"。
  * 因此约定：正文走 stdout、诊断走 stderr，且只能经本文件，别处不得直接写。
  */
+import { writeSync } from 'node:fs';
 
 /**
  * 所有样式/spinner 的共同开关：目标流是不是终端（isTTY）。
@@ -135,6 +136,16 @@ export function writeAnswer(text: string): void {
 /** 正文（裸写、不换行）：流式逐字拼写用。 */
 export function writeRaw(text: string): void {
   process.stdout.write(text);
+}
+
+/**
+ * 正文（同步写、整行）：仅限"写完必须立刻退进程"的收尾场合（bench 结果标记）。
+ * 普通 writeAnswer 走流层——管道上的写入是异步排队的，紧接着 process.exit 有截尾风险；
+ * 评测里结果块被截掉等于整题作废。writeSync 直接打 fd 1，返回即落盘。
+ * 出口仍然只有本文件（stdout/stderr 单口纪律不变）。
+ */
+export function writeAnswerSync(text: string): void {
+  writeSync(1, `${text}\n`, null, 'utf8');
 }
 
 /**

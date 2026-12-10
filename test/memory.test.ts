@@ -209,6 +209,7 @@ describe('装配层注入：记忆索引进系统提示末尾', () => {
       profile: 'mem', searchApiKey: 'k', traceDir: join(dir, 'traces'),
       crawlRobots: 'ignore', crawlSession: true, traceAutoTitle: false, pluginDirs: [],
       memoryDir: 'memory', memoryIndexMaxChars: 3000,
+      bench: { profile: 'bench', budgetMs: 540_000, toolCapMs: 120_000, supportsTools: true },
       cache: { enabled: false, ttlMs: 1, maxEntries: 1, maxBytes: 1, dir: join(dir, '.cache') },
     };
   }

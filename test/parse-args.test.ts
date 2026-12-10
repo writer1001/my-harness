@@ -15,6 +15,25 @@ describe('parseArgs', () => {
     expect(parseArgs(['prompt', 'hello', 'world'])).toEqual({ type: 'prompt', text: 'hello world' });
   });
 
+  it('bench 形态：固定六参与宽松顺序都认', () => {
+    expect(parseArgs(['--baseurl', 'https://b.example/model/v1', '--key', 'sk-tmp', 'prompt', '题面']))
+      .toEqual({ type: 'bench', baseUrl: 'https://b.example/model/v1', key: 'sk-tmp', text: '题面' });
+    // 本地手测常换顺序：宽松解析不是违反契约，而是对同一份契约更稳的实现。
+    expect(parseArgs(['prompt', '写一个文件', '--baseurl=https://b/v1', '--key=sk-t']))
+      .toEqual({ type: 'bench', baseUrl: 'https://b/v1', key: 'sk-t', text: '写一个文件' });
+  });
+
+  it('bench 参数残缺当场拒绝（半套参数比直接失败更危险：会把评测题烧成本地 key）', () => {
+    expect(parseArgs(['--baseurl', 'https://b/v1', 'prompt', 'x']))
+      .toEqual({ type: 'error', message: expect.stringContaining('--key') });
+    expect(parseArgs(['--key', 'sk', 'prompt', 'x']))
+      .toEqual({ type: 'error', message: expect.stringContaining('--baseurl') });
+    expect(parseArgs(['--baseurl', 'https://b/v1', '--key', 'k', 'trace']))
+      .toEqual({ type: 'error', message: expect.stringContaining('prompt') });
+    expect(parseArgs(['--baseurl', 'https://b/v1', '--key', 'k', 'prompt', '   ']))
+      .toEqual({ type: 'error', message: expect.stringContaining('任务内容') });
+  });
+
   it('prompt 缺内容报错', () => {
     expect(parseArgs(['prompt'])).toEqual({
       type: 'error',

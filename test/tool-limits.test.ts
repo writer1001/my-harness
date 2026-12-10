@@ -108,6 +108,30 @@ describe('挂钟截止（单次工具调用）', () => {
     };
     expect(await runOnce()).toBe(await runOnce());
   });
+
+  it('运行级硬顶封顶"工具自声明"（评测预算闸）：有效截止 = min(声明, 顶)，不限也受顶', async () => {
+    const runOnce = async (declared: number | undefined): Promise<string> => {
+      const session = new Session();
+      const llm = scriptedWithUsage([
+        { reply: buildAssistantMessage('', [buildToolCall('hang', {}, 'c1')]) },
+        { reply: buildAssistantMessage('done') },
+      ]);
+      const hang: Tool = { ...blocker('hang', false), ...(declared !== undefined ? { timeoutMs: declared } : {}) };
+      const loop = new AgentLoop({ llm, session, tools: [hang], maxTurns: 3, toolTimeoutMs: 60_000, toolTimeoutCapMs: 40 });
+      const start = Date.now();
+      await loop.run('q');
+      // 声明 30s、全局 60s，但顶是 40ms：必须远早于两者返回，否则顶形同虚设。
+      expect(Date.now() - start).toBeLessThan(2_000);
+      const m = session.getHistory().find((x) => x.toolCallId === 'c1');
+      return m?.content[0]?.type === 'tool_result' ? m.content[0].content : '';
+    };
+    const note = await runOnce(30_000);
+    expect(note).toContain('timed out after 40ms');
+    // "不限"（工具无声明且全局为 0）也要被顶住：否则 0+顶=不限。
+    expect(await runOnce(0)).toContain('timed out after 40ms');
+    // 封顶文案仍守确定性纪律（只含名与配置常量）。
+    expect(await runOnce(30_000)).toBe(note);
+  });
 });
 
 describe('运行级取消', () => {

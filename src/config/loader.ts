@@ -5,9 +5,9 @@
  * 人手填的单位在这里换算成内部单位——小时成毫秒、兆成字节、相对目录成绝对路径，
  * 之后没有任何一层需要再解析一次。
  *
- * 读哪里、谁覆盖谁也在这一层定死：命令行指定则用之，否则读工作目录的 config.json，
- * 缺文件直接报错要求新建——开发期不支持无配置运行。命令行对角色与历史目录的覆盖
- * 在解析之后应用，优先级最高。
+ * 读哪里、谁覆盖谁也在这一层定死：命令行指定则用之，否则依次找 工作目录/config.json、
+ * 项目根/config.json，都缺才报错要求新建——开发期不支持无配置运行。命令行对角色与历史
+ * 目录的覆盖在解析之后应用，优先级最高。
  */
 
 import { readFile, stat } from 'node:fs/promises';
@@ -42,6 +42,15 @@ export interface ResolvedDefaults {
   readonly toolTimeoutMs: number;    // 单次工具调用挂钟截止（0=不限），工具自带值优先
 }
 
+/** 评测适配层的运行参数（缺省在此定死，schema 只做形状把关）。 */
+export interface ResolvedBench {
+  readonly profile: string;        // bench 模式的角色名
+  readonly budgetMs: number;       // 整题挂钟预算（到点取消收场，留收尾时间）
+  readonly toolCapMs: number;      // 单次工具调用硬顶（连自声明豁免也封顶）
+  readonly supportsTools: boolean; // 平台端点有无原生 tool_calls
+  readonly model?: string;         // 显式模型名（省略走探测链）
+}
+
 export interface ResolvedConfig {
   readonly llmProviders: readonly ResolvedLLMProvider[];
   readonly routing?: ResolvedRouting;   // 省略 = 三用途共用全序列（与分流前的行为一致）
@@ -58,6 +67,7 @@ export interface ResolvedConfig {
   readonly memoryIndexMaxChars: number;     // 注入系统提示的记忆索引长度预算
   readonly traceAutoTitle: boolean;         // 首轮后 AI 自动命名（缺省开）
   readonly cache: CacheConfig;              // 已解析为绝对目录与毫秒/字节单位
+  readonly bench: ResolvedBench;            // 评测适配层参数（见 src/bench/）
 }
 
 export interface LoadConfigOverrides {
@@ -120,6 +130,13 @@ export async function loadConfig(
     memoryDir: fromFile.memory?.dir ?? 'memory',
     memoryIndexMaxChars: fromFile.memory?.indexMaxChars ?? 3000,
     cache,
+    bench: {
+      profile: fromFile.bench?.profile ?? 'bench',
+      budgetMs: fromFile.bench?.budgetMs ?? 540_000,
+      toolCapMs: fromFile.bench?.toolCapMs ?? 120_000,
+      supportsTools: fromFile.bench?.supportsTools ?? true,
+      ...(fromFile.bench?.model !== undefined ? { model: fromFile.bench.model } : {}),
+    },
   };
 }
 
@@ -145,11 +162,22 @@ function resolveRouting(raw: UserConfig['routing'], count: number): ResolvedRout
   };
 }
 
+/**
+ * 缺省配置的候选顺序（纯函数，供测试钉序）：工作目录优先，项目根兜底。
+ * 兜底是评测线的前置：bench 每题在临时目录启动，没有仓库根这条就根本读不到配置；
+ * 顺带修掉"从别的目录 ./dsh 报缺配置"的旧毛病。dsh 启动器的取信顺序与此同步（两处一个口径）。
+ */
+export function defaultConfigCandidates(cwdDir: string, rootDir: string): readonly string[] {
+  const local = resolve(cwdDir, 'config.json');
+  const repo = resolve(rootDir, 'config.json');
+  return local === repo ? [repo] : [local, repo];
+}
+
 async function readDefaultConfig(): Promise<UserConfig> {
-  if (!(await pathExists('config.json'))) {
-    throw new Error('未找到 config.json：请在项目根目录新建一份（字段示例见 README）');
+  for (const path of defaultConfigCandidates(process.cwd(), projectRoot())) {
+    if (await pathExists(path)) {return readConfigFile(path);}
   }
-  return readConfigFile('config.json');
+  throw new Error(`未找到 config.json（已尝试：${defaultConfigCandidates(process.cwd(), projectRoot()).join('、')}）；字段示例见 README`);
 }
 
 async function pathExists(path: string): Promise<boolean> {

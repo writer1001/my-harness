@@ -69,6 +69,11 @@ export interface BuildRuntimeOptions {
   readonly root?: string;
   /** 轮次上限覆盖（子代理预算闸）：优先级高于角色与全局缺省——护栏由装配施加，不靠角色自觉。 */
   readonly maxTurns?: number;
+  /**
+   * 单次工具调用的运行级硬顶（评测预算闸）：透传给 AgentLoop，子运行时继承同一个顶——
+   * 子代理若不封顶，父轮预算会被一次子任务里的长调用穿透。
+   */
+  readonly toolTimeoutCapMs?: number;
   /** 复用父运行时的后端实例（子装配用）：同一批 provider 不应为子任务再 new 一份。 */
   readonly reuseRouters?: UsageRouters;
   /** 子运行时装配标记：有值即代 depth=1——不带 spawner、筛掉 task、会话身份改落 origin='sub'。 */
@@ -190,6 +195,7 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
       maxTurns: options.maxTurns ?? preset.maxTurns ?? config.defaults.maxTurns,
       freshTurns: preset.toolFreshTurns ?? config.defaults.toolFreshTurns,
       toolTimeoutMs: config.defaults.toolTimeoutMs,
+      ...(options.toolTimeoutCapMs !== undefined ? { toolTimeoutCapMs: options.toolTimeoutCapMs } : {}),
       modelDefaults: {
         temperature: preset.temperature ?? config.defaults.temperature,
         topP: preset.topP ?? config.defaults.topP,
@@ -258,6 +264,7 @@ function createSubagentSpawner(
           ...(request.profile !== undefined ? { profile: request.profile } : {}),
           ...(options.presetDir !== undefined ? { presetDir: options.presetDir } : {}),
           ...(options.llm !== undefined ? { llm: options.llm } : { reuseRouters: routers }),
+          ...(options.toolTimeoutCapMs !== undefined ? { toolTimeoutCapMs: options.toolTimeoutCapMs } : {}),
           maxTurns: request.maxTurns,
           subagent: {
             parentSessionId: request.parentSessionId,

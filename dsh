@@ -35,23 +35,33 @@ fi
 # 也集体 fetch failed（实测：直连时 deepseek 返 401、modelscope 返 200，经死代理两者都挂）——
 # 采集出不去可以接受，连对话都发不出去不行。所以缺省把模型端点主机一并列入 NO_PROXY。
 # 真要模型也走代理（比如配的是境外 OpenAI），在环境里自己设 NO_PROXY，本脚本尊重已设值。
-CONFIG_JSON="$PROJECT_ROOT/config.json"
-# --config 改写了配置来源，启动器得跟上，否则会从一份没在用的文件里读代理。
-# 相对路径按调用者 cwd 解析（本脚本不改 cwd），与装载层看到的路径同一口径。
+CONFIG_JSON=""
+# 取信顺序与装载层同步：--config 显式指定 > 工作目录 ./config.json > 仓库根 config.json。
+# 装载层新增了仓库根兜底（bench 在临时目录启动也读得到配置），启动器必须跟同一口径，
+# 否则会出现"配置在仓根生效、代理却从工作目录另一份文件读"的两本账。
+# --baseurl 一并扫：评测形态的模型地址是参数给的，启动器看不见配置里的 llmProviders 就等于
+# 看不见它——平台域名不在 NO_PROXY 例外里，配了代理的机器会把整场评测跑成 fetch failed
+#（与"代理挂掉拖死控制面"同型的实测坑）。
+BASEURL=""
 PREV=""
 for ARG in "$@"; do
   case "$PREV" in
-    --config) CONFIG_JSON="$ARG"; break ;;
+    --config) CONFIG_JSON="$ARG" ;;
+    --baseurl) BASEURL="$ARG" ;;
   esac
   case "$ARG" in
-    --config=*) CONFIG_JSON="${ARG#--config=}"; break ;;
+    --config=*) CONFIG_JSON="${ARG#--config=}" ;;
+    --baseurl=*) BASEURL="${ARG#--baseurl=}" ;;
   esac
   PREV="$ARG"
 done
+if [ -z "$CONFIG_JSON" ]; then
+  if [ -f "./config.json" ]; then CONFIG_JSON="./config.json"; else CONFIG_JSON="$PROJECT_ROOT/config.json"; fi
+fi
 CFG_PROXY=""
 CFG_HOSTS=""
 if [ -f "$CONFIG_JSON" ] && command -v node >/dev/null 2>&1; then
-  PROBE=$(CONFIG_JSON="$CONFIG_JSON" RESOLVE_FROM="$PROJECT_ROOT/package.json" node --input-type=commonjs -e '
+  PROBE=$(CONFIG_JSON="$CONFIG_JSON" BASEURL="$BASEURL" RESOLVE_FROM="$PROJECT_ROOT/package.json" node --input-type=commonjs -e '
     const { createRequire } = require("node:module");
     const fs = require("node:fs");
     try {
@@ -64,7 +74,11 @@ if [ -f "$CONFIG_JSON" ] && command -v node >/dev/null 2>&1; then
       const hosts = (Array.isArray(doc.llmProviders) ? doc.llmProviders : [])
         .map((p) => { try { return p && typeof p.baseUrl === "string" ? new URL(p.baseUrl).hostname : ""; } catch { return ""; } })
         .filter(Boolean).join(",");
-      process.stdout.write(proxy + "\n" + hosts);
+      // 评测形态的 --baseurl 也是控制面：它不在配置里，但同样是"必须绕过代理才能对话"的端点。
+      let baseHost = "";
+      try { if (process.env.BASEURL) { baseHost = new URL(process.env.BASEURL).hostname; } } catch { /* 非 URL 形态的 --baseurl 由装载层报错，这里不判 */ }
+      const allHosts = hosts + (baseHost ? "," + baseHost : "");
+      process.stdout.write(proxy + "\n" + allHosts);
     } catch { /* 配置读不动就当没配代理：启动器不做诊断，真正的报错归装载层 */ }
   ' 2>/dev/null || true)
   CFG_PROXY=$(printf '%s\n' "$PROBE" | sed -n 1p)

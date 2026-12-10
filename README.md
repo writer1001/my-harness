@@ -89,14 +89,25 @@ pnpm dsh cache clear               # 清空缓存
 pnpm dsh prune                     # 批量治理：按龄清超期会话，缺省预览，--apply 才删
 pnpm dsh prune --orphans           # 产物账实核对：报未入账文件与幽灵账行
 pnpm dsh preview                   # 离线目检输出效果，不联网不调模型
+pnpm dsh --baseurl <地址> --key <凭据> prompt "<题目>"  # 评测形态（Harness Bench）：见下
 pnpm dsh --help                    # 帮助
 ```
 
 根目录的 `./dsh` 与 `pnpm dsh` 等价。通用选项是 `--config`、`--profile`、`--outputdir`，
-面板另有 `--port`，prune 另有 `--keep-days`、`--apply`、`--orphans`，空格与等号两种写法都认。
+面板另有 `--port`，prune 另有 `--keep-days`、`--apply`、`--orphans`，评测形态另有
+`--baseurl` 与 `--key`（成对出现且只配 prompt），空格与等号两种写法都认。
 
 各子命令是否要求配置文件：帮助、目检、`trace` 族、`prune` 不需要；`prompt`、`repl`、`continue`、
 `panel`、`cache` 族需要——后者即使不跑任务，也要靠配置定位缓存目录。
+
+### 如何用于评测（Harness Bench）
+
+把本项目作为被测 Agent 提交给平台：`harness-bench run --data-id websearch-bench@v1 -- ./dsh`。
+Runner 会在每题的独立临时目录里执行 `dsh --baseurl … --key … prompt "<题目>"`；本仓的
+`src/bench/` 就是为这条命令准备的第三个外壳：无人值守跑完一题，先落盘 `hb-trace.jsonl` 与
+产物，再在 stdout 打印 `<hb_result>` 包裹的结果 JSON。要点与旋钮（预算、模型名、角色）见
+`src/bench/README.md`；提交前先跑 `pnpm test test/bench-e2e.test.ts`（内建 mock 网关，
+零真实凭据）验证契约形状与"工作目录之外零污染"。
 
 ## 3. 一次任务经过哪些模块
 
@@ -161,6 +172,7 @@ main.ts                         瘦入口：解析 → 配置 → 派发
 | config | 配置形状与加载 |
 | cli | 命令解析与终端呈现 |
 | panel | 本地网页工作面板 |
+| bench | 评测外壳：无人值守一题一进程，按平台契约交卷 |
 | trace | 历史落盘、查阅、重放 |
 
 ## 7. 质量命令

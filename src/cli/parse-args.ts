@@ -9,6 +9,8 @@ export type CliParseResult =
   | { readonly type: 'help' }
   | { readonly type: 'preview'; readonly mode: 'stream' | 'block' }
   | { readonly type: 'panel'; readonly configPath?: string; readonly port?: number }
+  | { readonly type: 'bench'; readonly baseUrl: string; readonly key: string; readonly text: string;
+      readonly configPath?: string; readonly profile?: string }
   | { readonly type: 'trace'; readonly action: 'list'; readonly outputDir?: string }
   | { readonly type: 'trace'; readonly action: 'show'; readonly target: string; readonly outputDir?: string }
   | { readonly type: 'trace'; readonly action: 'rename'; readonly target: string; readonly newTitle: string; readonly outputDir?: string }
@@ -25,6 +27,8 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
   let profile: string | undefined;    // 收集 --profile 给的角色名
   let outputDir: string | undefined;  // 收集 --outputdir 给的 trace 目录
   let port: number | undefined;       // 收集 --port 给的面板端口
+  let baseUrl: string | undefined;    // 收集 --baseurl（评测形态：平台模型地址）
+  let benchKey: string | undefined;   // 收集 --key（评测形态：平台临时凭据）
   let keepDays: number | undefined;   // 收集 --keep-days 给的天数阈值（prune）
   let applyFlag = false;              // --apply：prune 的真删开关，缺省只预览
   let orphansFlag = false;            // --orphans：prune 切到产物账实核对模式
@@ -41,14 +45,17 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
       return { type: 'help' };
     }
 
-    // ② 带值的选项：--config / --profile / --outputdir / --port / --keep-days，统一取下一个 token 作值。
-    if (token === '--config' || token === '--profile' || token === '--outputdir' || token === '--port' || token === '--keep-days') {
+    // ② 带值的选项：--config / --profile / --outputdir / --port / --keep-days / --baseurl / --key，统一取下一个 token 作值。
+    if (token === '--config' || token === '--profile' || token === '--outputdir' || token === '--port' || token === '--keep-days'
+      || token === '--baseurl' || token === '--key') {
       const value = argv[index + 1];
       if (value === undefined || value.startsWith('--')) {
         return { type: 'error', message: `${token} 后必须跟一个值` };
       }
       if (token === '--config') {configPath = value;}
       else if (token === '--profile') {profile = value;}
+      else if (token === '--baseurl') {baseUrl = value;}
+      else if (token === '--key') {benchKey = value;}
       else if (token === '--keep-days') {
         keepDays = Number.parseInt(value, 10);
         if (!Number.isInteger(keepDays) || keepDays < 0 || String(keepDays) !== value.trim()) {
@@ -66,9 +73,11 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
       continue;
     }
 
-    // ③ 支持 --config=路径 / --profile=名 / --outputdir=目录 / --port=N 的等号写法。
+    // ③ 支持 --config=路径 / --profile=名 / --outputdir=目录 / --port=N / --baseurl=地址 / --key=凭据 的等号写法。
     if (token.startsWith('--config=')) {configPath = token.slice('--config='.length); continue;}
     if (token.startsWith('--profile=')) {profile = token.slice('--profile='.length); continue;}
+    if (token.startsWith('--baseurl=')) {baseUrl = token.slice('--baseurl='.length); continue;}
+    if (token.startsWith('--key=')) {benchKey = token.slice('--key='.length); continue;}
     if (token.startsWith('--outputdir=')) {outputDir = token.slice('--outputdir='.length); continue;}
     if (token.startsWith('--port=')) {
       port = Number.parseInt(token.slice('--port='.length), 10);
@@ -104,6 +113,29 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
   // prune 专用旗标误用于别的子命令：报错而不是静默忽略。
   if (command !== 'prune' && (applyFlag || orphansFlag || keepDays !== undefined)) {
     return { type: 'error', message: '--apply / --orphans / --keep-days 只对 prune 子命令有意义' };
+  }
+
+  // 评测形态识别（Harness Bench 契约：`dsh --baseurl <地址> --key <凭据> prompt "<题目>"`）。
+  // 对参数顺序保持宽松（Runner 固定顺序，本地手测常换顺序），但缺任何一件都当场拒绝——
+  // 半套 bench 参数几乎肯定是手滑，静默按普通 prompt 跑会把评测题跑成"烧自己 key 的日常任务"。
+  // --outputdir 在 bench 下有意无视：轨迹落点是契约的一部分，可调即不可复现。
+  if (baseUrl !== undefined || benchKey !== undefined) {
+    if (baseUrl === undefined || benchKey === undefined) {
+      const missing = baseUrl === undefined ? '--baseurl' : '--key';
+      return { type: 'error', message: `评测形态缺 ${missing}：--baseurl 与 --key 必须成对出现` };
+    }
+    if (command !== 'prompt') {
+      return { type: 'error', message: '评测形态（--baseurl/--key）只配 prompt 子命令：一次一题，跑完即退' };
+    }
+    const text = positionals.slice(1).join(' ').trim();
+    if (text === '') {
+      return { type: 'error', message: 'prompt 命令缺少任务内容（评测形态下题目原文必须整段引号）' };
+    }
+    return {
+      type: 'bench', baseUrl, key: benchKey, text,
+      ...(configPath !== undefined ? { configPath } : {}),
+      ...(profile !== undefined ? { profile } : {}),
+    };
   }
 
   // 没有子命令 → 进交互模式（repl）。

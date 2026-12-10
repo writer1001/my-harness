@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { loadConfig } from '../src/config/loader.js';
+import { loadConfig, defaultConfigCandidates } from '../src/config/loader.js';
 import { createLLMProvider } from '../src/implementations/llm/index.js';
 
 const created: string[] = [];
@@ -165,6 +165,26 @@ describe('loadConfig', () => {
     const tuned = await loadConfig(await writeConfig({ ...FULL, cache: { enabled: true, ttlHours: 0.5, maxEntries: 9, maxMb: 1, dir: '.cache/tmp-x' } }));
     expect(tuned.cache).toMatchObject({ enabled: true, ttlMs: 1_800_000, maxEntries: 9, maxBytes: 1024 * 1024 });
     expect(tuned.cache.dir.endsWith('.cache/tmp-x')).toBe(true);
+  });
+
+  it('bench 块：省略取缺省；显式覆盖透传；model 未配时键缺席', async () => {
+    const bare = await loadConfig(await writeConfig(FULL));
+    expect(bare.bench).toEqual({ profile: 'bench', budgetMs: 540_000, toolCapMs: 120_000, supportsTools: true });
+
+    const tuned = await loadConfig(await writeConfig({
+      ...FULL,
+      bench: { profile: 'bench', model: 'm-x', budgetMs: 60_000, toolCapMs: 5_000, supportsTools: false },
+    }));
+    expect(tuned.bench).toEqual({
+      profile: 'bench', model: 'm-x', budgetMs: 60_000, toolCapMs: 5_000, supportsTools: false,
+    });
+  });
+
+  it('defaultConfigCandidates：工作目录优先、仓根兜底、同址去重', () => {
+    // bench 每题在临时目录启动：没有仓根兜底就连配置都读不到（这条顺序是评测线的前置）。
+    expect(defaultConfigCandidates('/tmp/task-7', '/repo'))
+      .toEqual(['/tmp/task-7/config.json', '/repo/config.json']);
+    expect(defaultConfigCandidates('/repo', '/repo')).toEqual(['/repo/config.json']);
   });
 });
 

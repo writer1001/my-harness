@@ -25,6 +25,15 @@
   // 模型端点不走代理：启动器把 llmProviders 里的地址列入例外，代理挂了也只影响采集，不影响对话。
   // "network": { "proxy": "http://127.0.0.1:7897" },
   "trace": { "autoTitle": true },
+  // 可省略：评测适配层（Harness Bench）旋钮。启动形态：dsh --baseurl <地址> --key <凭据> prompt "<题目>"。
+  // 协议细节（<hb_result> 标记、trace 行形状）写死在 src/bench/，不在此配置；详见 src/bench/README.md。
+  // "bench": {
+  //   "profile": "bench",        // 评测角色（profiles/bench.json）
+  //   "budgetMs": 540000,        // 整题挂钟（平台缺省 600s 强杀，留收尾）；单题时限不同在此改
+  //   "toolCapMs": 120000,       // 单次工具调用硬顶（连长任务工具的自声明豁免也封顶）
+  //   "model": "填模型名",       // 平台参数不含模型名；缺省试 GET /models，再退配置默认名
+  //   "supportsTools": true      // 端点无原生 tool_calls 时改 false（文本协议兜底）
+  // },
   "cache": { "enabled": true, "ttlHours": 6, "maxEntries": 500, "maxMb": 64, "dir": ".cache/web" },
   "profile": "spider",
   // 可省略：外部插件目录（相对项目根）。留空 = 不装载，这就是信任开关：

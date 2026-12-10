@@ -12,7 +12,9 @@
  * - **单次调用挂钟截止**：工具执行被 race 上 deadline（工具自带的 timeoutMs 优先，
  *   其次装配注入的全局值，0/省略=不限）。不配合的工具也必须把循环还回来——race 赢
  *   即回喂超时错误，迟到的执行结果直接丢弃（其副作用无法追回，这是"留痕"档的代价，
- *   工具侧能接 signal 就该接）。
+ *   工具侧能接 signal 就该接）。运行级硬顶 toolTimeoutCapMs 存在时连"自声明豁免"也封顶
+ *   （限时环境里一个长任务的豁免就是吞金兽，见 bench）；截止取 min 后仍由本层 race，
+ *   超时文案只含工具名与配置常量，确定性纪律不变。
  * - **运行级取消**：每次 run/runStream 收一个外部 AbortSignal（CLI 的 Ctrl+C、面板
  *   的请求断开、将来父任务对子任务），循环在轮首、模型调用、工具执行三处响应；取消
  *   收尾走 finishReason='cancelled'。
@@ -57,6 +59,12 @@ export interface AgentLoopOptions {
   readonly freshTurns?: number;
   /** 全局单次工具调用截止（毫秒）；工具自带 timeoutMs 优先。0/省略 = 不限。 */
   readonly toolTimeoutMs?: number;
+  /**
+   * 运行级硬顶（毫秒）：存在时把"有效截止"封顶到 min(声明值, 本值)——连工具自声明的
+   * 豁免也管。有界场景（评测单题预算）必需：长任务工具声明的十几分钟豁免在无限预算
+   * 下是特性，在十分钟一题的预算下就是吞金兽。0/省略 = 不设顶。
+   */
+  readonly toolTimeoutCapMs?: number;
 }
 
 export type AgentFinishReason = 'stop' | 'max_turns' | 'error' | 'cancelled';
@@ -87,6 +95,7 @@ export class AgentLoop {
   private readonly modelDefaults: ModelDefaults;
   private readonly freshTurns: number;
   private readonly toolTimeoutMs: number;
+  private readonly toolTimeoutCapMs: number;
 
   constructor(options: AgentLoopOptions) {
     this.llm = options.llm;
@@ -96,6 +105,7 @@ export class AgentLoop {
     this.modelDefaults = options.modelDefaults ?? {};
     this.freshTurns = options.freshTurns ?? 0;
     this.toolTimeoutMs = options.toolTimeoutMs ?? 0;
+    this.toolTimeoutCapMs = options.toolTimeoutCapMs ?? 0;
   }
 
   async run(
@@ -329,7 +339,11 @@ export class AgentLoop {
       return this.finishCancelledCall(call, turn, start, onEvent);
     }
 
-    const timeoutMs = tool.timeoutMs ?? this.toolTimeoutMs;
+    const declared = tool.timeoutMs ?? this.toolTimeoutMs;
+    // 硬顶存在时封顶到 min：声明为 0（不限）也受顶——否则"不限"+顶=不限，顶形同虚设。
+    const timeoutMs = this.toolTimeoutCapMs > 0
+      ? (declared > 0 ? Math.min(declared, this.toolTimeoutCapMs) : this.toolTimeoutCapMs)
+      : declared;
     const deadline = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
     const inner = deadline !== undefined && signal !== undefined
       ? AbortSignal.any([signal, deadline])

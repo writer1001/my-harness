@@ -1,0 +1,107 @@
+/**
+ * outputs.ts —— 产物盘点：运行前后各扫一遍工作目录，交"这一轮动过的文件"
+ *
+ * 用文件系统事实而不是记账推断：模型可能用 file-write，也可能用 shell 重定向造文件，
+ * 只有目录扫描对两条路都成立（manifest 台账不含 shell 产物）。Runner 会真读这些文件，
+ * 缺失/不可读/简介空白都会判 output_error——所以清单只收"此刻确实存在且可读"的东西。
+ *
+ * 排除项是纪律不是品味：traces/ 与 .cache/ 是框架自用状态，manifest 是内部台账，
+ * hb-trace.jsonl 是提交物本身——把它们交上去等于把内部目录结构泄给平台，还挤占真产物。
+ */
+import { open, readdir, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { redact } from './redact.js';
+
+/** 永不提交的目录段（按名字段命中，任意层级都生效）。 */
+const EXCLUDED_DIRS = new Set(['traces', '.cache', 'node_modules', '__pycache__', '.venv', 'venv', '.git']);
+/** 明确排除的文件（相对工作目录，斜杠口径）。 */
+const EXCLUDED_FILES = new Set(['output/manifest.jsonl', 'hb-trace.jsonl']);
+/** 简介取样预算：只读文件头这么多字节——产物可能是视频，不能整读。 */
+const PREVIEW_BYTES = 4096;
+/** 简介里正文行的最大长度（超出截断）。 */
+const SUMMARY_CHARS = 120;
+
+/** 运行前的快照：相对路径 → mtimeMs。 */
+export type FileSnapshot = ReadonlyMap<string, number>;
+
+/** 提交项：path 为相对工作目录的路径（保留目录结构），content 为一句非空简介。 */
+export interface BenchOutput {
+  readonly path: string;
+  readonly content: string;
+}
+
+/** 递归收集工作目录内普通文件的 mtime；目录不可读即返回空（幂等、不抛）。 */
+export async function snapshotFiles(workdir: string): Promise<FileSnapshot> {
+  const out = new Map<string, number>();
+  await walk(workdir, '', out);
+  return out;
+}
+
+async function walk(workdir: string, relDir: string, out: Map<string, number>): Promise<void> {
+  let entries;
+  try {entries = await readdir(join(workdir, relDir), { withFileTypes: true });}
+  catch {return;}
+  for (const entry of entries) {
+    const rel = relDir === '' ? entry.name : `${relDir}/${entry.name}`;
+    if (entry.isDirectory()) {
+      if (!EXCLUDED_DIRS.has(entry.name)) {await walk(workdir, rel, out);}
+      continue;
+    }
+    if (!entry.isFile()) {continue;} // 符号链接与特殊文件不进清单（可读性不可保证）
+    const info = await stat(join(workdir, rel)).catch(() => undefined);
+    if (info !== undefined) {out.set(rel, info.mtimeMs);}
+  }
+}
+
+/** 列出新增或改动的文件并配一句非空简介；简介同样过脱敏。 */
+export async function collectOutputs(
+  workdir: string, before: FileSnapshot, secrets: readonly string[],
+): Promise<BenchOutput[]> {
+  const after = new Map<string, number>();
+  await walk(workdir, '', after);
+  const fresh: string[] = [];
+  for (const [rel, mtime] of after) {
+    if (EXCLUDED_FILES.has(rel)) {continue;}
+    if (rel.split('/').some((segment) => EXCLUDED_DIRS.has(segment))) {continue;}
+    const prev = before.get(rel);
+    if (prev === undefined || prev !== mtime) {fresh.push(rel);} // 新文件或本轮改动
+  }
+  fresh.sort();
+  const outputs: BenchOutput[] = [];
+  for (const rel of fresh) {
+    outputs.push({ path: rel, content: await summarize(join(workdir, rel), rel, secrets) });
+  }
+  return outputs;
+}
+
+/**
+ * 一句话简介：文本取首个非空行，二进制/空文件给名称与体积。
+ * 简介空白是平台违规项，所以每条出口都保证非空；内容里若引用了 key 也在此被过滤。
+ */
+async function summarize(abs: string, rel: string, secrets: readonly string[]): Promise<string> {
+  const name = rel.split('/').pop() ?? rel;
+  const info = await stat(abs).catch(() => undefined);
+  const bytes = info?.size ?? 0;
+  if (bytes === 0) {return redact(`${name}（空文件）`, secrets);}
+
+  let preview = '';
+  let isText = false;
+  try {
+    const handle = await open(abs, 'r');
+    try {
+      const buf = Buffer.alloc(PREVIEW_BYTES);
+      const { bytesRead } = await handle.read(buf, 0, PREVIEW_BYTES, 0);
+      preview = buf.subarray(0, bytesRead).toString('utf8');
+      // NUL 字节与替换符是二进制的可靠信号（utf8 解码遇非法序列必产 U+FFFD）。
+      isText = bytesRead > 0 && !preview.includes('\u0000') && !preview.includes('\uFFFD');
+    } finally {await handle.close();}
+  } catch {
+    return redact(`${name}（${bytes} B，内容不可读）`, secrets);
+  }
+  if (!isText) {return redact(`${name}（二进制产物，${bytes} B）`, secrets);}
+
+  const firstLine = preview.split('\n').map((line) => line.trim()).find((line) => line !== '') ?? '';
+  if (firstLine === '') {return redact(`${name}（${bytes} B）`, secrets);}
+  const clipped = firstLine.length > SUMMARY_CHARS ? `${firstLine.slice(0, SUMMARY_CHARS)}…` : firstLine;
+  return redact(`${name}：${clipped}`, secrets);
+}

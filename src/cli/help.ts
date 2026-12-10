@@ -36,6 +36,7 @@ export function renderHelp(): void {
       { label: 'dsh', description: '进入交互式聊天，连续多轮对话' },
       { label: 'dsh prompt "任务内容"', description: '执行一次任务，输出答案后退出' },
       { label: 'dsh prompt "任务内容" > report.md', description: '将最终答案保存到文件；进度与错误写入 stderr' },
+      { label: 'dsh --baseurl <地址> --key <凭据> prompt "<题目>"', description: '评测形态（Harness Bench）：无人值守跑一题，stdout 只出 <hb_result> 结果块' },
       { label: 'dsh trace', description: '列出全部 Agent trace 记录' },
       { label: 'dsh trace <标题|id|文件>', description: '查看某次会话的 trace 记录' },
       { label: 'dsh cache stat', description: '查看响应缓存条目数与体积（需 config）' },
@@ -46,6 +47,7 @@ export function renderHelp(): void {
     ...renderSection('Commands', [
       { label: 'dsh', description: '进入交互式聊天，连续多轮对话' },
       { label: 'dsh prompt <text>', description: '执行一次任务，输出答案后退出' },
+      { label: 'dsh --baseurl … --key … prompt …', description: '评测契约形态：见 src/bench/README.md（独立临时目录启动，落盘 hb-trace.jsonl 与产物后交卷）' },
       { label: 'dsh continue <id>', description: '从 trace 恢复到某次会话继续对话' },
       { label: 'dsh trace', description: '列出 trace（新会话默认名 session_N，首轮后 AI 自动改题）' },
       { label: 'dsh trace <标题|id|文件>', description: '查看某次会话的 trace 记录' },
@@ -64,7 +66,9 @@ export function renderHelp(): void {
     ]),
     ...renderSection('Options', [
       { label: '-h, --help', description: '显示本帮助并退出' },
-      { label: '--config <path>', description: '指定用户配置文件（JSON）；缺省读取工作目录的 config.json' },
+      { label: '--config <path>', description: '指定用户配置文件（JSON）；缺省依次读工作目录、项目根的 config.json' },
+      { label: '--baseurl <地址>', description: '评测形态：平台模型服务地址（/chat/completions 挂在其下）；与 --key 成对才生效' },
+      { label: '--key <凭据>', description: '评测形态：临时凭据；不会出现在输出/日志/轨迹中' },
       { label: '--profile <name>', description: '指定角色预设文件，会覆盖配置文件中的 profile' },
       { label: '--outputdir <dir>', description: '指定 trace 落盘目录，会覆盖配置文件中的 traceDir' },
       { label: '--port <N>', description: '面板监听端口（缺省 10101，仅绑 127.0.0.1）' },

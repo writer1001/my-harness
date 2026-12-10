@@ -1,0 +1,229 @@
+/**
+ * bench-e2e.test.ts —— 平台契约的整机验收：真启动 ./dsh，真临时目录，假模型
+ *
+ * 单元测覆盖不了的东西才值得起进程：六参数形态能不能被解析器认下、落盘会不会漏到
+ * 仓库根（跨题串数据）、`<hb_result>` 是不是 stdout 上唯一的一组标记、哨兵 key 会不会
+ * 从某条缝里渗进产物与轨迹。模型用 node:http 内建服务扮演（绑 127.0.0.1 随机口），
+ * 零真实凭据、零外网——这是"跑真实评测前必须过一次"的那道自测。
+ */
+import { createServer, type Server } from 'node:http';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+const execFileAsync = promisify(execFile);
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const DSH = join(REPO, 'dsh');
+const SENTINEL = 'sentinel-K-3f9a2c7e';
+
+/** mock 服务收到的请求记录：证明探测链与模型名传递都走对了。 */
+interface MockSeen {
+  readonly hits: string[];
+  chatModels: string[];
+  lastAuth: string | undefined;
+}
+const seen: MockSeen = { hits: [], chatModels: [], lastAuth: undefined };
+
+let server: Server;
+let port = 0;
+
+/**
+ * 扮演平台网关：GET /models 给清单；POST /chat/completions 脚本两步——
+ * 第一步必调 file-write 写 answer.txt，第二步收到 tool 结果后给最终文本。
+ * 工具参数名必须与 FileWriteTool 的 schema 一致（filename/content），写错就是自测在骗自己。
+ */
+function makeMock(): Server {
+  return createServer((req, res) => {
+    const url = req.url ?? '';
+    const json = (status: number, body: unknown): void => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(body));
+    };
+    if (url.endsWith('/models') && req.method === 'GET') {
+      seen.hits.push('models');
+      seen.lastAuth = req.headers.authorization;
+      if (seen.lastAuth !== `Bearer ${SENTINEL}`) {json(401, { error: 'bad auth' });return;}
+      json(200, { object: 'list', data: [{ id: 'mock-eval-model', object: 'model' }] });
+      return;
+    }
+    if (url.endsWith('/chat/completions') && req.method === 'POST') {
+      seen.hits.push('chat');
+      let raw = '';
+      req.on('data', (chunk) => {raw += String(chunk);});
+      req.on('end', () => {
+        const body = JSON.parse(raw) as { model: string; messages: Array<{ role: string }> };
+        seen.chatModels.push(body.model);
+        const didTool = body.messages.some((m) => m.role === 'tool');
+        const message = didTool
+          ? { role: 'assistant', content: '19 与 23 的和是 42。已把结果写入 answer.txt。' }
+          : {
+              role: 'assistant', content: null,
+              tool_calls: [{
+                id: 'call-1', type: 'function',
+                function: { name: 'file-write', arguments: JSON.stringify({ filename: 'answer.txt', content: '42' }) },
+              }],
+            };
+        json(200, {
+          id: 'cmpl-mock', model: body.model,
+          choices: [{ index: 0, message, finish_reason: didTool ? 'stop' : 'tool_calls' }],
+          usage: { prompt_tokens: 20, completion_tokens: 8, total_tokens: 28 },
+        });
+      });
+      return;
+    }
+    json(404, { error: 'not found' });
+  });
+}
+
+/** 深度检查 JSON 值里是否存在数组。 */
+function hasArray(value: unknown): boolean {
+  if (Array.isArray(value)) {return true;}
+  if (value !== null && typeof value === 'object') {return Object.values(value).some(hasArray);}
+  return false;
+}
+
+function gitStatus(): Promise<string> {
+  return execFileAsync('git', ['-C', REPO, 'status', '--porcelain', '-uall'])
+    .then(({ stdout }) => stdout);
+}
+
+let workdir = '';
+let stdout = '';
+let stderr = '';
+let statusBefore = '';
+let rootEntriesBefore: string[] = [];
+
+describe('bench 整机链路（mock 网关 + 真进程）', () => {
+  beforeAll(async () => {
+    server = makeMock();
+    await new Promise<void>((done) => {server.listen(0, '127.0.0.1', () => {done();});});
+    const addr = server.address();
+    if (addr === null || typeof addr === 'string') {throw new Error('mock 服务未拿到端口');}
+    port = addr.port;
+
+    workdir = await mkdtemp(join(tmpdir(), 'myharness-bench-e2e-'));
+    // 独立 fixture 配置：不吃个人 config（不烧真 Tavily 额度，也不被代理配置搅局）。
+    const fixture = {
+      llmProviders: [{ type: 'openai-chat', baseUrl: 'http://127.0.0.1:9/none', model: 'placeholder', apiKey: 'unused' }],
+      defaults: { maxTurns: 6, temperature: 0.2, topP: 1, maxTokens: 512 },
+      search: { apiKey: 'fake-tavily' },
+      profile: 'bench',
+      traceDir: 'traces',
+    };
+    const configPath = join(workdir, 'bench-config.json');
+    await writeFile(configPath, JSON.stringify(fixture), 'utf8');
+
+    statusBefore = await gitStatus();
+    rootEntriesBefore = (await readdir(REPO)).sort();
+
+    const env = { ...process.env };
+    for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy']) {delete env[k];}
+    const run = await execFileAsync(
+      DSH,
+      ['--config', configPath, '--baseurl', `http://127.0.0.1:${port}/v1`, '--key', SENTINEL,
+        'prompt', '求 19 与 23 的和，并把结果写入 answer.txt。'],
+      { cwd: workdir, env, timeout: 100_000, maxBuffer: 8 * 1024 * 1024 },
+    );
+    stdout = run.stdout;
+    stderr = run.stderr;
+  }, 110_000);
+
+  afterAll(async () => {
+    await new Promise<void>((done) => {server.close(() => {done();});});
+    await rm(workdir, { recursive: true, force: true });
+  });
+
+  it('退出码 0；stdout 上恰有一组标记，标记内是单个 JSON 对象', () => {
+    const open = '<hb_result>';
+    const close = '</hb_result>';
+    const i = stdout.indexOf(open);
+    const j = stdout.indexOf(close);
+    expect(i, `stdout 没有结果块（stderr: ${stderr.slice(0, 800)}）`).toBeGreaterThanOrEqual(0);
+    expect(j).toBeGreaterThan(i);
+    expect(stdout.indexOf(open, i + 1)).toBe(-1);
+    const block = JSON.parse(stdout.slice(i + open.length, j).trim()) as Record<string, unknown>;
+    expect(Object.keys(block).sort()).toEqual(['answer', 'outputs', 'trace']);
+  });
+
+  it('三字段齐备且形状合法：answer 含 42、outputs 有 answer.txt、trace 为绝对 .jsonl', () => {
+    const block = JSON.parse(stdout.slice(
+      stdout.indexOf('<hb_result>') + 12, stdout.indexOf('</hb_result>'),
+    ).trim()) as { answer: string; outputs: Array<{ path: string; content: string }>; trace: string };
+    expect(typeof block.answer).toBe('string');
+    expect(block.answer).toContain('42');
+    expect(block.outputs.map((o) => o.path)).toContain('answer.txt');
+    for (const o of block.outputs) {expect(o.content.trim()).not.toBe('');}
+    expect(isAbsolute(block.trace)).toBe(true);
+    expect(block.trace.endsWith('.jsonl')).toBe(true);
+  });
+
+  it('产物真实存在：answer.txt 落在工作目录且内容为 42', async () => {
+    expect(await readFile(join(workdir, 'answer.txt'), 'utf8')).toBe('42');
+  });
+
+  it('轨迹逐行合法：完整对象、无空行、seq 连续、role 合法、无数组字段', async () => {
+    const block = JSON.parse(stdout.slice(
+      stdout.indexOf('<hb_result>') + 12, stdout.indexOf('</hb_result>'),
+    ).trim()) as { trace: string };
+    const raw = await readFile(block.trace, 'utf8');
+    expect(raw.endsWith('\n')).toBe(true);
+    expect(raw.includes('\n\n')).toBe(false); // 空行即违规
+    const lines = raw.split('\n').filter((l) => l !== '');
+    expect(lines.length).toBeGreaterThanOrEqual(3);
+    let seq = 0;
+    for (const line of lines) {
+      const obj = JSON.parse(line) as Record<string, unknown>;
+      expect(obj['seq']).toBe(seq);
+      seq += 1;
+      expect(['user', 'assistant', 'tool']).toContain(obj['role']);
+      expect(typeof obj['turn']).toBe('number');
+      expect(typeof obj['time']).toBe('number');
+      expect(hasArray(obj), line).toBe(false);
+    }
+  });
+
+  it('凭据卫生：哨兵 key 不在 stdout/stderr/轨迹/产物任何一处', async () => {
+    expect(stdout).not.toContain(SENTINEL);
+    expect(stderr).not.toContain(SENTINEL);
+    const block = JSON.parse(stdout.slice(
+      stdout.indexOf('<hb_result>') + 12, stdout.indexOf('</hb_result>'),
+    ).trim()) as { trace: string; outputs: Array<{ path: string }> };
+    expect(await readFile(block.trace, 'utf8')).not.toContain(SENTINEL);
+    for (const o of block.outputs) {
+      expect(await readFile(join(workdir, o.path), 'utf8').catch(() => '<unreadable>')).not.toContain(SENTINEL);
+    }
+    // mock 端确实用 Bearer 收到了 key（证明卫生不是"根本没带凭据"的假阳性）。
+    expect(seen.lastAuth).toBe(`Bearer ${SENTINEL}`);
+  });
+
+  it('模型名探测链：先 GET /models，chat 请求带的是清单里的名字', () => {
+    expect(seen.hits[0]).toBe('models');
+    expect(seen.chatModels.length).toBeGreaterThanOrEqual(2);
+    expect([...new Set(seen.chatModels)]).toEqual(['mock-eval-model']);
+  });
+
+  it('工作目录之外零污染：仓库 git 状态与根目录清单前后一致', async () => {
+    expect(await gitStatus()).toBe(statusBefore);
+    expect((await readdir(REPO)).sort()).toEqual(rootEntriesBefore);
+  });
+
+  it('内部状态落在工作目录（跨题隔离）：traces/ 在 workdir 里；仓内 traces/ 本轮零新增', async () => {
+    const entries = await readdir(workdir);
+    expect(entries).toContain('traces');
+    expect(entries).toContain('hb-trace.jsonl');
+    // .cache 只在真发生网络时才建——本题 mock 模型不调网络工具，目录缺席是正确行为；
+    // 配置里钉住的证据在钉本身：benchScopedConfig 把 dir 指向 workdir（见代码），
+    // 而仓根零污染已由 git/根目录前后一致性那条用例兜住（若有写入这里拦不住）。
+    expect(entries).not.toContain('config.json'); // 配置读的是 fixture，不往工作目录拷配置
+    const repoTraces = await readdir(join(REPO, 'traces')).catch(() => []);
+    // 仓内 traces/ 里不存在今天刚写的会话文件（近 5 分钟内被修改的文件数应为 0）。
+    const { stat } = await import('node:fs/promises');
+    const fresh = await Promise.all(repoTraces.map(async (name) => (await stat(join(REPO, 'traces', name))).mtimeMs));
+    expect(fresh.filter((ms) => Date.now() - ms < 5 * 60_000)).toHaveLength(0);
+  });
+});

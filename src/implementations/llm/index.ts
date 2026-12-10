@@ -19,5 +19,8 @@ export { TextToolProtocolProvider } from './tool-text-protocol.js';
 export { createLLMProvider, LLM_DIALECTS } from './factory.js';
 export type { LLMProviderConfig } from './factory.js';
 
+export { probeModels } from './models.js';
+export type { ModelProbeOptions, ModelProbeResult } from './models.js';
+
 export { LLMProviderRouter } from './router.js';
 export { buildAssistantMessage, buildToolCall, ScriptedLLMProvider } from './scripted-provider.js';

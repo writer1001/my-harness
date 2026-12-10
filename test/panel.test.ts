@@ -58,6 +58,7 @@ async function fixture(): Promise<{ ctx: PanelContext; base: string; root: strin
       profile: 'spider', searchApiKey: 'k', traceDir,
       crawlRobots: 'ignore', crawlSession: true, traceAutoTitle: false, pluginDirs: [],
       memoryDir: 'memory', memoryIndexMaxChars: 3000, cache: cacheCfg,
+      bench: { profile: 'bench', budgetMs: 540_000, toolCapMs: 120_000, supportsTools: true },
     },
     configPath,
     presetDir: join(root, 'profiles'),

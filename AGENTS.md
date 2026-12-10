@@ -47,6 +47,8 @@ src/config/                     user config schema and loader
 src/cli/                        argument parsing, terminal presentation, subcommand handlers
                                 (trace browsing, cache stats, prune batch cleanup)
 src/panel/                      local web panel: data assembly, templates, routes, HTML sanitising
+src/bench/                      evaluation adapter (Harness Bench): headless run, platform trace
+                                export, output inventory, result-block emission
 src/app/                        runtime assembly, session naming, turn recording
 src/trace/                      append-only history writer and reader
 src/main.ts                     thin entry: parse, load config, dispatch
@@ -133,7 +135,9 @@ could bypass it.
   every assistant tool-call that entered the window receives its matching tool message before the
   run ends — orphan calls would poison replay. Timeout and cancellation texts carry no clock or
   random values, so fold determinism and byte-identical replays hold for them too. Long-running
-  tools must declare a timeoutMs above the config fallback, or the global cap kills them.
+  tools must declare a timeoutMs above the config fallback, or the global cap kills them. A run
+  may additionally set a hard ceiling (`toolTimeoutCapMs`) that clamps even a tool's own declared
+  exemption: in bounded settings (one timed task per process) the exemption is what eats the budget.
 - Cache and manifest failures degrade to diagnostics and never abort the primary operation.
 - Any tool that touches the filesystem takes its base directory from the mount context
   (`MountContext.root`, injectable via `buildRuntime({ root })`) rather than calling
@@ -144,6 +148,13 @@ could bypass it.
   credential file, never persisted to disk, and cookie values never reach tool output, traces, or
   logs (diagnostics report counts only). It adds no pacing of its own — request intervals stay under
   the robots policy switch.
+- Adapter shells (cli, panel, bench) re-shape behaviour for their audience; they never relax a
+  gate to make an audience happy. Specifically the bench adapter must not loosen robots, SSRF,
+  the credential denylist or path fences to pass platform validation, must not fork kernel logic
+  into `src/bench/`, and must keep every platform-contract detail (result markers, trace line
+  shape, exit-code semantics) resident in that one directory. Partial delivery beats nothing:
+  a run that finished — even cancelled or failed — still writes the trace, emits the result block
+  and exits 0; only a process-level failure that leaves no block to emit exits non-zero.
 
 ## Definition of done
 

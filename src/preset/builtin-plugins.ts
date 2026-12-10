@@ -5,6 +5,7 @@
  * 文件与本地读写，code 管命令执行与项目自查。分组的依据是"哪类任务会想同时用到
  * 它们"，角色文件因此可以按组勾选，不必逐个列长名单。
  */
+import { join } from 'node:path';
 import type { ResolvedConfig } from '../config/loader.js';
 import type { SubagentSpawner } from '../implementations/tools/index.js';
 import type { PluginServices } from '../plugin/sdk.js';
@@ -76,6 +77,7 @@ const webPlugin: ToolPlugin<MountContext> = {
         });
       }),
       registry.register('web-render', (config) => new RenderTool({
+        root: config.root,
         robotsDefault: config.crawlRobots,
         ...(config.crawlCookiesPath !== undefined ? { defaultCookiesFile: config.crawlCookiesPath } : {}),
         ...(config.networkProxy !== undefined ? { proxy: config.networkProxy } : {}),
@@ -105,29 +107,44 @@ const webPlugin: ToolPlugin<MountContext> = {
   },
 };
 
-/** files 插件：文件写入 / 读取 / 就地修改 + 内容搜索 + 产物体检 + 直链/媒体下载 + 用户素材只读 + 记忆写入。 */
+/**
+ * files 插件：文件写入 / 读取 / 就地修改 + 内容搜索 + 产物体检 + 直链/媒体下载 + 用户素材只读 + 记忆写入。
+ *
+ * 本组所有工具一律从 config.root 取根（AGENTS.md 不变量）：碰文件系统的工具自己调
+ * projectRoot() 的话，评测/测试注入临时目录后产物会静默写进仓根——真实发生过。
+ */
 const filesPlugin: ToolPlugin<MountContext> = {
   name: 'files',
   mount(registry) {
     const disposers: Disposer[] = [
-      registry.register('file-write', () => new FileWriteTool()),
+      registry.register('file-write', (config) => new FileWriteTool({ root: config.root })),
       registry.register('file-edit', (config) => new FileEditTool({ root: config.root })),
       registry.register('search-content', (config) => new SearchContentTool({ root: config.root })),
       // 记忆工具与装配层的索引注入必须指向同一目录：两边都取 config.root。
       registry.register('memory-write', (config) => new MemoryWriteTool({
         store: new MemoryStore({ root: config.root, dir: config.memoryDir }),
       })),
-      registry.register('file-read', () => new FileReadTool()),
-      registry.register('file-download', (config) => new FileDownloadTool({ robotsDefault: config.crawlRobots, viaProxy: proxyKnown(config) })),
+      registry.register('file-read', (config) => new FileReadTool({ root: config.root })),
+      registry.register('file-download', (config) => new FileDownloadTool({
+        root: config.root,
+        robotsDefault: config.crawlRobots,
+        viaProxy: proxyKnown(config),
+      })),
       registry.register('media-download', (config) => new MediaDownloadTool({
+        root: config.root,
         ...(config.crawlCookiesPath !== undefined ? { cookiesFile: config.crawlCookiesPath } : {}),
         ...(config.networkProxy !== undefined ? { proxy: config.networkProxy } : {}),
         viaProxy: proxyKnown(config),
       })),
-      registry.register('file-info', () => new FileInfoTool()),
-      registry.register('document-read', () => new DocumentReadTool()),
-      registry.register('bulk-fetch', (config) => new BulkFetchTool({ robotsDefault: config.crawlRobots, viaProxy: proxyKnown(config) })),
-      registry.register('input-read', () => new InputReadTool()),
+      registry.register('file-info', (config) => new FileInfoTool({ root: config.root })),
+      registry.register('document-read', (config) => new DocumentReadTool({ root: config.root })),
+      registry.register('bulk-fetch', (config) => new BulkFetchTool({
+        root: config.root,
+        robotsDefault: config.crawlRobots,
+        viaProxy: proxyKnown(config),
+      })),
+      // 用户素材目录跟着根走：临时目录装配时 input/ 也在临时目录里（不存在即如实报空）。
+      registry.register('input-read', (config) => new InputReadTool({ inputDir: join(config.root, 'input') })),
     ];
     return () => {for (const dispose of disposers) {dispose();}};
   },
@@ -143,9 +160,10 @@ const codePlugin: ToolPlugin<MountContext> = {
   name: 'code',
   mount(registry) {
     const disposers: Disposer[] = [
-      registry.register('shell', () => new ShellTool({ executor: new LocalCommandExecutor() })),
-      registry.register('list-dir', () => new ListDirTool()),
-      registry.register('search-file', () => new SearchFileTool()),
+      // shell 的工作目录也锚到 root：评测临时目录里跑的 python/重定向产物必须落在题内。
+      registry.register('shell', (config) => new ShellTool({ executor: new LocalCommandExecutor(), defaultCwd: config.root })),
+      registry.register('list-dir', (config) => new ListDirTool({ root: config.root })),
+      registry.register('search-file', (config) => new SearchFileTool({ root: config.root })),
       registry.register('todo-write', () => new TodoWriteTool()),
       registry.register('task', (config) => new TaskTool({
         ...(config.subagent !== undefined ? { spawner: config.subagent } : {}),
