@@ -26,10 +26,11 @@ const SENTINEL = 'sentinel-K-3f9a2c7e';
 /** mock 服务收到的请求记录：证明探测链与模型名传递都走对了。 */
 interface MockSeen {
   readonly hits: string[];
+  readonly urls: string[];
   chatModels: string[];
   lastAuth: string | undefined;
 }
-const seen: MockSeen = { hits: [], chatModels: [], lastAuth: undefined };
+const seen: MockSeen = { hits: [], urls: [], chatModels: [], lastAuth: undefined };
 
 let server: Server;
 let port = 0;
@@ -41,7 +42,9 @@ let port = 0;
  */
 function makeMock(): Server {
   return createServer((req, res) => {
-    const url = req.url ?? '';
+    const raw = req.url ?? '';
+    seen.urls.push(raw);
+    const url = raw.split('?')[0] ?? ''; // 平台地址可能带查询串，路由判定先看路径
     const json = (status: number, body: unknown): void => {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
@@ -133,7 +136,7 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
     for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy']) {delete env[k];}
     const run = await execFileAsync(
       DSH,
-      ['--config', configPath, '--baseurl', `http://127.0.0.1:${port}/v1`, '--key', SENTINEL,
+      ['--config', configPath, '--baseurl', `http://127.0.0.1:${port}/v1?api-version=2026-12`, '--key', SENTINEL,
         'prompt', PROMPT],
       { cwd: workdir, env, timeout: 100_000, maxBuffer: 8 * 1024 * 1024 },
     );
@@ -155,11 +158,10 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
     expect(j).toBeGreaterThan(i);
     expect(stdout.indexOf(open, i + 1)).toBe(-1);
     const block = JSON.parse(stdout.slice(i + open.length, j).trim()) as Record<string, unknown>;
-    expect(block['usage']).toEqual({ promptTokens: 40, completionTokens: 16, totalTokens: 56 });
     expect(wireUser).toEqual([{ type: 'text', text: PROMPT }, { type: 'image_url', image_url: { url: 'https://example.test/math.png' } }]);
     expect(stderr.split('\n')[0]).toContain('平台模型主机 127.0.0.1');
     expect(stderr).toContain('本地镜像未完成，不影响交卷');
-    expect(Object.keys(block).sort()).toEqual(['answer', 'outputs', 'trace', 'usage']);
+    expect(Object.keys(block).sort()).toEqual(['answer', 'outputs', 'trace']);
   });
 
   it('三字段齐备且形状合法：answer 含 42、outputs 有 answer.txt、trace 为绝对 .jsonl', () => {
@@ -187,7 +189,7 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
     expect(raw.includes('\n\n')).toBe(false); // 空行即违规
     const lines = raw.split('\n').filter((l) => l !== '');
     expect(lines.length).toBeGreaterThanOrEqual(3);
-    expect(JSON.parse(lines.at(-1) ?? '{}').usage).toEqual({ promptTokens: 40, completionTokens: 16, totalTokens: 56 });
+    for (const line of lines) {expect(JSON.parse(line)).not.toHaveProperty('usage');} // 用量只进本地镜像
     let seq = 0;
     for (const line of lines) {
       const obj = JSON.parse(line) as Record<string, unknown>;
@@ -223,6 +225,16 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
   it('工作目录之外零污染：仓库 git 状态与根目录清单前后一致', async () => {
     expect(await gitStatus()).toBe(statusBefore);
     expect((await readdir(REPO)).sort()).toEqual(rootEntriesBefore);
+  });
+
+  it('平台地址的查询串留在查询位（旧拼接会把路径拼到查询后面）', () => {
+    const hits = seen.urls.filter((u) => (u.split('?')[0] ?? '').includes('/v1/'));
+    expect(hits.length).toBeGreaterThanOrEqual(3);
+    for (const hit of hits) {
+      const parsed = new URL(hit, 'http://placeholder');
+      expect(['/v1/models', '/v1/chat/completions']).toContain(parsed.pathname);
+      expect(parsed.searchParams.get('api-version')).toBe('2026-12');
+    }
   });
 
   it('内部状态落在工作目录（跨题隔离）：traces/ 在 workdir 里；仓内 traces/ 本轮零新增', async () => {

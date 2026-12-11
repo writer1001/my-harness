@@ -55,9 +55,13 @@ async function walk(workdir: string, relDir: string, out: Map<string, number>): 
   }
 }
 
-/** 列出新增或改动的文件并配一句非空简介；简介同样过脱敏。 */
+/**
+ * 列出新增或改动的文件并配一句非空简介；简介里的凭据同样被替换。
+ * 上限 30 是因为 Runner 会真读每个文件；选哪 30 个由题目决定而不是只由新旧决定：
+ * 模型先写 answer.txt 再批量产中间文件时，单纯取最新会把被判分的那一个挤出去。
+ */
 export async function collectOutputs(
-  workdir: string, before: FileSnapshot, secrets: readonly string[],
+  workdir: string, before: FileSnapshot, secrets: readonly string[], promptText = '',
 ): Promise<{ outputs: BenchOutput[]; omitted: number }> {
   const after = new Map<string, number>();
   await walk(workdir, '', after);
@@ -68,12 +72,23 @@ export async function collectOutputs(
     const prev = before.get(rel);
     if (prev === undefined || prev !== mtime) {fresh.push(rel);} // 新文件或本轮改动
   }
-  fresh.sort((a, b) => (after.get(b) ?? 0) - (after.get(a) ?? 0) || a.localeCompare(b));
+  fresh.sort((a, b) => rank(a, promptText) - rank(b, promptText)
+    || (after.get(b) ?? 0) - (after.get(a) ?? 0)
+    || a.localeCompare(b));
   const outputs: BenchOutput[] = [];
   for (const rel of fresh.slice(0, MAX_OUTPUTS)) {
     outputs.push({ path: rel, content: await summarize(join(workdir, rel), rel, secrets) });
   }
-  return { outputs, omitted: Math.max(0, fresh.length - MAX_OUTPUTS) };
+  return { outputs, omitted: fresh.length - outputs.length };
+}
+
+/** 取舍优先级：题目点名的路径 > 约定产物目录 > 其余（再按新旧）。 */
+function rank(rel: string, promptText: string): number {
+  if (promptText !== '') {
+    const name = rel.split('/').pop() ?? rel;
+    if (promptText.includes(rel) || promptText.includes(name)) {return 0;}
+  }
+  return rel.startsWith('output/') ? 1 : 2;
 }
 
 /**

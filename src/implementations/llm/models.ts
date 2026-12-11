@@ -8,6 +8,7 @@
  * 绝不抛穿——清单端点未开放是常见形态（401/404），为它炸启动流程本末倒置。
  */
 import { z } from 'zod';
+import { endpointUrl } from './endpoint.js';
 
 /** 只认 OpenAI 方言的清单形状；其余键剥掉不管（passthrough 字段无人消费）。 */
 const modelsResponseSchema = z.object({
@@ -31,10 +32,9 @@ export interface ModelProbeResult {
 
 /** 探测模型清单。永不 throw：所有失败都归入 error 字段。 */
 export async function probeModels(options: ModelProbeOptions): Promise<ModelProbeResult> {
-  const baseUrl = options.baseUrl.replace(/\/$/, ''); // 与 provider 同一口径：去尾斜杠防双斜杠
   const doFetch = options.fetchImpl ?? fetch;
   try {
-    const response = await doFetch(`${baseUrl}/models`, {
+    const response = await doFetch(endpointUrl(options.baseUrl, '/models'), {
       method: 'GET',
       headers: { Authorization: `Bearer ${options.apiKey}` },
       signal: AbortSignal.any([AbortSignal.timeout(options.timeoutMs ?? 8_000), ...(options.signal ? [options.signal] : [])]),

@@ -23,18 +23,16 @@ export type CliParseResult =
   | { readonly type: 'continue'; readonly sessionId: string; readonly configPath?: string; readonly profile?: string; readonly outputDir?: string };
 
 export function parseArgs(argv: readonly string[]): CliParseResult {
-  // The Runner's fixed form keeps the last argument opaque, even if it looks like an option.
-  if (argv.length === 6 && argv[0] === '--baseurl' && argv[2] === '--key' && argv[4] === 'prompt') {
-    const [, baseUrl, , key, , text] = argv;
-    if (baseUrl && key && text !== undefined && text.trim() !== '') {return { type: 'bench', baseUrl, key, text };}
-    return { type: 'error', message: '评测参数缺少地址、凭据或任务内容' };
-  }
+  // 评测形态先判：Runner 把题目原文作为 prompt 后那一个 token 整段交下来，题面可能以 --
+  // 开头、也可能含裸词。与通用选项解析混在一起必然出两类致命误读——把题目当选项，或
+  // 静默截断题目后照跑（后者会把半道题当整道题作答，分数归零且无任何提示）。
+  const bench = matchBenchForm(argv);
+  if (bench.kind === 'ok') {return bench.result;}
+  if (bench.kind === 'error') {return { type: 'error', message: bench.message };}
   let configPath: string | undefined; // 收集 --config 给的路径
   let profile: string | undefined;    // 收集 --profile 给的角色名
   let outputDir: string | undefined;  // 收集 --outputdir 给的 trace 目录
   let port: number | undefined;       // 收集 --port 给的面板端口
-  let baseUrl: string | undefined;    // 收集 --baseurl（评测形态：平台模型地址）
-  let benchKey: string | undefined;   // 收集 --key（评测形态：平台临时凭据）
   let keepDays: number | undefined;   // 收集 --keep-days 给的天数阈值（prune）
   let applyFlag = false;              // --apply：prune 的真删开关，缺省只预览
   let orphansFlag = false;            // --orphans：prune 切到产物账实核对模式
@@ -51,17 +49,14 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
       return { type: 'help' };
     }
 
-    // ② 带值的选项：--config / --profile / --outputdir / --port / --keep-days / --baseurl / --key，统一取下一个 token 作值。
-    if (token === '--config' || token === '--profile' || token === '--outputdir' || token === '--port' || token === '--keep-days'
-      || token === '--baseurl' || token === '--key') {
+    // ② 带值的选项：--config / --profile / --outputdir / --port / --keep-days，统一取下一个 token 作值。
+    if (token === '--config' || token === '--profile' || token === '--outputdir' || token === '--port' || token === '--keep-days') {
       const value = argv[index + 1];
       if (value === undefined || value.startsWith('--')) {
         return { type: 'error', message: `${token} 后必须跟一个值` };
       }
       if (token === '--config') {configPath = value;}
       else if (token === '--profile') {profile = value;}
-      else if (token === '--baseurl') {baseUrl = value;}
-      else if (token === '--key') {benchKey = value;}
       else if (token === '--keep-days') {
         keepDays = Number.parseInt(value, 10);
         if (!Number.isInteger(keepDays) || keepDays < 0 || String(keepDays) !== value.trim()) {
@@ -79,11 +74,9 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
       continue;
     }
 
-    // ③ 支持 --config=路径 / --profile=名 / --outputdir=目录 / --port=N / --baseurl=地址 / --key=凭据 的等号写法。
+    // ③ 支持 --config=路径 / --profile=名 / --outputdir=目录 / --port=N 的等号写法。
     if (token.startsWith('--config=')) {configPath = token.slice('--config='.length); continue;}
     if (token.startsWith('--profile=')) {profile = token.slice('--profile='.length); continue;}
-    if (token.startsWith('--baseurl=')) {baseUrl = token.slice('--baseurl='.length); continue;}
-    if (token.startsWith('--key=')) {benchKey = token.slice('--key='.length); continue;}
     if (token.startsWith('--outputdir=')) {outputDir = token.slice('--outputdir='.length); continue;}
     if (token.startsWith('--port=')) {
       port = Number.parseInt(token.slice('--port='.length), 10);
@@ -119,29 +112,6 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
   // prune 专用旗标误用于别的子命令：报错而不是静默忽略。
   if (command !== 'prune' && (applyFlag || orphansFlag || keepDays !== undefined)) {
     return { type: 'error', message: '--apply / --orphans / --keep-days 只对 prune 子命令有意义' };
-  }
-
-  // 评测形态识别（Harness Bench 契约：`dsh --baseurl <地址> --key <凭据> prompt "<题目>"`）。
-  // 对参数顺序保持宽松（Runner 固定顺序，本地手测常换顺序），但缺任何一件都当场拒绝——
-  // 半套 bench 参数几乎肯定是手滑，静默按普通 prompt 跑会把评测题跑成"烧自己 key 的日常任务"。
-  // --outputdir 在 bench 下有意无视：轨迹落点是契约的一部分，可调即不可复现。
-  if (baseUrl !== undefined || benchKey !== undefined) {
-    if (baseUrl === undefined || benchKey === undefined) {
-      const missing = baseUrl === undefined ? '--baseurl' : '--key';
-      return { type: 'error', message: `评测形态缺 ${missing}：--baseurl 与 --key 必须成对出现` };
-    }
-    if (command !== 'prompt') {
-      return { type: 'error', message: '评测形态（--baseurl/--key）只配 prompt 子命令：一次一题，跑完即退' };
-    }
-    const text = positionals[1];
-    if (text === undefined || text.trim() === '' || positionals.length !== 2) {
-      return { type: 'error', message: 'prompt 命令缺少任务内容或不是单一参数（评测形态下题目原文必须整段引号）' };
-    }
-    return {
-      type: 'bench', baseUrl, key: benchKey, text,
-      ...(configPath !== undefined ? { configPath } : {}),
-      ...(profile !== undefined ? { profile } : {}),
-    };
   }
 
   // 没有子命令 → 进交互模式（repl）。
@@ -271,5 +241,73 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
     type: 'error',
     message: `未知命令 "${command.length > 24 ? `${command.slice(0, 24)}…` : command}"。`
       + '若这是一段任务，请写成 dsh prompt "…"；子命令：prompt / continue / trace / cache / prune / panel / preview',
+  };
+}
+
+/** matchBenchForm 的三种结论：不是评测形态 / 是且完整 / 是但残缺或多余。 */
+type BenchMatch =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'error'; readonly message: string }
+  | { readonly kind: 'ok'; readonly result: Extract<CliParseResult, { readonly type: 'bench' }> };
+
+/**
+ * 评测形态识别（Harness Bench 契约：`dsh --baseurl <地址> --key <凭据> prompt "<题目>"`）。
+ *
+ * 两条规则各自挡住一类事故：
+ * - **--baseurl 与 --key 必须成对**（任一出现即按评测解析）。半套参数静默按普通 prompt 跑，
+ *   会把评测题烧成本地 key 的日常任务——那是凭据外泄，不只是成绩问题。
+ * - **prompt 后紧跟的那一个 token 是题目原文，永不作为选项解释**；它前后的其它 token 仍按
+ *   选项解析，所以地址与凭据写在题面前后都认（Runner 用固定顺序，本地手测常换顺序）。
+ *   题面之外再出现裸词时报错而不是只取第一段：忘记引号的题面被截断后照跑，是零分且无提示。
+ * - --outputdir 在此形态下有意无视：轨迹落点是契约的一部分，可调即不可复现。
+ */
+function matchBenchForm(argv: readonly string[]): BenchMatch {
+  const hasFlag = (name: string): boolean => argv.some((token) => token === name || token.startsWith(`${name}=`));
+  if (!hasFlag('--baseurl') && !hasFlag('--key')) {return { kind: 'none' };}
+  if (argv.includes('--help') || argv.includes('-h')) {return { kind: 'none' };} // 帮助优先级最高，交回通用解析
+  const at = argv.indexOf('prompt');
+  if (at < 0) {return { kind: 'error', message: '评测形态（--baseurl/--key）只配 prompt 子命令：一次一题，跑完即退' };}
+
+  let baseUrl: string | undefined;
+  let key: string | undefined;
+  let configPath: string | undefined;
+  let profile: string | undefined;
+  for (let index = 0; index < argv.length; index += 1) {
+    if (index === at + 1) {continue;} // 题目原文：不解析
+    const token = argv[index] ?? '';
+    if (token === 'prompt') {continue;}
+    const eq = token.startsWith('--') ? token.indexOf('=') : -1;
+    const name = eq > 0 ? token.slice(0, eq) : token;
+    const inline = eq > 0 ? token.slice(eq + 1) : undefined;
+    const value = inline ?? argv[index + 1];
+    if (name === '--baseurl') {baseUrl = value;}
+    else if (name === '--key') {key = value;}
+    else if (name === '--config') {configPath = value;}
+    else if (name === '--profile') {profile = value;}
+    else if (name === '--outputdir') {/* 有意无视 */}
+    else if (token.startsWith('--')) {return { kind: 'error', message: `评测形态不认识选项 "${token}"（选项须写在 prompt 之前）` };}
+    else {return { kind: 'error', message: '评测形态的题目须整段引号：prompt 后只接一个参数（多余的裸词意味着题面会被截断）' };}
+    // 空格分写要把值一并消费掉，否则值本身会被当成裸词——`--baseurl b` 里的 b
+    // 会被判成"题面没引号"，整条评测命令当场失败（写错这一行时 e2e 正是这么炸的）。
+    // 两个例外：值恰好是题目原文（at+1）时不吞，值恰好是 prompt 子命令时也不吞。
+    const valueIndex = index + 1;
+    if (inline === undefined && valueIndex !== at + 1 && argv[valueIndex] !== 'prompt') {index = valueIndex;}
+  }
+
+  // 缺件判定直接写在条件里：引入中间变量会挡住类型收紧（下面要用非空的 baseUrl/key）。
+  if (baseUrl === undefined || key === undefined) {
+    const missing = baseUrl === undefined && key === undefined ? '--baseurl 与 --key'
+      : baseUrl === undefined ? '--baseurl' : '--key';
+    return { kind: 'error', message: `评测形态缺 ${missing}：--baseurl 与 --key 必须成对出现` };
+  }
+  const text = argv[at + 1];
+  if (text === undefined || text.trim() === '') {return { kind: 'error', message: '评测形态缺题目：prompt 后必须跟一段引号内的题目原文' };}
+  return {
+    kind: 'ok',
+    result: {
+      type: 'bench', baseUrl, key, text,
+      ...(configPath !== undefined ? { configPath } : {}),
+      ...(profile !== undefined ? { profile } : {}),
+    },
   };
 }

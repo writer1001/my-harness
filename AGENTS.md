@@ -68,11 +68,14 @@ could bypass it.
   It must never import a concrete provider, a tool implementation, or the cache. It reports facts
   through `onEvent` and writes no stream itself.
 - Only `implementations/llm` may reference HTTP, credentials, or vendor payload shape. Model-list
-  discovery uses its `probeModels` port; adapters choose the fallback but do not parse the wire.
+  discovery is exposed as `probeModels`, which reports failure as a value instead of throwing;
+  adapters pick the fallback order and never parse the wire themselves. Endpoint URLs are composed
+  structurally, so a configured base URL may carry a query string (gateways route on it) while the
+  request path stays in the path.
 - Only `utils/logger` may write to stdout or stderr. stdout carries the answer and nothing else;
   stderr carries every diagnostic. That single split is what makes redirecting output to a file
-  produce a clean document. `writeAnswerSync` is the final stdout gate for a process that exits
-  immediately after emitting a machine-readable block.
+  produce a clean document. `writeAnswerSync` is the stdout gate for a process that exits right
+  after emitting a machine-readable block: the block must be on the wire before the exit call.
 - Network calls whose target comes from the model go through the shared redirect-following fetcher
   that validates every hop. Whether site rules are obeyed is a user configuration value and must
   never become a model-visible parameter. The value's type lives in `types` so that `config` and
@@ -138,9 +141,11 @@ could bypass it.
   run ends — orphan calls would poison replay. Timeout and cancellation texts carry no clock or
   random values, so fold determinism and byte-identical replays hold for them too. Long-running
   tools may declare `Tool.timeoutMs`, which overrides the config fallback, including when set to
-  zero (unlimited). The optional runtime ceiling `toolTimeoutCapMs` clamps either declaration,
-  and `remainingWorkMs` also bounds the deadline and prevents starting work at zero. A deadline
-  limited by the remaining run budget ends the run as cancelled, not as an ordinary tool failure.
+  zero (unlimited). A run may clamp even that declaration with `toolTimeoutCapMs`, and a run with a
+  finite horizon supplies `remainingWorkMs`: a tool deadline never exceeds the time left, and a call
+  cut short by that horizon is reported as cancellation rather than as an ordinary tool failure.
+  Whichever race is won, the facts stay true — a call that returned keeps its real result, and the
+  horizon stops the *next* turn, so call/result pairing and byte-identical replay still hold.
 - Cache and manifest failures degrade to diagnostics and never abort the primary operation.
 - Any tool that touches the filesystem takes its base directory from the mount context
   (`MountContext.root`, injectable via `buildRuntime({ root })`) rather than calling

@@ -6,6 +6,7 @@
  * 新接一家是继承，不是复制收发代码。
  */
 import { randomUUID } from 'node:crypto';
+import { endpointUrl } from './endpoint.js';
 import { z } from 'zod';
 import { parseToolArguments } from '../../utils/arguments.js';
 import type {
@@ -142,7 +143,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
         : {}),
     });
 
-    const response = await this.doFetch(`${this.baseUrl}/chat/completions`, {
+    const response = await this.doFetch(endpointUrl(this.baseUrl, '/chat/completions'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -206,7 +207,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
   }
 
   private async post(path: string, body: string, signal?: AbortSignal): Promise<unknown> {
-    const response = await this.doFetch(`${this.baseUrl}${path}`, {
+    const response = await this.doFetch(endpointUrl(this.baseUrl, path), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

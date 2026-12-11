@@ -11,13 +11,13 @@
  *   （对象允许、数组不允许——这是对平台规则最保守的满足方式）；
  * - seq 从 0 连续递增，turn 按 user 消息轮次计，time 毫秒时间戳。
  */
-import type { Message, TokenUsage, ToolCall } from '../types/index.js';
+import type { Message, ToolCall } from '../types/index.js';
 import { extractText } from '../core/agent-loop/index.js';
 
-/** 平台轨迹行的两种形状（spec 只给了这两型，其余键一律不出现）。 */
-export type BenchTraceLine = { readonly usage?: TokenUsage } & (
+/** 平台轨迹行的两种形状（只写平台文档里出现的字段：这个文件逐行受校，未验证的键就是零分风险）。 */
+export type BenchTraceLine =
   | { readonly seq: number; readonly turn: number; readonly time: number; readonly role: 'user' | 'assistant'; readonly content: string }
-  | { readonly seq: number; readonly turn: number; readonly time: number; readonly role: 'tool'; readonly name: string; readonly arguments: Record<string, unknown>; readonly result: string });
+  | { readonly seq: number; readonly turn: number; readonly time: number; readonly role: 'tool'; readonly name: string; readonly arguments: Record<string, unknown>; readonly result: string };
 
 /** 数组摊平：任意深度的数组 → JSON 串；对象递归；标量原样。 */
 export function flattenValue(value: unknown, clean: (text: string) => string = (text) => text): unknown {
@@ -35,7 +35,9 @@ export function flattenValue(value: unknown, clean: (text: string) => string = (
  * assistant 的调用行与其 tool 结果合并成一条 {role:"tool"} 行（平台示例即此形状）；
  * 找不到结果的孤儿调用不编行——宁缺毋谎（正常路径下循环必然补全配对，孤儿只可能来自损坏历史）。
  */
-export function exportTraceLines(history: readonly Message[], fallbackUserText: string, usage?: TokenUsage, clean: (text: string) => string = (text) => text): readonly BenchTraceLine[] {
+export function exportTraceLines(
+  history: readonly Message[], fallbackUserText: string, clean: (text: string) => string = (text) => text,
+): readonly BenchTraceLine[] {
   // tool 结果先按调用 id 建索引：助手消息里的每个调用要拼上对应结果才成行。
   const results = new Map<string, string>();
   for (const message of history) {
@@ -79,8 +81,6 @@ export function exportTraceLines(history: readonly Message[], fallbackUserText: 
   if (lines.length === 0) {
     lines.push({ seq: 0, turn: 1, time: Date.now(), role: 'user', content: clean(fallbackUserText) });
   }
-  const last = lines.at(-1);
-  if (usage !== undefined && last !== undefined) {lines[lines.length - 1] = { ...last, usage };}
   return lines;
 }
 

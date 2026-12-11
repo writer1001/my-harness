@@ -8,6 +8,7 @@
  * 映射成框架统一的 stop / tool_calls / length。
  */
 import { randomUUID } from 'node:crypto';
+import { endpointUrl } from './endpoint.js';
 import { z } from 'zod';
 import type {
   ChatOptions,
@@ -108,7 +109,7 @@ export class AnthropicProvider implements LLMProvider {
 
   async chat(history: readonly Message[], options: ChatOptions = {}): Promise<ChatResponse> {
     const body = JSON.stringify(this.requestBody(history, options, false));
-    const response = await this.doFetch(`${this.baseUrl}/v1/messages`, {
+    const response = await this.doFetch(endpointUrl(this.baseUrl, '/v1/messages'), {
       method: 'POST',
       headers: this.headers(),
       body,
@@ -131,7 +132,7 @@ export class AnthropicProvider implements LLMProvider {
     options: ChatOptions = {},
   ): AsyncGenerator<StreamChunk, void, undefined> {
     const body = JSON.stringify(this.requestBody(history, options, true));
-    const response = await this.doFetch(`${this.baseUrl}/v1/messages`, {
+    const response = await this.doFetch(endpointUrl(this.baseUrl, '/v1/messages'), {
       method: 'POST',
       headers: { ...this.headers(), Accept: 'text/event-stream' },
       body,

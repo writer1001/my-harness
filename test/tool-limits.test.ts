@@ -149,6 +149,35 @@ describe('运行级取消', () => {
     expect(session.getHistory().map((m) => m.role)).toEqual(['user', 'assistant', 'tool']);
   }, 1500);
 
+  it('预算撞线时已完成的调用保留真实结果（不得谎称"未产出结果"）', async () => {
+    // 工具瞬间成功返回、同一 tick 内预算也到期：race 已选定赢家，此时改写成"没有结果"
+    // 会让副作用已发生的事实与历史不符（重放与审计都会失真）。
+    const session = new Session();
+    const llm = scriptedWithUsage([
+      { reply: buildAssistantMessage('', [buildToolCall('fast', {}, 'c1')]) },
+      { reply: buildAssistantMessage('不该被调用') },
+    ]);
+    // remaining 必须真的递减：写成常函数则预算永不归零，这个用例什么也没钉。
+    let remaining = 120;
+    const fast: Tool = {
+      ...blocker('fast', false),
+      execute: async () => { remaining = 0; return { ok: true, data: '真实产出' }; },
+    };
+    const loop = new AgentLoop({ llm, session, tools: [fast], maxTurns: 3, remainingWorkMs: () => remaining });
+    const result = await loop.run('q');
+    const toolMsg = session.getHistory().find((m) => m.toolCallId === 'c1');
+    const part = toolMsg?.content[0];
+    expect(part?.type).toBe('tool_result');
+    if (part?.type === 'tool_result') {
+      expect(part.isError).toBe(false);
+      expect(part.content).toBe('真实产出');
+      expect(part.content).not.toContain('no result was produced');
+    }
+    expect(result.finishReason).toBe('cancelled'); // 预算归零后下一轮轮首即停
+    // 第二次模型调用没发生：窗口里只有一条 assistant，配对完整。
+    expect(session.getHistory().map((m) => m.role)).toEqual(['user', 'assistant', 'tool']);
+  });
+
   it('收尾预留已触线，不调用模型', async () => {
     const session = new Session();
     const llm = scriptedWithUsage([{ reply: buildAssistantMessage('不可到达') }]);

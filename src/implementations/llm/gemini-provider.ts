@@ -11,6 +11,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { endpointUrl } from './endpoint.js';
 import type {
   ChatOptions,
   ChatResponse,
@@ -93,7 +94,7 @@ export class GeminiProvider implements LLMProvider {
     history: readonly Message[],
     options: ChatOptions = {},
   ): AsyncGenerator<StreamChunk, void, undefined> {
-    const url = `${this.baseUrl}/v1beta/models/${encodeURIComponent(this.model)}:streamGenerateContent?alt=sse`;
+    const url = endpointUrl(this.baseUrl, `/v1beta/models/${encodeURIComponent(this.model)}:streamGenerateContent`) + '?alt=sse';
     const response = await this.doFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': this.apiKey },
@@ -165,7 +166,7 @@ export class GeminiProvider implements LLMProvider {
   }
 
   private async post(method: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
-    const response = await this.doFetch(`${this.baseUrl}/v1beta/models/${encodeURIComponent(this.model)}:${method}`, {
+    const response = await this.doFetch(endpointUrl(this.baseUrl, `/v1beta/models/${encodeURIComponent(this.model)}:${method}`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': this.apiKey },
       body: JSON.stringify(body),

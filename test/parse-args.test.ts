@@ -15,15 +15,28 @@ describe('parseArgs', () => {
     expect(parseArgs(['prompt', 'hello', 'world'])).toEqual({ type: 'prompt', text: 'hello world' });
   });
 
-  it('bench 形态：固定六参与宽松顺序都认', () => {
+  it('bench 形态：Runner 固定六参与宽松顺序都认', () => {
     expect(parseArgs(['--baseurl', 'https://b.example/model/v1', '--key', 'sk-tmp', 'prompt', '题面']))
       .toEqual({ type: 'bench', baseUrl: 'https://b.example/model/v1', key: 'sk-tmp', text: '题面' });
-    // 本地手测常换顺序：宽松解析不是违反契约，而是对同一份契约更稳的实现。
     expect(parseArgs(['prompt', '写一个文件', '--baseurl=https://b/v1', '--key=sk-t']))
       .toEqual({ type: 'bench', baseUrl: 'https://b/v1', key: 'sk-t', text: '写一个文件' });
   });
 
-  it('bench 参数残缺当场拒绝（半套参数比直接失败更危险：会把评测题烧成本地 key）', () => {
+  it('题目原文永不作为选项解释（题面可以以 -- 开头，也可以含裸词）', () => {
+    // Runner 原样保留引号内的空格、引号与换行：这类文本过去会被当成未知选项，整题报错。
+    expect(parseArgs(['--baseurl', 'b', '--key', 'k', 'prompt', '-- 先把 -- 号后面的数字加总']))
+      .toEqual({ type: 'bench', baseUrl: 'b', key: 'k', text: '-- 先把 -- 号后面的数字加总' });
+    // 题面里出现与选项同形的文本（双引号、--config 字样）也必须原样保留。
+    expect(parseArgs(['--baseurl', 'b', '--key', 'k', 'prompt', '答案里含 "引号" 与 --config 字样']))
+      .toEqual({ type: 'bench', baseUrl: 'b', key: 'k', text: '答案里含 "引号" 与 --config 字样' });
+  });
+
+  it('题面忘记整段引号时报错，而不是只取第一段照跑', () => {
+    expect(parseArgs(['--baseurl', 'b', '--key', 'k', 'prompt', '求', '两数之和']))
+      .toEqual({ type: 'error', message: expect.stringContaining('整段引号') });
+  });
+
+  it('bench 参数残缺当场拒绝（半套参数会把评测题烧成本地 key 的日常任务）', () => {
     expect(parseArgs(['--baseurl', 'https://b/v1', 'prompt', 'x']))
       .toEqual({ type: 'error', message: expect.stringContaining('--key') });
     expect(parseArgs(['--key', 'sk', 'prompt', 'x']))
@@ -31,7 +44,9 @@ describe('parseArgs', () => {
     expect(parseArgs(['--baseurl', 'https://b/v1', '--key', 'k', 'trace']))
       .toEqual({ type: 'error', message: expect.stringContaining('prompt') });
     expect(parseArgs(['--baseurl', 'https://b/v1', '--key', 'k', 'prompt', '   ']))
-      .toEqual({ type: 'error', message: expect.stringContaining('任务内容') });
+      .toEqual({ type: 'error', message: expect.stringContaining('题目') });
+    expect(parseArgs(['--baseurl', 'b', '--key', 'k', '--outputdir', 'o', 'prompt', '题面']))
+      .toEqual({ type: 'bench', baseUrl: 'b', key: 'k', text: '题面' }); // 轨迹落点是契约，此形态下有意无视
   });
 
   it('prompt 缺内容报错', () => {

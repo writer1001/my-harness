@@ -369,7 +369,7 @@ export class AgentLoop {
       ? await settled
       : await Promise.race([settled, ...aborters]);
 
-    if (isCancelled(signal) || (budgetLimited && deadline?.aborted === true) || outcome.kind === 'cancelled') {
+    if (outcome.kind === 'cancelled') {
       return this.finishCancelledCall(call, turn, start, onEvent);
     }
     if (outcome.kind === 'timeout') {
@@ -383,6 +383,10 @@ export class AgentLoop {
       return { message: createToolMessage(call.id, note, true), cancelled: false };
     }
 
+    // 三道出口共用一个 race：执行完成、挂钟截止、外部取消——后两者不依赖工具自觉。
+    // race 已选定赢家，这里不再叠加判定：工具真完成了就认它的结果（副作用确实发生了，
+    // 谎称"未产出结果"会破坏取消文案的如实性，也会让重放与审计失真）；预算撞线由
+    // 下一轮轮首的 remainingWorkMs 拦住，既不破配对也不冒充史实。
     const result = outcome.result;
     if (result.ok) {
       onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: true, bytes: result.data.length });

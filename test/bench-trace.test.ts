@@ -85,7 +85,9 @@ describe('exportTraceLines', () => {
     if (row?.role !== 'tool') {throw new Error('missing tool row');}
     expect(row.result).toHaveLength(4000);
     expect(row.result).toContain('原始长度 5001 字符');
-    expect(rows.every((line) => !('usage' in line))).toBe(true);
+    // 交卷体的字段严格限定在平台文档里出现的那些：逐行受校的文件里多一个未验证的键就是风险。
+    expect(Object.keys(rows[0] ?? {}).sort()).toEqual(['content', 'role', 'seq', 'time', 'turn']);
+    expect(rows.some((line) => 'usage' in line)).toBe(false);
   });
 
   it('flattenValue 对嵌套数组也摊平', () => {
@@ -170,6 +172,17 @@ describe('collectOutputs', () => {
     expect(outputs).toHaveLength(1);
     expect(outputs[0]?.content.trim()).not.toBe('');
     expect(outputs[0]?.content).toContain('空文件');
+  });
+
+  it('题目点名的文件优先于更新的中间产物', async () => {
+    const workdir = await tempDir();
+    const before = await snapshotFiles(workdir);
+    await writeFile(join(workdir, 'answer.txt'), '42\n', 'utf8');
+    await writeFile(join(workdir, 'draft-9.txt'), '后写的草稿\n', 'utf8');
+    await utimes(join(workdir, 'draft-9.txt'), 9000, 9000);
+    await utimes(join(workdir, 'answer.txt'), 1000, 1000);
+    const { outputs } = await collectOutputs(workdir, before, [], '把结果写入 answer.txt');
+    expect(outputs.map((o) => o.path)).toEqual(['answer.txt', 'draft-9.txt']);
   });
 
   it('只提交最新 30 项，并计数', async () => {
