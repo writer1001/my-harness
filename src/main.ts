@@ -47,7 +47,7 @@ async function main(): Promise<void> {
         ...(parsed.profile !== undefined ? { profile: parsed.profile } : {}),
       });
     } catch (error: unknown) {
-      reportBenchFailure(error);
+      reportBenchFailure(error, parsed.key);
       process.exitCode = 1;
     }
     return;

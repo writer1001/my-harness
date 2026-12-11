@@ -135,6 +135,27 @@ describe('挂钟截止（单次工具调用）', () => {
 });
 
 describe('运行级取消', () => {
+  it('剩余预算封顶最后一次工具调用；不再开下一轮', async () => {
+    const session = new Session();
+    const llm = scriptedWithUsage([
+      { reply: buildAssistantMessage('', [buildToolCall('hang', {}, 'c1')]) },
+      { reply: buildAssistantMessage('不可到达') },
+    ]);
+    const loop = new AgentLoop({ llm, session, tools: [{ ...blocker('hang', true), timeoutMs: 60_000 }],
+      maxTurns: 3, toolTimeoutCapMs: 30_000, remainingWorkMs: () => 35 });
+    const result = await loop.run('q');
+    expect(result.finishReason).toBe('cancelled');
+    expect(result.turns).toBe(1);
+    expect(session.getHistory().map((m) => m.role)).toEqual(['user', 'assistant', 'tool']);
+  }, 1500);
+
+  it('收尾预留已触线，不调用模型', async () => {
+    const session = new Session();
+    const llm = scriptedWithUsage([{ reply: buildAssistantMessage('不可到达') }]);
+    const loop = new AgentLoop({ llm, session, maxTurns: 3, remainingWorkMs: () => 0 });
+    expect((await loop.run('q')).finishReason).toBe('cancelled');
+    expect(session.getHistory().map((m) => m.role)).toEqual(['user']);
+  });
   it('已 abort 的 signal：轮首即停，finishReason=cancelled，配对不破', async () => {
     const session = new Session();
     const llm = scriptedWithUsage([{ reply: buildAssistantMessage('不该被调用') }]);

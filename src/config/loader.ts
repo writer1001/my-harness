@@ -45,9 +45,14 @@ export interface ResolvedDefaults {
 /** 评测适配层的运行参数（缺省在此定死，schema 只做形状把关）。 */
 export interface ResolvedBench {
   readonly profile: string;        // bench 模式的角色名
+  readonly providerIndex: number;  // 继承哪一项 provider 的能力声明
   readonly budgetMs: number;       // 整题挂钟预算（到点取消收场，留收尾时间）
+  readonly finalizeReserveMs: number;
   readonly toolCapMs: number;      // 单次工具调用硬顶（连自声明豁免也封顶）
-  readonly supportsTools: boolean; // 平台端点有无原生 tool_calls
+  readonly persist: boolean;
+  readonly persistDir: string;
+  readonly supportsVision?: boolean;
+  readonly supportsTools?: boolean;
   readonly model?: string;         // 显式模型名（省略走探测链）
 }
 
@@ -132,9 +137,14 @@ export async function loadConfig(
     cache,
     bench: {
       profile: fromFile.bench?.profile ?? 'bench',
-      budgetMs: fromFile.bench?.budgetMs ?? 540_000,
+      providerIndex: fromFile.bench?.providerIndex ?? 0,
+      budgetMs: fromFile.bench?.budgetMs ?? 500_000,
+      finalizeReserveMs: fromFile.bench?.finalizeReserveMs ?? 30_000,
       toolCapMs: fromFile.bench?.toolCapMs ?? 120_000,
-      supportsTools: fromFile.bench?.supportsTools ?? true,
+      persist: fromFile.bench?.persist ?? true,
+      persistDir: fromFile.bench?.persistDir ?? 'bench-runs',
+      ...(fromFile.bench?.supportsVision !== undefined ? { supportsVision: fromFile.bench.supportsVision } : {}),
+      ...(fromFile.bench?.supportsTools !== undefined ? { supportsTools: fromFile.bench.supportsTools } : {}),
       ...(fromFile.bench?.model !== undefined ? { model: fromFile.bench.model } : {}),
     },
   };

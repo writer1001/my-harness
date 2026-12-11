@@ -10,16 +10,18 @@
  */
 import { open, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { TRACE_FILE_NAME } from './contract.js';
 import { redact } from './redact.js';
 
 /** 永不提交的目录段（按名字段命中，任意层级都生效）。 */
 const EXCLUDED_DIRS = new Set(['traces', '.cache', 'node_modules', '__pycache__', '.venv', 'venv', '.git']);
 /** 明确排除的文件（相对工作目录，斜杠口径）。 */
-const EXCLUDED_FILES = new Set(['output/manifest.jsonl', 'hb-trace.jsonl']);
+const EXCLUDED_FILES = new Set(['output/manifest.jsonl', TRACE_FILE_NAME]);
 /** 简介取样预算：只读文件头这么多字节——产物可能是视频，不能整读。 */
 const PREVIEW_BYTES = 4096;
 /** 简介里正文行的最大长度（超出截断）。 */
 const SUMMARY_CHARS = 120;
+const MAX_OUTPUTS = 30;
 
 /** 运行前的快照：相对路径 → mtimeMs。 */
 export type FileSnapshot = ReadonlyMap<string, number>;
@@ -56,22 +58,22 @@ async function walk(workdir: string, relDir: string, out: Map<string, number>): 
 /** 列出新增或改动的文件并配一句非空简介；简介同样过脱敏。 */
 export async function collectOutputs(
   workdir: string, before: FileSnapshot, secrets: readonly string[],
-): Promise<BenchOutput[]> {
+): Promise<{ outputs: BenchOutput[]; omitted: number }> {
   const after = new Map<string, number>();
   await walk(workdir, '', after);
   const fresh: string[] = [];
   for (const [rel, mtime] of after) {
-    if (EXCLUDED_FILES.has(rel)) {continue;}
+    if (EXCLUDED_FILES.has(rel) || secrets.some((secret) => rel.includes(secret))) {continue;}
     if (rel.split('/').some((segment) => EXCLUDED_DIRS.has(segment))) {continue;}
     const prev = before.get(rel);
     if (prev === undefined || prev !== mtime) {fresh.push(rel);} // 新文件或本轮改动
   }
-  fresh.sort();
+  fresh.sort((a, b) => (after.get(b) ?? 0) - (after.get(a) ?? 0) || a.localeCompare(b));
   const outputs: BenchOutput[] = [];
-  for (const rel of fresh) {
+  for (const rel of fresh.slice(0, MAX_OUTPUTS)) {
     outputs.push({ path: rel, content: await summarize(join(workdir, rel), rel, secrets) });
   }
-  return outputs;
+  return { outputs, omitted: Math.max(0, fresh.length - MAX_OUTPUTS) };
 }
 
 /**
@@ -100,7 +102,7 @@ async function summarize(abs: string, rel: string, secrets: readonly string[]): 
   }
   if (!isText) {return redact(`${name}（二进制产物，${bytes} B）`, secrets);}
 
-  const firstLine = preview.split('\n').map((line) => line.trim()).find((line) => line !== '') ?? '';
+  const firstLine = redact(preview, secrets).split('\n').map((line) => line.trim()).find((line) => line !== '') ?? '';
   if (firstLine === '') {return redact(`${name}（${bytes} B）`, secrets);}
   const clipped = firstLine.length > SUMMARY_CHARS ? `${firstLine.slice(0, SUMMARY_CHARS)}…` : firstLine;
   return redact(`${name}：${clipped}`, secrets);

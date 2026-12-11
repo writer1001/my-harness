@@ -23,7 +23,7 @@
  * 同一条确定性纪律，continue 重放字节一致。已发生的 token 用量照旧并入本轮。
  */
 import type {
-  ChatOptions, ChatResponse, LLMProvider, Message, Tool, ToolCall, ToolCallArguments, TokenUsage,
+  ChatOptions, ChatResponse, LLMProvider, Message, MessageContent, Tool, ToolCall, ToolCallArguments, TokenUsage,
 } from '../../types/index.js';
 import type { Session } from '../../implementations/session/index.js';
 import { createAssistantMessage, createToolMessage, createUserMessage, extractText } from './messages.js';
@@ -65,6 +65,8 @@ export interface AgentLoopOptions {
    * 下是特性，在十分钟一题的预算下就是吞金兽。0/省略 = 不设顶。
    */
   readonly toolTimeoutCapMs?: number;
+  /** Monotonic work time left; zero prevents starting another model or tool call. */
+  readonly remainingWorkMs?: () => number;
 }
 
 export type AgentFinishReason = 'stop' | 'max_turns' | 'error' | 'cancelled';
@@ -96,6 +98,7 @@ export class AgentLoop {
   private readonly freshTurns: number;
   private readonly toolTimeoutMs: number;
   private readonly toolTimeoutCapMs: number;
+  private readonly remainingWorkMs: (() => number) | undefined;
 
   constructor(options: AgentLoopOptions) {
     this.llm = options.llm;
@@ -106,10 +109,11 @@ export class AgentLoop {
     this.freshTurns = options.freshTurns ?? 0;
     this.toolTimeoutMs = options.toolTimeoutMs ?? 0;
     this.toolTimeoutCapMs = options.toolTimeoutCapMs ?? 0;
+    this.remainingWorkMs = options.remainingWorkMs;
   }
 
   async run(
-    userInput: string,
+    userInput: string | MessageContent,
     maxTurns: number = this.defaultMaxTurns,
     onEvent?: AgentEventHandler,
     signal?: AbortSignal,
@@ -121,7 +125,7 @@ export class AgentLoop {
     let lastFoldedIds: readonly string[] = [];
 
     for (let turn = 1; turn <= maxTurns; turn += 1) {
-      if (signal?.aborted === true) {
+      if (isCancelled(signal) || (this.remainingWorkMs?.() ?? Infinity) <= 0) {
         return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
       }
       const llmStart = Date.now();
@@ -196,7 +200,7 @@ export class AgentLoop {
   }
 
   async runStream(
-    userInput: string,
+    userInput: string | MessageContent,
     onText: (delta: string) => void = () => {},
     maxTurns: number = this.defaultMaxTurns,
     onEvent?: AgentEventHandler,
@@ -210,7 +214,7 @@ export class AgentLoop {
     let lastFoldedIds: readonly string[] = [];
 
     for (let turn = 1; turn <= maxTurns; turn += 1) {
-      if (signal?.aborted === true) {
+      if (isCancelled(signal) || (this.remainingWorkMs?.() ?? Infinity) <= 0) {
         return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
       }
       const llmStart = Date.now();
@@ -327,6 +331,8 @@ export class AgentLoop {
     const start = Date.now();
     onEvent?.({ type: 'tool-start', turn, name: call.name, args: call.arguments });
 
+    const remaining = this.remainingWorkMs?.() ?? Infinity;
+    if (isCancelled(signal) || remaining <= 0) {return this.finishCancelledCall(call, turn, start, onEvent);}
     const tool = this.tools.find((candidate) => candidate.name === call.name);
     if (tool === undefined) {
       // 回喂里提示模型改用可用工具，减少固执重试。
@@ -335,16 +341,14 @@ export class AgentLoop {
       return { message: createToolMessage(call.id, note, true), cancelled: false };
     }
 
-    if (signal?.aborted === true) {
-      return this.finishCancelledCall(call, turn, start, onEvent);
-    }
-
     const declared = tool.timeoutMs ?? this.toolTimeoutMs;
     // 硬顶存在时封顶到 min：声明为 0（不限）也受顶——否则"不限"+顶=不限，顶形同虚设。
     const timeoutMs = this.toolTimeoutCapMs > 0
       ? (declared > 0 ? Math.min(declared, this.toolTimeoutCapMs) : this.toolTimeoutCapMs)
       : declared;
-    const deadline = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
+    const budgetLimited = remaining <= (timeoutMs > 0 ? timeoutMs : Infinity) && Number.isFinite(remaining);
+    const deadlineMs = Math.min(timeoutMs > 0 ? timeoutMs : Infinity, remaining);
+    const deadline = Number.isFinite(deadlineMs) ? AbortSignal.timeout(Math.floor(deadlineMs)) : undefined;
     const inner = deadline !== undefined && signal !== undefined
       ? AbortSignal.any([signal, deadline])
       : signal ?? deadline;
@@ -358,14 +362,14 @@ export class AgentLoop {
       .catch((error: unknown): CallOutcome => ({ kind: 'thrown', reason: error instanceof Error ? error.message : String(error) }));
 
     const aborters: Array<Promise<CallOutcome>> = [];
-    if (deadline !== undefined) {aborters.push(onAbortSignal(deadline).then(() => ({ kind: 'timeout', timeoutMs }) as CallOutcome));}
+    if (deadline !== undefined) {aborters.push(onAbortSignal(deadline).then(() => (budgetLimited ? { kind: 'cancelled' } : { kind: 'timeout', timeoutMs }) as CallOutcome));}
     if (signal !== undefined) {aborters.push(onAbortSignal(signal).then(() => ({ kind: 'cancelled' }) as CallOutcome));}
 
     const outcome: CallOutcome = aborters.length === 0
       ? await settled
       : await Promise.race([settled, ...aborters]);
 
-    if (outcome.kind === 'cancelled') {
+    if (isCancelled(signal) || (budgetLimited && deadline?.aborted === true) || outcome.kind === 'cancelled') {
       return this.finishCancelledCall(call, turn, start, onEvent);
     }
     if (outcome.kind === 'timeout') {

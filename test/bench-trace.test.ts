@@ -78,6 +78,16 @@ describe('exportTraceLines', () => {
     if (first?.role === 'user') {expect(first.content).toBe('只有题面');}
   });
 
+  it('单条工具结果至多 4000 字符，并报告原始长度；缺用量不伪造', () => {
+    const rows = exportTraceLines([call, createToolMessage('c1', '字'.repeat(5001), false)], 'q');
+    const row = rows[1];
+    expect(row?.role).toBe('tool');
+    if (row?.role !== 'tool') {throw new Error('missing tool row');}
+    expect(row.result).toHaveLength(4000);
+    expect(row.result).toContain('原始长度 5001 字符');
+    expect(rows.every((line) => !('usage' in line))).toBe(true);
+  });
+
   it('flattenValue 对嵌套数组也摊平', () => {
     const flat = flattenValue({ a: [1, [2]], b: { c: ['x'] } }) as Record<string, unknown>;
     expect(typeof flat['a']).toBe('string');
@@ -87,8 +97,8 @@ describe('exportTraceLines', () => {
 });
 
 describe('redact', () => {
-  it('短串不参与替换、空值剔除、去重', () => {
-    expect(secretValues(['ab', '', undefined, 'key-long', 'key-long'])).toEqual(['key-long']);
+  it('短串也替换、空值剔除、去重', () => {
+    expect(secretValues(['ab', '', undefined, 'key-long', 'key-long'])).toEqual(['key-long', 'ab']);
   });
   it('全文替换所有出现位置', () => {
     expect(redact('a key-long b key-long', ['key-long'])).toBe('a [REDACTED] b [REDACTED]');
@@ -122,7 +132,7 @@ describe('collectOutputs', () => {
     const stamp = new Date(Date.now() + 1000);
     await utimes(oldPath, stamp, stamp);
 
-    const outputs = await collectOutputs(workdir, before, ['key-secret-9']);
+    const { outputs } = await collectOutputs(workdir, before, ['key-secret-9']);
     const paths = outputs.map((o) => o.path);
     expect(paths).toContain('answer.txt');
     expect(paths).toContain('clip.mp4');
@@ -149,17 +159,32 @@ describe('collectOutputs', () => {
     await writeFile(join(workdir, 'output', 'manifest.jsonl'), '{"url":"x"}\n', 'utf8');
     await mkdir(join(workdir, '.cache', 'web'), { recursive: true });
     await writeFile(join(workdir, '.cache', 'web', 'entry.json'), '{}', 'utf8');
-    expect(await collectOutputs(workdir, before, [])).toEqual([]);
+    expect(await collectOutputs(workdir, before, [])).toEqual({ outputs: [], omitted: 0 });
   });
 
   it('空文件的简介仍非空（简介空白是平台违规项）', async () => {
     const workdir = await tempDir();
     const before = await snapshotFiles(workdir);
     await writeFile(join(workdir, 'empty.txt'), '', 'utf8');
-    const outputs = await collectOutputs(workdir, before, []);
+    const { outputs } = await collectOutputs(workdir, before, []);
     expect(outputs).toHaveLength(1);
     expect(outputs[0]?.content.trim()).not.toBe('');
     expect(outputs[0]?.content).toContain('空文件');
+  });
+
+  it('只提交最新 30 项，并计数', async () => {
+    const workdir = await tempDir();
+    const before = await snapshotFiles(workdir);
+    for (let i = 0; i < 32; i += 1) {
+      const file = join(workdir, `f-${i}.txt`);
+      await writeFile(file, 'x');
+      await utimes(file, 1000 + i, 1000 + i);
+    }
+    const { outputs, omitted } = await collectOutputs(workdir, before, []);
+    expect(outputs).toHaveLength(30);
+    expect(outputs[0]?.path).toBe('f-31.txt');
+    expect(outputs.at(-1)?.path).toBe('f-2.txt');
+    expect(omitted).toBe(2);
   });
 
   it('符号链接不进清单（可读性不可保证）', async () => {
@@ -167,6 +192,6 @@ describe('collectOutputs', () => {
     const before = await snapshotFiles(workdir);
     await writeFile(join(workdir, 'real.txt'), 'x\n', 'utf8');
     await symlink(join(workdir, 'real.txt'), join(workdir, 'link.txt'));
-    expect((await collectOutputs(workdir, before, [])).map((o) => o.path)).toEqual(['real.txt']);
+    expect((await collectOutputs(workdir, before, [])).outputs.map((o) => o.path)).toEqual(['real.txt']);
   });
 });

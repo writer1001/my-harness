@@ -18,7 +18,7 @@ import type { SubagentOutcome, SubagentSpawner } from '../implementations/tools/
 import { loadPreset, mountBuiltinPlugins, ToolRegistry, type MountContext } from '../preset/index.js';
 import { createPluginServices, loadExternalPlugins } from '../plugin/index.js';
 import { lastRunProfile, readTodos, readTraceFile, replayHistory, resolveTracePath, TraceRecorder } from '../trace/index.js';
-import type { ContextConfig, LLMProvider, Message, TokenUsage, Tool } from '../types/index.js';
+import type { ContextConfig, LLMProvider, Message, MessageContent, TokenUsage, Tool } from '../types/index.js';
 import { mergeUsage } from '../utils/usage.js';
 import { diag } from '../utils/logger.js';
 import { projectRoot } from '../utils/project-root.js';
@@ -74,6 +74,7 @@ export interface BuildRuntimeOptions {
    * 子代理若不封顶，父轮预算会被一次子任务里的长调用穿透。
    */
   readonly toolTimeoutCapMs?: number;
+  readonly remainingWorkMs?: () => number;
   /** 复用父运行时的后端实例（子装配用）：同一批 provider 不应为子任务再 new 一份。 */
   readonly reuseRouters?: UsageRouters;
   /** 子运行时装配标记：有值即代 depth=1——不带 spawner、筛掉 task、会话身份改落 origin='sub'。 */
@@ -195,6 +196,7 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
       maxTurns: options.maxTurns ?? preset.maxTurns ?? config.defaults.maxTurns,
       freshTurns: preset.toolFreshTurns ?? config.defaults.toolFreshTurns,
       toolTimeoutMs: config.defaults.toolTimeoutMs,
+      ...(options.remainingWorkMs !== undefined ? { remainingWorkMs: options.remainingWorkMs } : {}),
       ...(options.toolTimeoutCapMs !== undefined ? { toolTimeoutCapMs: options.toolTimeoutCapMs } : {}),
       modelDefaults: {
         temperature: preset.temperature ?? config.defaults.temperature,
@@ -265,6 +267,8 @@ function createSubagentSpawner(
           ...(options.presetDir !== undefined ? { presetDir: options.presetDir } : {}),
           ...(options.llm !== undefined ? { llm: options.llm } : { reuseRouters: routers }),
           ...(options.toolTimeoutCapMs !== undefined ? { toolTimeoutCapMs: options.toolTimeoutCapMs } : {}),
+          ...(options.root !== undefined ? { root: options.root } : {}),
+          ...(options.remainingWorkMs !== undefined ? { remainingWorkMs: options.remainingWorkMs } : {}),
           maxTurns: request.maxTurns,
           subagent: {
             parentSessionId: request.parentSessionId,
@@ -330,6 +334,7 @@ export async function runAndRecord(
   viewer: TurnViewer,
   onText?: (delta: string) => void,
   signal?: AbortSignal,
+  userContent: string | MessageContent = input,
 ): Promise<AgentRunResult> {
   // ① 上下文压缩（过程之外）；小调用走 summarize 分流路由；已取消则不再烧摘要调用。
   let compactUsage: TokenUsage | undefined;
@@ -363,8 +368,8 @@ export async function runAndRecord(
   let result: AgentRunResult;
   try {
     result = onText !== undefined
-      ? await runtime.agent.runStream(input, onText, undefined, viewer.onEvent, signal)
-      : await runtime.agent.run(input, undefined, viewer.onEvent, signal);
+      ? await runtime.agent.runStream(userContent, onText, undefined, viewer.onEvent, signal)
+      : await runtime.agent.run(userContent, undefined, viewer.onEvent, signal);
   } catch (error: unknown) {
     const reason = error instanceof Error ? error.message : String(error);
     result = { text: '', turns: 0, finishReason: 'error', error: reason, toolCallsCount: 0 };

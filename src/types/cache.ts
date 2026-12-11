@@ -6,6 +6,8 @@
  * config 与 implementations 都向下单向依赖，不再互相引用。
  */
 export interface CacheConfig {
+  /** Read existing responses without writing or refreshing shared entries. */
+  readonly readOnly?: boolean;
   readonly enabled: boolean;
   readonly ttlMs: number;
   readonly maxEntries: number;

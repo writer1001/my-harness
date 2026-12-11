@@ -120,6 +120,7 @@ export class ResponseCache {
   }
 
   async set(key: string, label: string, body: string, meta: { etag?: string; lastModified?: string } = {}): Promise<void> {
+    if (this.config.readOnly) {return;}
     const path = this.pathFor(key);
     if (path === undefined) {
       // 键必由 ResponseCache.key 产出；走到这里就是调用方编程错误，报一声并丢弃，不写盘。
@@ -146,6 +147,7 @@ export class ResponseCache {
 
   /** 304 确认未变后刷新时间窗（body 与指纹原样保留）。 */
   async touch(key: string): Promise<void> {
+    if (this.config.readOnly) {return;}
     const record = await this.readRecord(key);
     const path = record === undefined ? undefined : this.pathFor(key);
     if (record === undefined || path === undefined) {return;}

@@ -29,7 +29,12 @@
   // 协议细节（<hb_result> 标记、trace 行形状）写死在 src/bench/，不在此配置；详见 src/bench/README.md。
   // "bench": {
   //   "profile": "bench",        // 评测角色（profiles/bench.json）
-  //   "budgetMs": 540000,        // 整题挂钟（平台缺省 600s 强杀，留收尾）；单题时限不同在此改
+  //   "budgetMs": 500000,        // 整题挂钟（平台缺省 600s 强杀，留收尾）；单题时限不同在此改
+  //   "finalizeReserveMs": 30000,
+  //   "persist": true,
+  //   "persistDir": "bench-runs",
+  //   "providerIndex": 0,
+  //   "supportsVision": true,    // 平台模型能看图时开启，否则省略或设 false
   //   "toolCapMs": 120000,       // 单次工具调用硬顶（连长任务工具的自声明豁免也封顶）
   //   "model": "填模型名",       // 平台参数不含模型名；缺省试 GET /models，再退配置默认名
   //   "supportsTools": true      // 端点无原生 tool_calls 时改 false（文本协议兜底）

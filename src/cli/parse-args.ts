@@ -23,6 +23,12 @@ export type CliParseResult =
   | { readonly type: 'continue'; readonly sessionId: string; readonly configPath?: string; readonly profile?: string; readonly outputDir?: string };
 
 export function parseArgs(argv: readonly string[]): CliParseResult {
+  // The Runner's fixed form keeps the last argument opaque, even if it looks like an option.
+  if (argv.length === 6 && argv[0] === '--baseurl' && argv[2] === '--key' && argv[4] === 'prompt') {
+    const [, baseUrl, , key, , text] = argv;
+    if (baseUrl && key && text !== undefined && text.trim() !== '') {return { type: 'bench', baseUrl, key, text };}
+    return { type: 'error', message: '评测参数缺少地址、凭据或任务内容' };
+  }
   let configPath: string | undefined; // 收集 --config 给的路径
   let profile: string | undefined;    // 收集 --profile 给的角色名
   let outputDir: string | undefined;  // 收集 --outputdir 给的 trace 目录
@@ -127,9 +133,9 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
     if (command !== 'prompt') {
       return { type: 'error', message: '评测形态（--baseurl/--key）只配 prompt 子命令：一次一题，跑完即退' };
     }
-    const text = positionals.slice(1).join(' ').trim();
-    if (text === '') {
-      return { type: 'error', message: 'prompt 命令缺少任务内容（评测形态下题目原文必须整段引号）' };
+    const text = positionals[1];
+    if (text === undefined || text.trim() === '' || positionals.length !== 2) {
+      return { type: 'error', message: 'prompt 命令缺少任务内容或不是单一参数（评测形态下题目原文必须整段引号）' };
     }
     return {
       type: 'bench', baseUrl, key: benchKey, text,

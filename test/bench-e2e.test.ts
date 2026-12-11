@@ -13,12 +13,14 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { RESULT_OPEN, RESULT_CLOSE } from '../src/bench/contract.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const execFileAsync = promisify(execFile);
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DSH = join(REPO, 'dsh');
+const PROMPT = '  求 19 与 23 的和。\n![示意图](https://example.test/math.png)\n写入 answer.txt。  ';
 const SENTINEL = 'sentinel-K-3f9a2c7e';
 
 /** mock 服务收到的请求记录：证明探测链与模型名传递都走对了。 */
@@ -56,8 +58,9 @@ function makeMock(): Server {
       let raw = '';
       req.on('data', (chunk) => {raw += String(chunk);});
       req.on('end', () => {
-        const body = JSON.parse(raw) as { model: string; messages: Array<{ role: string }> };
+        const body = JSON.parse(raw) as { model: string; messages: Array<{ role: string; content: unknown }> };
         seen.chatModels.push(body.model);
+        wireUser = body.messages.find((m) => m.role === 'user')?.content;
         const didTool = body.messages.some((m) => m.role === 'tool');
         const message = didTool
           ? { role: 'assistant', content: '19 与 23 的和是 42。已把结果写入 answer.txt。' }
@@ -97,6 +100,8 @@ let stdout = '';
 let stderr = '';
 let statusBefore = '';
 let rootEntriesBefore: string[] = [];
+let repoTracesBefore: string[] = [];
+let wireUser: unknown;
 
 describe('bench 整机链路（mock 网关 + 真进程）', () => {
   beforeAll(async () => {
@@ -114,11 +119,14 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
       search: { apiKey: 'fake-tavily' },
       profile: 'bench',
       traceDir: 'traces',
+      // dsh is a regular file, so creating a mirror directory here must fail without blocking submission.
+      bench: { supportsVision: true, persist: true, persistDir: 'dsh' },
     };
     const configPath = join(workdir, 'bench-config.json');
     await writeFile(configPath, JSON.stringify(fixture), 'utf8');
 
     statusBefore = await gitStatus();
+    repoTracesBefore = (await readdir(join(REPO, 'traces')).catch(() => [])).sort();
     rootEntriesBefore = (await readdir(REPO)).sort();
 
     const env = { ...process.env };
@@ -126,7 +134,7 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
     const run = await execFileAsync(
       DSH,
       ['--config', configPath, '--baseurl', `http://127.0.0.1:${port}/v1`, '--key', SENTINEL,
-        'prompt', '求 19 与 23 的和，并把结果写入 answer.txt。'],
+        'prompt', PROMPT],
       { cwd: workdir, env, timeout: 100_000, maxBuffer: 8 * 1024 * 1024 },
     );
     stdout = run.stdout;
@@ -139,20 +147,24 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
   });
 
   it('退出码 0；stdout 上恰有一组标记，标记内是单个 JSON 对象', () => {
-    const open = '<hb_result>';
-    const close = '</hb_result>';
+    const open = RESULT_OPEN;
+    const close = RESULT_CLOSE;
     const i = stdout.indexOf(open);
     const j = stdout.indexOf(close);
     expect(i, `stdout 没有结果块（stderr: ${stderr.slice(0, 800)}）`).toBeGreaterThanOrEqual(0);
     expect(j).toBeGreaterThan(i);
     expect(stdout.indexOf(open, i + 1)).toBe(-1);
     const block = JSON.parse(stdout.slice(i + open.length, j).trim()) as Record<string, unknown>;
-    expect(Object.keys(block).sort()).toEqual(['answer', 'outputs', 'trace']);
+    expect(block['usage']).toEqual({ promptTokens: 40, completionTokens: 16, totalTokens: 56 });
+    expect(wireUser).toEqual([{ type: 'text', text: PROMPT }, { type: 'image_url', image_url: { url: 'https://example.test/math.png' } }]);
+    expect(stderr.split('\n')[0]).toContain('平台模型主机 127.0.0.1');
+    expect(stderr).toContain('本地镜像未完成，不影响交卷');
+    expect(Object.keys(block).sort()).toEqual(['answer', 'outputs', 'trace', 'usage']);
   });
 
   it('三字段齐备且形状合法：answer 含 42、outputs 有 answer.txt、trace 为绝对 .jsonl', () => {
     const block = JSON.parse(stdout.slice(
-      stdout.indexOf('<hb_result>') + 12, stdout.indexOf('</hb_result>'),
+      stdout.indexOf(RESULT_OPEN) + RESULT_OPEN.length, stdout.indexOf(RESULT_CLOSE),
     ).trim()) as { answer: string; outputs: Array<{ path: string; content: string }>; trace: string };
     expect(typeof block.answer).toBe('string');
     expect(block.answer).toContain('42');
@@ -168,13 +180,14 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
 
   it('轨迹逐行合法：完整对象、无空行、seq 连续、role 合法、无数组字段', async () => {
     const block = JSON.parse(stdout.slice(
-      stdout.indexOf('<hb_result>') + 12, stdout.indexOf('</hb_result>'),
+      stdout.indexOf(RESULT_OPEN) + RESULT_OPEN.length, stdout.indexOf(RESULT_CLOSE),
     ).trim()) as { trace: string };
     const raw = await readFile(block.trace, 'utf8');
     expect(raw.endsWith('\n')).toBe(true);
     expect(raw.includes('\n\n')).toBe(false); // 空行即违规
     const lines = raw.split('\n').filter((l) => l !== '');
     expect(lines.length).toBeGreaterThanOrEqual(3);
+    expect(JSON.parse(lines.at(-1) ?? '{}').usage).toEqual({ promptTokens: 40, completionTokens: 16, totalTokens: 56 });
     let seq = 0;
     for (const line of lines) {
       const obj = JSON.parse(line) as Record<string, unknown>;
@@ -191,7 +204,7 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
     expect(stdout).not.toContain(SENTINEL);
     expect(stderr).not.toContain(SENTINEL);
     const block = JSON.parse(stdout.slice(
-      stdout.indexOf('<hb_result>') + 12, stdout.indexOf('</hb_result>'),
+      stdout.indexOf(RESULT_OPEN) + RESULT_OPEN.length, stdout.indexOf(RESULT_CLOSE),
     ).trim()) as { trace: string; outputs: Array<{ path: string }> };
     expect(await readFile(block.trace, 'utf8')).not.toContain(SENTINEL);
     for (const o of block.outputs) {
@@ -216,14 +229,6 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
     const entries = await readdir(workdir);
     expect(entries).toContain('traces');
     expect(entries).toContain('hb-trace.jsonl');
-    // .cache 只在真发生网络时才建——本题 mock 模型不调网络工具，目录缺席是正确行为；
-    // 配置里钉住的证据在钉本身：benchScopedConfig 把 dir 指向 workdir（见代码），
-    // 而仓根零污染已由 git/根目录前后一致性那条用例兜住（若有写入这里拦不住）。
-    expect(entries).not.toContain('config.json'); // 配置读的是 fixture，不往工作目录拷配置
-    const repoTraces = await readdir(join(REPO, 'traces')).catch(() => []);
-    // 仓内 traces/ 里不存在今天刚写的会话文件（近 5 分钟内被修改的文件数应为 0）。
-    const { stat } = await import('node:fs/promises');
-    const fresh = await Promise.all(repoTraces.map(async (name) => (await stat(join(REPO, 'traces', name))).mtimeMs));
-    expect(fresh.filter((ms) => Date.now() - ms < 5 * 60_000)).toHaveLength(0);
+    expect((await readdir(join(REPO, 'traces')).catch(() => [])).sort()).toEqual(repoTracesBefore);
   });
 });

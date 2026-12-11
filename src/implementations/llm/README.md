@@ -11,6 +11,7 @@
 | `gemini-provider.ts` | Google generateContent 方言：模型名进路径、model 角色、functionCall/functionResponse |
 | `tool-text-protocol.ts` | 文本工具协议装饰器：给不支持原生调用的端点补上工具能力 |
 | `factory.ts` | 按配置 type 选方言、按需套装饰器；方言清单的唯一维护处 |
+| `models.ts` | `probeModels` 探测模型清单，可被调用方的运行信号取消 |
 | `router.ts` | 多后端故障转移 |
 | `scripted-provider.ts` | 不联网的假后端，供离线测试 |
 | `index.ts` | 出口 |

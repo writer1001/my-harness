@@ -67,10 +67,12 @@ could bypass it.
   `types`, and the window contract with its message factory comes from `implementations/session`.
   It must never import a concrete provider, a tool implementation, or the cache. It reports facts
   through `onEvent` and writes no stream itself.
-- Only `implementations/llm` may reference HTTP, credentials, or vendor payload shape.
+- Only `implementations/llm` may reference HTTP, credentials, or vendor payload shape. Model-list
+  discovery uses its `probeModels` port; adapters choose the fallback but do not parse the wire.
 - Only `utils/logger` may write to stdout or stderr. stdout carries the answer and nothing else;
   stderr carries every diagnostic. That single split is what makes redirecting output to a file
-  produce a clean document.
+  produce a clean document. `writeAnswerSync` is the final stdout gate for a process that exits
+  immediately after emitting a machine-readable block.
 - Network calls whose target comes from the model go through the shared redirect-following fetcher
   that validates every hop. Whether site rules are obeyed is a user configuration value and must
   never become a model-visible parameter. The value's type lives in `types` so that `config` and
@@ -135,9 +137,10 @@ could bypass it.
   every assistant tool-call that entered the window receives its matching tool message before the
   run ends — orphan calls would poison replay. Timeout and cancellation texts carry no clock or
   random values, so fold determinism and byte-identical replays hold for them too. Long-running
-  tools must declare a timeoutMs above the config fallback, or the global cap kills them. A run
-  may additionally set a hard ceiling (`toolTimeoutCapMs`) that clamps even a tool's own declared
-  exemption: in bounded settings (one timed task per process) the exemption is what eats the budget.
+  tools may declare `Tool.timeoutMs`, which overrides the config fallback, including when set to
+  zero (unlimited). The optional runtime ceiling `toolTimeoutCapMs` clamps either declaration,
+  and `remainingWorkMs` also bounds the deadline and prevents starting work at zero. A deadline
+  limited by the remaining run budget ends the run as cancelled, not as an ordinary tool failure.
 - Cache and manifest failures degrade to diagnostics and never abort the primary operation.
 - Any tool that touches the filesystem takes its base directory from the mount context
   (`MountContext.root`, injectable via `buildRuntime({ root })`) rather than calling

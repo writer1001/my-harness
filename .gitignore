@@ -16,6 +16,7 @@ tmp/
 output/
 input/
 traces/
+/bench-runs/
 
 # 个人笔记（原由 .gitignore 的 .* 通配覆盖；通配已删，改为显式）
 docs/.my_view.txt

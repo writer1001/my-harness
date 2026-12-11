@@ -177,7 +177,7 @@ async function configFixture(): Promise<{ config: ResolvedConfig; traceDir: stri
     profile: 'boss', searchApiKey: 'k', traceDir,
     crawlRobots: 'ignore', crawlSession: true, traceAutoTitle: false, pluginDirs: [],
     memoryDir: 'memory', memoryIndexMaxChars: 3000,
-    bench: { profile: 'bench', budgetMs: 540_000, toolCapMs: 120_000, supportsTools: true },
+    bench: { profile: 'bench', budgetMs: 500_000, toolCapMs: 120_000, providerIndex: 0, finalizeReserveMs: 30_000, persist: false, persistDir: 'bench-runs' },
     cache: { enabled: true, ttlMs: 60_000, maxEntries: 10, maxBytes: 100_000, dir: join(root, '.cache') },
   };
   return { config, traceDir, presetDir };

@@ -6,7 +6,7 @@
  * 这条约定是报文层与测试都依赖的，工厂保证了它结构上不可能被绕过。
  */
 
-import type { Message, ToolCall, ToolResultPart } from '../../types/index.js';
+import type { Message, MessageContent, ToolCall, ToolResultPart } from '../../types/index.js';
 import { createMessage } from '../../implementations/session/index.js';
 
 /** 取出消息里的全部文本片段并拼接；工具相关片段忽略（只关心可读正文）。 */
@@ -18,7 +18,7 @@ export function extractText(message: Message): string {
 }
 
 /** 构造一次 run 开头的 user 消息。 */
-export function createUserMessage(input: string): Message {
+export function createUserMessage(input: string | MessageContent): Message {
   return createMessage({ role: 'user', content: input });
 }
 

@@ -18,6 +18,7 @@ export interface ModelProbeOptions {
   readonly baseUrl: string;
   readonly apiKey: string;
   readonly fetchImpl?: typeof fetch;   // 测试注入
+  readonly signal?: AbortSignal;
   readonly timeoutMs?: number;         // 缺省 8000：清单是辅助信息，不值得让启动等它
 }
 
@@ -36,7 +37,7 @@ export async function probeModels(options: ModelProbeOptions): Promise<ModelProb
     const response = await doFetch(`${baseUrl}/models`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${options.apiKey}` },
-      signal: AbortSignal.timeout(options.timeoutMs ?? 8_000),
+      signal: AbortSignal.any([AbortSignal.timeout(options.timeoutMs ?? 8_000), ...(options.signal ? [options.signal] : [])]),
     });
     if (!response.ok) {return { error: `HTTP ${response.status}` };}
     let parsed: unknown;
