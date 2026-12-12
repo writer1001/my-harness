@@ -14,7 +14,7 @@ import { withinRootDir } from '../support/path-safety.js';
 import { parseToolArgs } from '../support/tool-args.js';
 import { truncateText } from '../../../utils/truncate.js';
 
-/** 目录清单回喂上限（字符）：七个文件工具里唯一不设防的就是这里，补上统一口径。 */
+/** 目录清单回喂上限（字符）：与其余工具同一把截断尺。 */
 const LIST_CAP = 20_000;
 
 export const listDirParameters = z.object({
@@ -48,9 +48,13 @@ export class ListDirTool implements Tool {
 
     try {
       const names = (await readdir(target)).sort();
+      // 单个条目查不到不能扯掉整单：readdir 与 stat 之间文件可能被并行的命令删掉
+      // （agent 刚跑完 rm 再 list-dir 是常见次序）。错一个就报 File Error 的话，
+      // 模型拿到的是"目录读不了"，而真相当场就消失——它只会重试同一个失败。
       const rows = await Promise.all(names.map(async (name) => {
         const entry = resolve(target, name);
-        const info = await stat(entry);
+        const info = await stat(entry).catch(() => undefined);
+        if (info === undefined) {return `[gone] ${name}`;}
         return `${info.isDirectory() ? '[dir] ' : '[file]'} ${name}`;
       }));
       // 与其他回喂口径一致过截断闸门：node_modules 这类巨型目录整单拼回会把窗口撑穿。

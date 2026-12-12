@@ -165,45 +165,52 @@ export class OpenAICompatibleProvider implements LLMProvider {
     const decoder = new TextDecoder();
     let buffer = ''; // 存上一块里没收到行尾的残段
 
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      if (value === undefined) {
-        continue;
-      }
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('data:')) {
-          continue;
+    // SSE 的 [DONE] 行之后服务端通常还挂着尾部字节；生成器无论怎么退出——读到 done、
+    // 看到 [DONE] 早退、还是被消费方 .return() 掐断——都要把这条流处理干净，
+    // 否则连接不回池（[DONE] 后 return 与消费方提前 break 是最常见的两条漏）。
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
         }
-        const payload = trimmed.slice('data:'.length).trim();
-
-        if (payload === '[DONE]') {
-          yield { type: 'end' };
-          return;
-        }
-
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(payload);
-        } catch {
+        if (value === undefined) {
           continue;
         }
 
-        for (const event of chunksFromSseData(parsed)) {
-          yield event;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) {
+            continue;
+          }
+          const payload = trimmed.slice('data:'.length).trim();
+
+          if (payload === '[DONE]') {
+            yield { type: 'end' };
+            return;
+          }
+
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(payload);
+          } catch {
+            continue;
+          }
+
+          for (const event of chunksFromSseData(parsed)) {
+            yield event;
+          }
         }
       }
+
+      yield { type: 'end' };
+    } finally {
+      await reader.cancel().catch(() => {/* 已结束的流无需再处理 */});
     }
-
-    yield { type: 'end' };
   }
 
   private async post(path: string, body: string, signal?: AbortSignal): Promise<unknown> {
@@ -263,7 +270,7 @@ function toWireMessages(history: readonly Message[], supportsVision: boolean): W
 
 /**
  * content 序列化：含图片且模型支持时走 OpenAI 的多模态数组形式；
- * 不支持时图片降为 `[图片: <url>]` 文字占位——呌模型知道“这里有张图我看不到”，
+ * 不支持时图片降为 `[图片: <url>]` 文字占位——让模型知道“这里有张图我看不到”，
  * 而不是静默丢弃（静默丢会让模型以为自己已经看过）。
  */
 function toWireContent(message: Message, supportsVision: boolean): string | readonly WirePart[] {

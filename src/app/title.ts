@@ -7,6 +7,7 @@
  * 失败策略同 manifest 取向：静默保留默认名 session_N，绝不打断对话。
  */
 import { createMessage } from '../implementations/session/index.js';
+import { extractText } from '../core/agent-loop/index.js';
 import type { LLMProvider, Message } from '../types/index.js';
 import { truncateToWidth } from '../utils/display.js';
 
@@ -48,11 +49,7 @@ export async function suggestTitle(llm: LLMProvider, input: string, reply: strin
       temperature: 0.3,
       signal: AbortSignal.timeout(TITLE_TIMEOUT_MS),
     });
-    const text = response.message.content
-      .filter((part) => part.type === 'text')
-      .map((part) => part.text)
-      .join('');
-    const title = cleanTitle(text);
+    const title = cleanTitle(extractText(response.message));
     return title !== undefined ? truncateToWidth(title, TITLE_MAX_WIDTH) : undefined;
   } catch {
     return undefined;

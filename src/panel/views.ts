@@ -87,6 +87,9 @@ a{color:var(--teal)}
 .s-stop{background:var(--green)} .s-max_turns{background:var(--amber)} .s-error{background:var(--rose)} .s-{background:var(--mut)}
 /* 取消是用户意志不是事故：注脚色，不入警报谱 */
 .s-cancelled{background:var(--mut)}
+/* 缓存新鲜度只借圆点的形状，不借会话状态的色：s-max_turns 是琥珀，而暖色在本仓只留给警告——
+   "条目已过期"下次请求会再验证，是一个事实而不是需要人看的东西。 */
+.dot-fresh{background:var(--green)} .dot-stale{background:var(--mut)}
 .toolbar{display:flex;gap:8px;align-items:center;margin:14px 0 22px;flex-wrap:wrap}
 button{background:var(--pill);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:5px 12px;font-size:13px;cursor:pointer}
 button:hover{border-color:var(--teal)}
@@ -247,6 +250,14 @@ function renderItem(sid: string, item: TimelineItem, rail: string[]): string {
     case 'fold-note':
       return `<div class="pill"><div class="pillhead"><b>${esc(item.label)}</b><span class="pbytes">${formatBytes(item.bytes)}</span></div>
 <div class="pillbody open-note"><pre class="ph">孤儿结果，片段：${esc(item.text)}…</pre></div></div>`;
+    default: {
+      // 穷尽断言：AGENTS 约定判别联合的 switch 要以 default/assert 收尾。tsconfig 没开
+      // noImplicitReturns，漏写分支不会报错，函数在那条路径上隐式返回 undefined，
+      // 拼进页面就是字面 "undefined"，且这条 item 也不进圆点轨道（rail 是副作用）。
+      // 拿 never 接住，新增 TimelineItem.kind 而忘写分支时编译期就错。
+      const unexpected: never = item;
+      return `<div class="mut small">未知条目：${esc(String(unexpected))}</div>`;
+    }
   }
 }
 
@@ -312,7 +323,7 @@ export function cachePage(
 ): string {
   const trs = view.rows.map((r) => `<tr><td><a href="/cache/k/${encodeURIComponent(r.key)}">${esc(r.label)}</a></td>
 <td class="mut">${formatBytes(r.bytes)}</td>
-<td>${r.fresh ? '<span class="status s-stop"></span>新鲜' : '<span class="status s-max_turns"></span>过期'}</td>
+<td><span class="status ${r.fresh ? 'dot-fresh' : 'dot-stale'}"></span>${r.fresh ? '新鲜' : '过期'}</td>
 <td class="mut small">${fmtTime(new Date(r.storedAt).toISOString())}</td>
 <td class="mut small">${fmtTime(new Date(r.expiresAt).toISOString())}</td>
 <td><button class="ico" data-act="del-cache" data-key="${esc(r.key)}" title="删除此条缓存">✕</button></td></tr>`).join('');

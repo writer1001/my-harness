@@ -13,9 +13,8 @@
  * 每条记忆的形状刻意只有三项元信息（标题、何时看、正文）。"何时看"是这份设计的关键：
  * 光有标题不足以让模型判断该不该展开读，而一个自由标签字段很快会退化成无人维护的装饰。
  */
-import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { diag } from '../../utils/logger.js';
 
 export interface MemoryEntry {
   readonly name: string;
@@ -73,16 +72,19 @@ export class MemoryStore {
 
     const entries: MemoryEntry[] = [];
     for (const file of names.slice(0, MAX_ENTRIES)) {
-      const head = await readFile(join(this.absoluteDir, file), 'utf8').catch(() => undefined);
+      const path = join(this.absoluteDir, file);
+      const info = await stat(path).catch(() => undefined);
+      if (info === undefined || !info.isFile()) {continue;}
+      // 只读头部：解析标题与"何时看"用不到正文，一条长记忆不该为建索引被整份读进内存。
+      const head = await readHead(path, HEAD_BYTES);
       if (head === undefined) {continue;}
-      const info = await stat(join(this.absoluteDir, file)).catch(() => undefined);
-      const parsed = parseEntry(head.slice(0, HEAD_BYTES), file);
+      const parsed = parseEntry(head, file);
       entries.push({
         name: file.replace(/\.md$/, ''),
         file: `${this.dir}/${file}`,
         title: parsed.title,
         when: parsed.when,
-        bytes: info?.size ?? head.length,
+        bytes: info.size,
       });
     }
     return entries;
@@ -157,15 +159,9 @@ export class MemoryStore {
       return { ok: false, error: `记忆写入失败：${reason}` };
     }
 
-    const all = await this.list();
-    return { ok: true, file: `${this.dir}/${file}`, created: existing === undefined, entries: all.length };
-  }
-
-  /** 诊断用：目录是否存在、各多少条（不含内容）。 */
-  async describe(): Promise<string> {
-    const entries = await this.list();
-    diag('memory', `${this.dir}/ 共 ${entries.length} 条`);
-    return `${this.dir}/ · ${entries.length} 条`;
+    // 计数只要目录项数，不必把每条都解析一遍（list() 是为索引服务的，这里用不上它的字段）。
+    const count = (await readdir(this.absoluteDir).catch(() => [])).filter((n) => n.endsWith('.md')).length;
+    return { ok: true, file: `${this.dir}/${file}`, created: existing === undefined, entries: count };
   }
 }
 
@@ -196,10 +192,8 @@ function parseEntry(head: string, file: string): { title: string; when: string }
 
 /**
  * name → 文件名主体。
- *
- * 用**白名单**而不是黑名单替换：name 完全由模型给，而它直接变成文件名。黑名单永远会漏——
- * 实测现场：`\..` 被换成 `-..` 后仍带着 `..` 段，`!` 干脆不在名单里。反过来做，
- * 只保留 Unicode 字母与数字（中文在内），其余一律转连字符——点号根本无法存活。
+ * 用**白名单**而不是黑名单替换：name 由模型给，空格、标点、斜杠、点号、反斜杠、特殊符号全部
+ * 被替换为连字符 - 只保留 Unicode 字母与数字（中文在内），点号无法存活。
  */
 export function slugify(name: string): string {
   const cleaned = name
@@ -209,4 +203,16 @@ export function slugify(name: string): string {
     .replace(/^-+|-+$/g, '')
     .slice(0, 48);
   return cleaned === '' ? 'note' : cleaned;
+}
+
+/** 读文件前 maxBytes 字节并解码；文件消失或读失败返回 undefined（索引容忍缺条）。 */
+async function readHead(path: string, maxBytes: number): Promise<string | undefined> {
+  try {
+    const handle = await open(path, 'r');
+    try {
+      const buf = Buffer.alloc(maxBytes);
+      const { bytesRead } = await handle.read(buf, 0, maxBytes, 0);
+      return buf.subarray(0, bytesRead).toString('utf8');
+    } finally {await handle.close();}
+  } catch {return undefined;}
 }

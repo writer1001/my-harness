@@ -13,7 +13,7 @@
  * "风控校验失败"，需要 wbi 签名，属协议逆向一档，按既定取舍不做；UP 主昵称改从投稿列表与
  * 视频详情里取，那两处都有。
  */
-import type { FetchContent, FetchFailure, FetchResult, PageFetcher } from '../fetcher/index.js';
+import type { FetchContent, PageFetcher } from '../fetcher/index.js';
 
 function failure(detail: string): { readonly ok: false; readonly error: string } {
   return { ok: false, error: detail };
@@ -60,8 +60,19 @@ export type AdapterResult<TData> =
   | { readonly ok: true; readonly data: TData; readonly via: FetchContent['channel'] }
   | { readonly ok: false; readonly error: string };
 
-/** 拆信封：HTTP 层与业务层两道都要过，任一不过都是失败，且失败原因要带上业务码。 */
-function unwrap<TData>(content: FetchContent): BiliEnvelope<TData> | FetchFailure {
+/**
+ * 拆信封的结果：`data` 在这里就是必填的。
+ *
+ * 原先返回 `BiliEnvelope<T> | FetchFailure`，Envelope 的 data 是可选的，调用方只能再写
+ * `(x as BiliEnvelope<Raw>).data as RawView` 双重断言绕过——那等于把" unwrap 已保证 data 存在"
+ * 这件事实丢在类型之外，下一个人读到断言也无法知道它凭什么成立。收成窄得下的形状。
+ */
+type Unwrapped<TData> =
+  | { readonly ok: true; readonly data: TData }
+  | { readonly ok: false; readonly error: string };
+
+/** HTTP 层与业务层两道都要过，任一不过都是失败，且失败原因要带上业务码。 */
+function unwrap<TData>(content: FetchContent): Unwrapped<TData> {
   if (content.status !== 200) {
     // 412/403 在 B 站语境里就是风控拦截（实测：投稿列表对某些账号直接 412），说白比只报状态码有用。
     const wall = content.status === 412 || content.status === 403
@@ -81,7 +92,7 @@ function unwrap<TData>(content: FetchContent): BiliEnvelope<TData> | FetchFailur
     return failure(`B 站接口 code=${parsed.code}：${hint}`);
   }
   if (parsed.data === undefined || parsed.data === null) {return failure('B 站接口返回空 data');}
-  return parsed;
+  return { ok: true, data: parsed.data };
 }
 
 function num(value: unknown): number {
@@ -143,8 +154,8 @@ export class BilibiliAdapter {
     );
     if (!content.ok) {return failure(content.error);}
     const envelope = unwrap<RawView>(content);
-    if ('ok' in envelope && envelope.ok === false) {return envelope;}
-    const data = (envelope as BiliEnvelope<RawView>).data as RawView;
+    if (!envelope.ok) {return envelope;}
+    const data = envelope.data;
     const video: BiliVideo = {
       bvid: str(data.bvid) || bvid,
       title: str(data.title),
@@ -176,8 +187,8 @@ export class BilibiliAdapter {
     );
     if (!content.ok) {return failure(content.error);}
     const envelope = unwrap<RawSearch>(content);
-    if ('ok' in envelope && envelope.ok === false) {return envelope;}
-    const data = (envelope as BiliEnvelope<RawSearch>).data as RawSearch;
+    if (!envelope.ok) {return envelope;}
+    const data = envelope.data;
     const list = data.list?.vlist;
     const items = Array.isArray(list) ? list : Object.values(list ?? {});
     const posts: BiliPost[] = items.slice(0, size).map((item) => ({

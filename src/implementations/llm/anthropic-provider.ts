@@ -160,62 +160,66 @@ export class AnthropicProvider implements LLMProvider {
     const decoder = new TextDecoder();
     let buffer = '';
 
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) {break;}
-      if (value === undefined) {continue;}
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {break;}
+        if (value === undefined) {continue;}
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
 
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('data:')) {continue;}
-        const payload = trimmed.slice('data:'.length).trim();
-        if (payload === '' || payload === '[DONE]') {continue;}
-        let raw: unknown;
-        try {raw = JSON.parse(payload);} catch {continue;}
-        const event = streamEventSchema.safeParse(raw);
-        if (!event.success) {continue;}
-        const data = event.data;
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) {continue;}
+          const payload = trimmed.slice('data:'.length).trim();
+          if (payload === '' || payload === '[DONE]') {continue;}
+          let raw: unknown;
+          try {raw = JSON.parse(payload);} catch {continue;}
+          const event = streamEventSchema.safeParse(raw);
+          if (!event.success) {continue;}
+          const data = event.data;
 
-        if (data.type === 'content_block_start') {
-          const block = data.content_block;
-          if (block?.type === 'tool_use' && data.index !== undefined) {
-            const slot = nextSlot;
-            slotByBlock.set(data.index, slot);
-            nextSlot += 1;
-            yield {
-              type: 'tool-call-delta', index: slot,
-              id: block.id ?? randomUUID(),
-              name: block.name ?? '',
-              argumentsDelta: '',
-            };
+          if (data.type === 'content_block_start') {
+            const block = data.content_block;
+            if (block?.type === 'tool_use' && data.index !== undefined) {
+              const slot = nextSlot;
+              slotByBlock.set(data.index, slot);
+              nextSlot += 1;
+              yield {
+                type: 'tool-call-delta', index: slot,
+                id: block.id ?? randomUUID(),
+                name: block.name ?? '',
+                argumentsDelta: '',
+              };
+            }
+          } else if (data.type === 'content_block_delta') {
+            const delta = data.delta;
+            if (delta?.type === 'text_delta' && delta.text !== undefined && delta.text !== '') {
+              yield { type: 'text-delta', delta: delta.text };
+            } else if (delta?.type === 'input_json_delta' && delta.partial_json !== undefined) {
+              const slot = data.index !== undefined ? slotByBlock.get(data.index) : undefined;
+              yield { type: 'tool-call-delta', index: slot ?? 0, argumentsDelta: delta.partial_json };
+            }
+          } else if (data.type === 'message_delta') {
+            if (data.delta?.stop_reason !== undefined && data.delta.stop_reason !== null) {
+              finishReason = mapStopReason(data.delta.stop_reason);
+            }
+            if (data.usage?.output_tokens !== undefined && !usageEmitted) {
+              usageEmitted = true;
+              yield { type: 'usage', usage: { promptTokens, completionTokens: data.usage.output_tokens, totalTokens: promptTokens + data.usage.output_tokens } };
+            }
+          } else if (data.type === 'message_start') {
+            if (data.usage?.input_tokens !== undefined) {promptTokens = data.usage.input_tokens;}
+          } else if (data.type === 'error') {
+            throw new Error(`${this.name} 流式错误: ${data.error?.message ?? '未知'}`);
           }
-        } else if (data.type === 'content_block_delta') {
-          const delta = data.delta;
-          if (delta?.type === 'text_delta' && delta.text !== undefined && delta.text !== '') {
-            yield { type: 'text-delta', delta: delta.text };
-          } else if (delta?.type === 'input_json_delta' && delta.partial_json !== undefined) {
-            const slot = data.index !== undefined ? slotByBlock.get(data.index) : undefined;
-            yield { type: 'tool-call-delta', index: slot ?? 0, argumentsDelta: delta.partial_json };
-          }
-        } else if (data.type === 'message_delta') {
-          if (data.delta?.stop_reason !== undefined && data.delta.stop_reason !== null) {
-            finishReason = mapStopReason(data.delta.stop_reason);
-          }
-          if (data.usage?.output_tokens !== undefined && !usageEmitted) {
-            usageEmitted = true;
-            yield { type: 'usage', usage: { promptTokens, completionTokens: data.usage.output_tokens, totalTokens: promptTokens + data.usage.output_tokens } };
-          }
-        } else if (data.type === 'message_start') {
-          if (data.usage?.input_tokens !== undefined) {promptTokens = data.usage.input_tokens;}
-        } else if (data.type === 'error') {
-          throw new Error(`${this.name} 流式错误: ${data.error?.message ?? '未知'}`);
         }
       }
+      yield { type: 'end', ...(finishReason !== undefined ? { finishReason } : {}) };
+    } finally {
+      await reader.cancel().catch(() => {/* 流已随 done 结束，再取消是无操作 */});
     }
-    yield { type: 'end', ...(finishReason !== undefined ? { finishReason } : {}) };
   }
 
   private headers(): Record<string, string> {

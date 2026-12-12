@@ -19,6 +19,7 @@ import {
   cacheEntryPage, cachePage, errorPage, filesPage, fileViewPage, inputPage, sessionsPage, settingsPage, timelinePage, todoPage,
 } from './views.js';
 import { writeLine } from '../utils/logger.js';
+import { aborted } from '../utils/abort.js';
 import { isCacheKey } from '../implementations/cache/index.js';
 
 export interface PanelHandle {
@@ -130,7 +131,7 @@ async function route(
       }),
       listProfiles(ctx),
     ]);
-    return page(res, sessionsPage(view, {
+    return html(res, 200, sessionsPage(view, {
       q: url.searchParams.get('q') ?? '', status: url.searchParams.get('status') ?? '', profile: url.searchParams.get('profile') ?? '',
     }, profiles, ctx.config.profile, linkBuilder(url)));
   }
@@ -154,7 +155,7 @@ async function route(
     try {
       const { outcome } = await runTurn(ctx, { text, ...(sessionId !== undefined ? { sessionId } : {}), ...(profile !== undefined && profile !== '' ? { profile } : {}) }, runAbort.signal);
       const secs = ((Date.now() - start) / 1000).toFixed(1);
-      if (runAbort.signal.aborted) {
+      if (aborted(runAbort.signal)) {
         writeLine(`panel: run 已取消（${secs}s，客户端断开）`);
         return; // 回应方已不在，不再写任何字节
       }
@@ -173,7 +174,7 @@ async function route(
   }
   if (method === 'GET' && seg[0] === 's' && seg[1] !== undefined && seg.length === 2) {
     const t = await timeline(ctx, decodeURIComponent(seg[1]));
-    return t === null ? html(res, 404, errorPage(404, '会话不存在')) : page(res, timelinePage(t));
+    return t === null ? html(res, 404, errorPage(404, '会话不存在')) : html(res, 200, timelinePage(t));
   }
   if (method === 'GET' && seg[0] === 'api' && seg[1] === 's' && seg[3] === 'm') {
     const index = Number.parseInt(seg[4] ?? '', 10);
@@ -204,7 +205,7 @@ async function route(
       q: pick(url, 'q'), job: pick(url, 'job'), kind: pick(url, 'kind'),
       session: pick(url, 'session'), page: pickPage(url),
     });
-    return page(res, filesPage(view, {
+    return html(res, 200, filesPage(view, {
       q: url.searchParams.get('q') ?? '', job: url.searchParams.get('job') ?? '', kind: url.searchParams.get('kind') ?? '',
     }, linkBuilder(url)));
   }
@@ -219,17 +220,17 @@ async function route(
     return viewFile(ctx, url.searchParams.get('p') ?? '', res);
   }
   if (method === 'GET' && seg[0] === 'input') {
-    return page(res, inputPage(await queryInput(ctx)));
+    return html(res, 200, inputPage(await queryInput(ctx)));
   }
   if (method === 'GET' && seg[0] === 'cache' && seg.length === 1) {
     const view = await queryCache(ctx, { q: pick(url, 'q'), since: pick(url, 'since'), page: pickPage(url) });
-    return page(res, cachePage(view, ctx.cache.dir, {
+    return html(res, 200, cachePage(view, ctx.cache.dir, {
       q: url.searchParams.get('q') ?? '', since: url.searchParams.get('since') ?? '',
     }, linkBuilder(url)));
   }
   if (method === 'GET' && seg[0] === 'settings') {
     const [view, profiles] = await Promise.all([configView(ctx), listProfiles(ctx)]);
-    return page(res, settingsPage(view, profiles, url.searchParams.get('saved') === '1'));
+    return html(res, 200, settingsPage(view, profiles, url.searchParams.get('saved') === '1'));
   }
   if (method === 'POST' && url.pathname === '/api/config') {
     const form = await readForm(req);
@@ -247,7 +248,7 @@ async function route(
     const key = decodeURIComponent(seg[2]);
     if (!isCacheKey(key)) {return html(res, 400, errorPage(400, '非法缓存键'));}
     const entry = await cacheEntry(ctx, key);
-    return entry === undefined ? html(res, 404, errorPage(404, '条目不存在')) : page(res, cacheEntryPage(key, entry));
+    return entry === undefined ? html(res, 404, errorPage(404, '条目不存在')) : html(res, 200, cacheEntryPage(key, entry));
   }
   if (method === 'POST' && url.pathname === '/api/cache/clear') {
     const removed = await cacheClear(ctx);
@@ -262,7 +263,7 @@ async function route(
     return json(res, 200, { ok: removed });
   }
   if (method === 'GET' && seg[0] === 'todo') {
-    return page(res, todoPage(await todoRows(ctx)));
+    return html(res, 200, todoPage(await todoRows(ctx)));
   }
   if (method === 'GET' && url.pathname === '/favicon.ico') {
     res.writeHead(204); res.end(); return;
@@ -276,25 +277,29 @@ async function viewFile(ctx: PanelContext, p: string, res: ServerResponse): Prom
   if (!gate.ok) {return html(res, 403, errorPage(403, gateMessage(gate.reason)));}
   const viewer = viewerOf(p);
   if (viewer === 'image' || viewer === 'audio' || viewer === 'video' || viewer === 'pdf') {
-    return page(res, fileViewPage(p, viewer));
+    return html(res, 200, fileViewPage(p, viewer));
   }
   if (viewer === 'docx') {
     const d = await docPreview(ctx, p);
-    return page(res, fileViewPage(p, 'docx', { kind: 'text', text: d.text }));
+    return html(res, 200, fileViewPage(p, 'docx', { kind: 'text', text: d.text }));
   }
   if (viewer === 'text') {
     const t = await fileText(ctx, p);
-    if (!t.ok) {return html(res, t.reason === 'forbidden' ? 403 : 404, errorPage(t.reason === 'forbidden' ? 403 : 404, '不可查看'));}
-    return page(res, fileViewPage(p, 'text', t));
+    if (!t.ok) {
+      // 三种拒绝要说清是哪一种：把"文件太大"报成"不存在"，用户会去找一个确实存在的文件。
+      const [status, message] = t.reason === 'forbidden'
+        ? [403, '该文件不在面板白名单目录内'] as const
+        : t.reason === 'toolong'
+          ? [413, '文件过大，不在面板内预览（请用命令行查看）'] as const
+          : [404, '文件不存在'] as const;
+      return html(res, status, errorPage(status, message));
+    }
+    return html(res, 200, fileViewPage(p, 'text', t));
   }
-  return page(res, fileViewPage(p, 'other'));
+  return html(res, 200, fileViewPage(p, 'other'));
 }
 
-function page(res: ServerResponse, body: string): void {
-  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-  res.end(body);
-}
-
+/** 成功页与错误页同一形状，只差状态码：合成一个函数，避免两处响应头各自漂移。 */
 function html(res: ServerResponse, status: number, body: string): void {
   res.writeHead(status, { 'content-type': 'text/html; charset=utf-8' });
   res.end(body);

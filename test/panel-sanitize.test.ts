@@ -28,6 +28,21 @@ describe('safeHref', () => {
     expect(safeHref('src/main.ts')).toBeUndefined();
     expect(safeHref('../config.json')).toBeUndefined();
   });
+
+  it('协议相对写法不是站内路径（回归：//host 与 /\\host 会被解析成外部主机）', () => {
+    for (const url of ['//evil.test/x', '//evil.test', '/\\evil.test/x', '///evil.test', '/\t/evil.test']) {
+      expect(safeHref(url), url).toBeUndefined();
+    }
+    expect(safeHref('/files')).toBe('/files');            // 真站内路径不误伤
+    expect(safeHref('/api/file?p=output%2Fa.png')).toBe('/api/file?p=output%2Fa.png');
+  });
+
+  it('渲染时伪协议相对链接退化为纯文本，不留可点的 href', () => {
+    const out = renderMarkdown('[点我](//evil.test/phish) [站内](/files)');
+    expect(out).not.toContain('href="//evil.test');
+    expect(out).toContain('点我');
+    expect(out).toContain('href="/files"');
+  });
 });
 
 describe('renderMarkdown', () => {

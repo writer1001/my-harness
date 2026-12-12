@@ -17,7 +17,8 @@
  *   超时文案只含工具名与配置常量，确定性纪律不变。
  * - **运行级取消**：每次 run/runStream 收一个外部 AbortSignal（CLI 的 Ctrl+C、面板
  *   的请求断开、将来父任务对子任务），循环在轮首、模型调用、工具执行三处响应；取消
- *   收尾走 finishReason='cancelled'。
+ *   收尾走 finishReason='cancelled'。判定一律走 utils/abort：就地读 signal.aborted
+ *   会被类型检查收窄成恒 false（见该文件）。
  * 两者的历史善后是同一条纪律：一旦助手的调用已进窗口，对应 tool 消息必须补上才能
  * 收场（wire 合法性），文案只含工具名与配置常量——不含时钟与随机量，与折叠投影共用
  * 同一条确定性纪律，continue 重放字节一致。已发生的 token 用量照旧并入本轮。
@@ -28,6 +29,7 @@ import type {
 import type { Session } from '../../implementations/session/index.js';
 import { createAssistantMessage, createToolMessage, createUserMessage, extractText } from './messages.js';
 import { projectForModel } from './fold.js';
+import { aborted } from '../../utils/abort.js';
 import { parseToolArguments } from '../../utils/arguments.js';
 import { addUsage } from '../../utils/usage.js';
 
@@ -125,7 +127,7 @@ export class AgentLoop {
     let lastFoldedIds: readonly string[] = [];
 
     for (let turn = 1; turn <= maxTurns; turn += 1) {
-      if (isCancelled(signal) || (this.remainingWorkMs?.() ?? Infinity) <= 0) {
+      if (aborted(signal) || (this.remainingWorkMs?.() ?? Infinity) <= 0) {
         return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
       }
       const llmStart = Date.now();
@@ -137,7 +139,7 @@ export class AgentLoop {
       try {
         response = await this.llm.chat(plan.messages, this.chatOptions(signal));
       } catch (error: unknown) {
-        if (isCancelled(signal)) {
+        if (aborted(signal)) {
           return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
         }
         return {
@@ -214,7 +216,7 @@ export class AgentLoop {
     let lastFoldedIds: readonly string[] = [];
 
     for (let turn = 1; turn <= maxTurns; turn += 1) {
-      if (isCancelled(signal) || (this.remainingWorkMs?.() ?? Infinity) <= 0) {
+      if (aborted(signal) || (this.remainingWorkMs?.() ?? Infinity) <= 0) {
         return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
       }
       const llmStart = Date.now();
@@ -247,7 +249,7 @@ export class AgentLoop {
           } else if (chunk.type === 'end') {finishReason = chunk.finishReason;}
         }
       } catch (error: unknown) {
-        if (isCancelled(signal)) {
+        if (aborted(signal)) {
           // 流式半途取消：未成形的 assistant 不进窗口（历史里没有"半句话"可补配），
           // user 消息孤立存在是合法形态。
           return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
@@ -332,7 +334,7 @@ export class AgentLoop {
     onEvent?.({ type: 'tool-start', turn, name: call.name, args: call.arguments });
 
     const remaining = this.remainingWorkMs?.() ?? Infinity;
-    if (isCancelled(signal) || remaining <= 0) {return this.finishCancelledCall(call, turn, start, onEvent);}
+    if (aborted(signal) || remaining <= 0) {return this.finishCancelledCall(call, turn, start, onEvent);}
     const tool = this.tools.find((candidate) => candidate.name === call.name);
     if (tool === undefined) {
       // 回喂里提示模型改用可用工具，减少固执重试。
@@ -421,15 +423,8 @@ export class AgentLoop {
 
 /** signal 的 promise 视图：已 abort 即立刻兑现，否则等 abort 事件。 */
 function onAbortSignal(signal: AbortSignal): Promise<void> {
-  if (signal.aborted) {return Promise.resolve();}
+  if (aborted(signal)) {return Promise.resolve();}
   return new Promise((resolvePromise) => {
     signal.addEventListener('abort', () => {resolvePromise();}, { once: true });
   });
 }
-
-/**
- * "外层是否已取消"的查询函数。必须是函数而不能就地读属性：轮首的
- * `if (signal?.aborted === true) return` 会让类型检查把后续读点收窄成恒 false，
- * 而 aborted 恰恰会在 await 之后改变——取消判定的生命力就在跨越 await 上。
- */
-function isCancelled(signal?: AbortSignal): boolean {return signal?.aborted === true;}

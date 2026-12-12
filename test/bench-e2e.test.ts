@@ -93,17 +93,21 @@ function hasArray(value: unknown): boolean {
   return false;
 }
 
-function gitStatus(): Promise<string> {
-  return execFileAsync('git', ['-C', REPO, 'status', '--porcelain', '-uall'])
-    .then(({ stdout }) => stdout);
+// "仓外零污染"必须按**具体路径**断言，不能拿全局 git status 或仓库根清单当基线：
+// 那两类快照会把无关活动（编辑器写了文件、另一个会话落了 trace）也算成失败，是偶发误报的来源。
+// 这里只钉评测真会写的四条路径 + 持久镜像目录。
+async function namesUnder(dir: string): Promise<string[]> {
+  return (await readdir(dir, { recursive: true }).catch(() => [])).map(String).sort();
 }
 
 let workdir = '';
 let stdout = '';
 let stderr = '';
-let statusBefore = '';
-let rootEntriesBefore: string[] = [];
-let repoTracesBefore: string[] = [];
+let beforeTraces: string[] = [];
+let beforeCache: string[] = [];
+let beforeMemory: string[] = [];
+let beforeOutput: string[] = [];
+let beforeMirror: string[] = [];
 let wireUser: unknown;
 
 describe('bench 整机链路（mock 网关 + 真进程）', () => {
@@ -128,9 +132,11 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
     const configPath = join(workdir, 'bench-config.json');
     await writeFile(configPath, JSON.stringify(fixture), 'utf8');
 
-    statusBefore = await gitStatus();
-    repoTracesBefore = (await readdir(join(REPO, 'traces')).catch(() => [])).sort();
-    rootEntriesBefore = (await readdir(REPO)).sort();
+    beforeTraces = await namesUnder(join(REPO, 'traces'));
+    beforeCache = await namesUnder(join(REPO, '.cache', 'web'));
+    beforeMemory = await namesUnder(join(REPO, 'memory'));
+    beforeOutput = await namesUnder(join(REPO, 'output'));
+    beforeMirror = await namesUnder(join(REPO, 'bench-runs'));
 
     const env = { ...process.env };
     for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy']) {delete env[k];}
@@ -222,9 +228,12 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
     expect([...new Set(seen.chatModels)]).toEqual(['mock-eval-model']);
   });
 
-  it('工作目录之外零污染：仓库 git 状态与根目录清单前后一致', async () => {
-    expect(await gitStatus()).toBe(statusBefore);
-    expect((await readdir(REPO)).sort()).toEqual(rootEntriesBefore);
+  it('工作目录之外零污染：评测会写的每条路径前后一致', async () => {
+    expect(await namesUnder(join(REPO, 'traces'))).toEqual(beforeTraces);   // 内部 trace 钉在题内
+    expect(await namesUnder(join(REPO, '.cache', 'web'))).toEqual(beforeCache); // 只读缓存不落新条目
+    expect(await namesUnder(join(REPO, 'memory'))).toEqual(beforeMemory);   // 角色没有 memory-write
+    expect(await namesUnder(join(REPO, 'output'))).toEqual(beforeOutput);   // 产物落在题内而不是仓根
+    expect(await namesUnder(join(REPO, 'bench-runs'))).toEqual(beforeMirror);
   });
 
   it('平台地址的查询串留在查询位（旧拼接会把路径拼到查询后面）', () => {
@@ -237,10 +246,11 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
     }
   });
 
-  it('内部状态落在工作目录（跨题隔离）：traces/ 在 workdir 里；仓内 traces/ 本轮零新增', async () => {
+  it('内部状态落在工作目录（跨题隔离）：traces/ 与 hb-trace.jsonl 都在题内', async () => {
     const entries = await readdir(workdir);
     expect(entries).toContain('traces');
     expect(entries).toContain('hb-trace.jsonl');
-    expect((await readdir(join(REPO, 'traces')).catch(() => [])).sort()).toEqual(repoTracesBefore);
+    // 镜像指向了一个普通文件（persistDir='dsh'），必须失败但不影响交卷；因此不该出现镜像目录。
+    expect(await namesUnder(join(REPO, 'bench-runs'))).toEqual(beforeMirror);
   });
 });

@@ -18,7 +18,7 @@ import type { JSONSchema, RobotsPolicyMode, Tool, ToolContext, ToolResult } from
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { truncateText } from '../../../utils/truncate.js';
 import { parseToolArgs } from '../support/tool-args.js';
-import { MAX_TEXT_BODY, readCappedText } from '../support/safe-body.js';
+import { MAX_TEXT_BODY, discardBody, readCappedText } from '../support/safe-body.js';
 import { extractReadableText } from './fetch-tool.js';
 import { FetchPolicyError, deadlineSignal, safeFetch } from '../support/safe-fetch.js';
 import { SiteSession } from '../support/site-session.js';
@@ -35,8 +35,8 @@ export const siteCrawlParameters = z.object({
   limit: z.number().int().min(1).max(60).default(20).optional()
     .describe('本次最多抓取页面总数（硬上限，防失控），默认 20'),
   same_origin: z.boolean().default(true).optional().describe('是否只爬同源，默认 true'),
-  select_paths: z.array(z.string()).optional().describe('只抓路径匹配这些正则的页面，如 ["/docs/.*"]'),
-  exclude_paths: z.array(z.string()).optional().describe('跳过路径匹配这些正则的页面'),
+  select_paths: z.array(z.string().max(200)).max(20).optional().describe('只抓路径匹配这些正则的页面，如 ["/docs/.*"]'),
+  exclude_paths: z.array(z.string().max(200)).max(20).optional().describe('跳过路径匹配这些正则的页面'),
   max_chars: z.number().int().min(0).max(20_000).default(3_000).optional()
     .describe('每页正文最多返回字符数（总 token 由页数×此值约束），默认 3000'),
   delay_ms: z.number().int().min(0).max(5_000).default(300).optional()
@@ -113,8 +113,22 @@ export class SiteCrawlTool implements Tool {
     const start = normalizeUrl(url);
     if (start === null) {return { ok: false, error: 'Invalid arguments: url 必须是绝对 http(s) URL' };}
     const origin = new URL(start).origin;
-    const selectors = (select_paths ?? []).map((p) => new RegExp(p));
-    const excluders = (exclude_paths ?? []).map((p) => new RegExp(p));
+    // 正则是模型写的字符串，非法模式会当场抛穿 execute。契约要求预期内的失败走 ok:false 回喂，
+    // 让模型看清"哪一条、为什么"再改；抛异常会被循环记成 bug，模型只拿到一句异常文本。
+    const compile = (patterns: readonly string[] | undefined, field: string): RegExp[] | string => {
+      const out: RegExp[] = [];
+      for (const pattern of patterns ?? []) {
+        try {out.push(new RegExp(pattern));}
+        catch {return `Invalid arguments: ${field} 含非法正则 "${pattern.slice(0, 60)}"`;}
+      }
+      return out;
+    };
+    const selectorResult = compile(select_paths, 'select_paths');
+    if (typeof selectorResult === 'string') {return { ok: false, error: selectorResult };}
+    const excluderResult = compile(exclude_paths, 'exclude_paths');
+    if (typeof excluderResult === 'string') {return { ok: false, error: excluderResult };}
+    const selectors = selectorResult;
+    const excluders = excluderResult;
 
     // robots 预检起始页：禁入则整轮不启动（礼貌检查在任何抓取之前）。
     if (this.robotsDefault === 'respect') {
@@ -140,7 +154,7 @@ export class SiteCrawlTool implements Tool {
       return hit;
     };
     const pages: Array<{ url: string; depth: number; body: string }> = [];
-    let skipped = 0; let refused = 0; let failed = 0;
+    let skipped = 0; let refused = 0; let failed = 0; let pacingStop = false;
 
     while (frontier.length > 0 && pages.length < limit && Date.now() < deadline) {
       const item = frontier.shift();
@@ -152,7 +166,17 @@ export class SiteCrawlTool implements Tool {
         // 这一回合接着扫时仍会被拦一下——逐轮局部记录做不到这件事。
         const remembered = this.session.lastHitAt(item.url);
         if (remembered !== undefined && remembered > (lastHitAt.get(itemOrigin) ?? 0)) {lastHitAt.set(itemOrigin, remembered);}
-        await pace(lastHitAt, itemOrigin, Math.max(delay_ms, (pacePolicy?.crawlDelaySec ?? 0) * 1_000));
+        const delayMs = Math.max(delay_ms, (pacePolicy?.crawlDelaySec ?? 0) * 1_000);
+        const wait = (lastHitAt.get(itemOrigin) ?? 0) + delayMs - Date.now();
+        // 站点要求的间隔可能比剩余预算还长（Crawl-delay 是站点写的数，无界）：等齐会破
+        // 自声明挂钟，跳过等待又偷越礼貌——收轮是唯一同时守住两头的答案，且在摘要里如实说明。
+        if (wait > deadline - Date.now()) {
+          // 收轮前把本页放回队列：它还没被消费，既不在"实抓"也不在"失败"，
+          // 不回填的话摘要的"队列剩余"会少算一页，审计与续跑对不上账。
+          frontier.unshift(item);
+          pacingStop = true; break;
+        }
+        if (wait > 0) {await sleep(wait, context.signal);}
       }
 
       let response: Response;
@@ -170,9 +194,17 @@ export class SiteCrawlTool implements Tool {
         failed += 1;
         continue; // 单页失败不终止整轮（错误面在摘要行汇报）
       }
-      if (!response.ok) {failed += 1; continue;}
+      if (!response.ok) {
+        await discardBody(response);
+        failed += 1;
+        continue;
+      }
       const contentType = response.headers.get('content-type') ?? '';
-      if (!contentType.includes('html') && !contentType.includes('text')) {skipped += 1; continue;}
+      if (!contentType.includes('html') && !contentType.includes('text')) {
+        await discardBody(response);   // 跳页不等于丢连接：这里是整轮里最常走的一支
+        skipped += 1;
+        continue;
+      }
 
       const pageRead = await readCappedText(response, MAX_TEXT_BODY);
       if (!pageRead.ok) {skipped += 1; continue;} // 单页超闸门：跳这页，不终止整轮
@@ -217,8 +249,8 @@ export class SiteCrawlTool implements Tool {
     }
     const timedOut = Date.now() >= deadline && frontier.length > 0;
     lines.push('', `—— 摘要：去重/重复 ${skipped}，robots 禁入 ${refused}，失败 ${failed}，`
-      + `队列剩余 ${frontier.length}${timedOut ? '（超时截停）' : ''}。`
-      + (frontier.length > 0 && !timedOut ? '已达页数上限。' : ''));
+      + `队列剩余 ${frontier.length}${timedOut ? '（超时截停）' : pacingStop ? '（站点要求的间隔长于剩余预算，先收轮）' : ''}。`
+      + (frontier.length > 0 && !timedOut && !pacingStop ? '已达页数上限。' : ''));
     return { ok: true, data: lines.join('\n') };
   }
 }
@@ -234,12 +266,4 @@ function expandableLinks($: cheerio.CheerioAPI, baseUrl: string): string[] {
     try {out.push(new URL(href, baseUrl).toString());} catch {/* 相对坏链跳过 */}
   });
   return out;
-}
-
-/** 同域节流：距上次命中不足间隔就等齐。 */
-async function pace(lastHitAt: Map<string, number>, origin: string, delayMs: number): Promise<void> {
-  if (delayMs <= 0) {return;}
-  const last = lastHitAt.get(origin) ?? 0;
-  const wait = last + delayMs - Date.now();
-  if (wait > 0) {await sleep(wait);}
 }

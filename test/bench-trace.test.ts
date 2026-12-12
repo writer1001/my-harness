@@ -9,7 +9,9 @@ import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { exportTraceLines, flattenValue } from '../src/bench/trace-export.js';
+import { exportTraceLines, flattenValue, clip } from '../src/bench/trace-export.js';
+import { pickAnswer } from '../src/bench/run-bench.js';
+import { SUBMIT_CAPS, MAX_TRACE_BYTES } from '../src/bench/contract.js';
 import { collectOutputs, snapshotFiles } from '../src/bench/outputs.js';
 import { redact, secretValues } from '../src/bench/redact.js';
 import { createAssistantMessage, createToolMessage, createUserMessage } from '../src/core/agent-loop/messages.js';
@@ -53,6 +55,41 @@ describe('exportTraceLines', () => {
       expect(typeof toolLine.arguments['tags']).toBe('string');
     }
     for (const line of lines) {expect(hasArray(line), JSON.stringify(line)).toBe(false);}
+  });
+
+  it('arguments 里的长字符串同样受限（回归：file-write 的 content 会把单行撑到几 MB）', () => {
+    const writeCall = createAssistantMessage('', [{
+      id: 'c9', name: 'file-write',
+      arguments: { filename: 'report.md', content: '长'.repeat(9000), tags: ['x'.repeat(300)] },
+    }]);
+    const rows = exportTraceLines([createUserMessage('q'), writeCall, createToolMessage('c9', 'ok', false)], 'q',
+      (t) => t, { resultChars: 200, argChars: 120 });
+    const row = rows.find((line) => line.role === 'tool');
+    expect(row?.role).toBe('tool');
+    if (row?.role !== 'tool') {throw new Error('missing tool row');}
+    const content = row.arguments['content'];
+    const tags = row.arguments['tags'];
+    expect(typeof content).toBe('string');
+    expect(Array.from(String(content)).length).toBeLessThanOrEqual(120);
+    expect(String(content)).toContain('原始长度 9000 字符');
+    expect(String(tags)).toContain('原始长度 300 字符'); // 数组摊平后仍走同一把尺
+    expect(JSON.stringify(rows).length).toBeLessThan(2_000);
+  });
+
+  it('缺省档位的上限来自契约常量，不在测试里重抄数字', () => {
+    const fat = createToolMessage('c1', '字'.repeat(50_000), false);
+    const rows = exportTraceLines([createAssistantMessage('', [{ id: 'c1', name: 'x', arguments: {} }]), fat], 'q');
+    const row = rows.find((line) => line.role === 'tool');
+    expect(row?.role).toBe('tool');
+    if (row?.role === 'tool') {expect(Array.from(row.result).length).toBeLessThanOrEqual(SUBMIT_CAPS.resultChars);}
+    expect(MAX_TRACE_BYTES).toBeGreaterThan(0);
+    // clip 的贴边与越边：恰好等于上限原样返回；越界才加标注，且总长仍不超过上限。
+    expect(clip('字'.repeat(10), 10, '结果已截断，原始长度')).toBe('字'.repeat(10));
+    const clipped = clip('字'.repeat(4_001), SUBMIT_CAPS.resultChars, '结果已截断，原始长度');
+    expect(clipped).toContain('原始长度 4001 字符');
+    expect(Array.from(clipped).length).toBeLessThanOrEqual(SUBMIT_CAPS.resultChars);
+    expect(clip('字'.repeat(11), 0, '结果已截断，原始长度')).toContain('内容未提交');
+    expect(clip('', 0, '结果已截断，原始长度')).toBe('');          // 本来就没内容，不编造截断事实
   });
 
   it('turn 按 user 消息递增', () => {
@@ -206,5 +243,33 @@ describe('collectOutputs', () => {
     await writeFile(join(workdir, 'real.txt'), 'x\n', 'utf8');
     await symlink(join(workdir, 'real.txt'), join(workdir, 'link.txt'));
     expect((await collectOutputs(workdir, before, [])).outputs.map((o) => o.path)).toEqual(['real.txt']);
+  });
+});
+
+describe('pickAnswer', () => {
+  const intent = createAssistantMessage('现在我来把结果写入 answer.txt。', [{ id: 'c1', name: 'file-write', arguments: {} }]);
+  const final = createAssistantMessage('和是 42，已写入 answer.txt。');
+
+  it('正常收敛直接用本轮文本', () => {
+    const stop = { text: '本轮结论', turns: 2, finishReason: 'stop', toolCallsCount: 1 } as const;
+    expect(pickAnswer(stop, [final])).toBe('本轮结论');
+  });
+
+  it('预算到点时不得把带工具调用的意图句当最终答案（回归：交半截话）', () => {
+    const cancelled = { text: '', turns: 3, finishReason: 'cancelled', error: '已取消', toolCallsCount: 2 } as const;
+    const answer = pickAnswer(cancelled, [final, intent]);
+    // 最后一条是意图句时，交出的应当是更早那段真正收束过的结论，而不是半截话。
+    expect(answer).toBe('和是 42，已写入 answer.txt。');
+    // 只剩意图句时交出去但如实标注，不冒充结论。
+    const onlyIntent = pickAnswer(cancelled, [intent]);
+    expect(onlyIntent).toContain('非最终结论');
+    expect(onlyIntent).toContain('answer.txt');
+  });
+
+  it('一句助手话都没有时交失败说明，不交空串', () => {
+    const errored = { text: '', turns: 1, finishReason: 'error', error: '端点不可达', toolCallsCount: 0 } as const;
+    const answer = pickAnswer(errored, [createUserMessage('q')]);
+    expect(answer).toContain('运行未产出答案');
+    expect(answer).toContain('端点不可达');
   });
 });

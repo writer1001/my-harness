@@ -21,8 +21,8 @@
  * 2. **不跨进程持久化**：jar 只在内存，进程重启即失。落盘等于造一份 trace 与缓存之外的第三态，
  *    续跑时"看不见的状态"会让复现失效；游客态重来一次很便宜，不值得换。
  * 3. **不冒充身份**：本模块只接受站点自己下发的 Set-Cookie，不从用户 cookies 文件播种。
- *    将来若接用户登录态，该主机的响应必须禁写磁盘缓存（账户内容不该躺在 .cache 里）——
- *    这条现在没有触发路径，写在 isPrivateCacheAllowed 里等着。
+ *    将来若接用户登录态，该主机的响应必须禁写磁盘缓存（账户内容不该躺在 .cache 里）。
+ *    这条现在没有触发路径，因此不预留空方法：一个恒真且无人调用的闸只会在 review 里被当成已生效。
  *
  * 实例是长生命周期的（随工具实例存活，跨调用复用），这与"工具不得持有每次调用的可变状态"
  * 不冲突：记的是站点侧的性能/身份态，与 RobotsCache、Crawl-delay 登记簿同类，不是某次调用的中间量。
@@ -132,9 +132,8 @@ export class SiteSession {
    */
   shouldWarmUp(url: string, status: number, landedUrl: string): boolean {
     if (!this.enabled) {return false;}
-    if (new URL(url).hostname === 'localhost') {return false;}
-    const host = hostOf(url);
-    if (host === undefined || (this.trails.get(host)?.warmed ?? false)) {return false;}
+    const host = hostOf(url);   // 走安全解析：坏 URL 返回 undefined 即"不预热"，不能在这里抛穿
+    if (host === undefined || host === 'localhost' || (this.trails.get(host)?.warmed ?? false)) {return false;}
     if (status === 432 || status === 401 || status === 403) {return true;}
     if (status >= 300 && status < 400) {return /login|passport|visitor|signin/i.test(landedUrl);}
     return false;
@@ -155,9 +154,6 @@ export class SiteSession {
       return `${u.origin}/`;
     } catch {return undefined;}
   }
-
-  /** 该主机的响应能否写磁盘缓存。见文件头纪律 3——目前没有触发路径，留作接登录态时的闸。 */
-  isCacheAllowed(_url: string): boolean {return true;}
 
   /** 已记 cookie 条数与主机数（诊断与测试用，只给计数不给值）。 */
   get stats(): { cookies: number; hosts: number } {

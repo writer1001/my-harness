@@ -24,6 +24,7 @@ import type { JSONSchema, TokenUsage, Tool, ToolContext, ToolResult } from '../.
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { formatTokens } from '../../../utils/format.js';
 import { parseToolArgs } from '../support/tool-args.js';
+import { aborted } from '../../../utils/abort.js';
 
 /** 一次子代理委托的请求与结果（装配层实现这个契约，工具层只消费它）。 */
 export interface SubagentRequest {
@@ -122,7 +123,7 @@ export class TaskTool implements Tool {
     }
 
     // 父运行被取消时信号已断：这不是子任务的失败，如实回喂并让循环收尾。
-    if (context.signal?.aborted === true) {
+    if (aborted(context.signal)) {
       return { ok: false, error: '子任务已随本轮取消' };
     }
 

@@ -25,8 +25,11 @@ export function safeRelativeFilename(describeText: string) {
  * 这是 Zod 规则之外的第二道核对，防特殊字符把路径解析出目录。
  */
 export function resolveWithin(baseDir: string, filename: string): string | undefined {
-  const target = resolve(baseDir, filename);
-  return target.startsWith(`${baseDir}${sep}`) ? target : undefined;
+  // 基准目录自己也要归一：传相对路径时（"."、"output"）不归一会让下面的前缀比对恒假，
+  // 表现为"所有合法路径都被判越界"——错得彻底反而好查，但这是无谓的坑。
+  const base = resolve(baseDir);
+  const target = resolve(base, filename);
+  return target.startsWith(`${base}${sep}`) ? target : undefined;
 }
 
 /**
@@ -34,9 +37,10 @@ export function resolveWithin(baseDir: string, filename: string): string | undef
  * 文件类工具（write/read/input-read）不得用它：`.` 作为文件名是非法目标。
  */
 export function resolveDirWithin(baseDir: string, dir: string | undefined): string | undefined {
-  if (dir === undefined || dir === '') {return baseDir;}
-  if (resolve(baseDir, dir) === baseDir) {return baseDir;} // 归约后等于根："."、"src/.." 等
-  return resolveWithin(baseDir, dir);
+  const base = resolve(baseDir);
+  if (dir === undefined || dir === '') {return base;}
+  if (resolve(base, dir) === base) {return base;} // 归约后等于根："."、"src/.." 等
+  return resolveWithin(base, dir);
 }
 
 /**

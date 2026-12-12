@@ -201,6 +201,37 @@ describe('MemoryWriteTool', () => {
   });
 });
 
+describe('索引读取的成本与准确性', () => {
+  it('长正文只读头部：标题与 when 照常解析，bytes 是真实字节数而非字符数', async () => {
+    const dir = await root();
+    const store = new MemoryStore({ root: dir, dir: 'memory' });
+    const body = '中文正文，长度远超头部预算。'.repeat(600);   // ~8KB 字符 / 24KB 字节
+    const r = await store.write({ name: 'long', title: '长条目', when: '测长度时', body, mode: 'new' });
+    expect(r.ok).toBe(true);
+    const entries = await store.list();
+    expect(entries).toHaveLength(1);
+    const entry = entries[0];
+    expect(entry?.title).toBe('长条目');
+    expect(entry?.when).toBe('测长度时');
+    const { stat } = await import('node:fs/promises');
+    const size = (await stat(dir + '/memory/long.md')).size;
+    expect(entry?.bytes).toBe(size);
+    expect(size).toBeGreaterThan(body.length);   // UTF-8 中文每字 3 字节：字节数不该被字符数冒充
+  });
+
+  it('连续写入后的条目数来自目录计数而不是全量解析', async () => {
+    const dir = await root();
+    const store = new MemoryStore({ root: dir, dir: 'memory' });
+    for (const name of ['a', 'b', 'c']) {
+      const r = await store.write({ name, title: name, when: 'w', body: '正文', mode: 'new' });
+      expect(r.ok).toBe(true);
+      if (r.ok) {expect(r.entries).toBe(await (async () => (await store.list()).length)());}
+    }
+    const last = await store.write({ name: 'd', title: 'd', when: 'w', body: '正文', mode: 'new' });
+    if (last.ok) {expect(last.entries).toBe(4);}
+  });
+});
+
 describe('装配层注入：记忆索引进系统提示末尾', () => {
   async function config(dir: string, presetDir: string): Promise<ResolvedConfig> {
     return {

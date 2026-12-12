@@ -10,7 +10,8 @@
  * 1. 原始 HTML（块级与行内共用 renderer.html）转义成**可见文本**：面板是审阅器，
  *    标签应当被看见而非被执行；代码围栏内容本就由 marked 转义，语法高亮不受影响。
  * 2. 链接与图片走协议白名单（safeHref）：先剥控制符与空白再判前缀（防 `java\tscript:`
- *    这类拆写），不可信者降级为纯文本/alt——保留信息，丢弃行为。
+ *    这类拆写），并拒掉 `//host` 与 `/\host` 两种协议相对写法；不可信者降级为纯文本/alt
+ *    ——保留信息，丢弃行为。
  * 3. views.layout 的 CSP 兜底：前两道万一漏，也送不出站、加载不进外部脚本。
  */
 import { Marked } from 'marked';
@@ -31,14 +32,25 @@ const UNSAFE_SCHEME = /^(?:javascript|data|vbscript|blob|file|about):/;
 /**
  * 可放进 href/src 的值：http(s)/mailto、页内锚点、站内绝对路径、白名单顶层的相对路径。
  * 返回 undefined 表示不可信，调用方须降级为纯文本（宁缺链接，不留行为）。
+ *
+ * 斜杠开头的写法要再切一刀：`//evil.test` 与 `/\evil.test` 看着像站内路径，实际是**协议相对 URL**
+ * ——WHATWG 解析把反斜杠当斜杠，所以 `/\host` 与 `//host` 等价；控制符在解析前就被删掉，伪装的斜杠开头同样要防。CSP 拦不住用户
+ * 点击后的顶层导航（`navigate-to` 无浏览器支持），所以这条只能在生成时拒掉：面板渲染的是抓来的
+ * 与模型复述的文本，一个伪装成站内路径的外链就是现成的钓鱼入口。
  */
 export function safeHref(raw: string | null | undefined): string | undefined {
   const value = (raw ?? '').trim();
   if (value === '') {return undefined;}
-  if (UNSAFE_SCHEME.test(value.replaceAll(/[\u0000-\u0020]/g, '').toLowerCase())) {return undefined;}
-  if (/^(?:https?:|mailto:)/i.test(value)) {return value;}
-  if (value.startsWith('#') || value.startsWith('/')) {return value;}
-  return /^(?:output|input|docs|profiles)\//.test(value) ? value : undefined;
+  // 判定必须作用在"浏览器真正解析的那串字符"上：URL 解析器会先删掉串内的制表符、换行与回车，
+  // 拿原串判前缀就会漏掉 `/[Tab]/evil.test` 这类写法——我们看见的是站内路径，浏览器看见的是
+  // `//evil.test`。剥完再判，判不过的一律降级，宁可少一个链接。
+  const probe = value.replace(/[\u0000-\u0020\u007f]/g, '').toLowerCase();
+  if (UNSAFE_SCHEME.test(probe)) {return undefined;}
+  if (/^(?:https?:|mailto:)/.test(probe)) {return value;}
+  if (probe.startsWith('#')) {return value;}
+  // 斜杠开头只认"单斜杠 + 非斜杠非反斜杠"：`//h`、`/\h`、`///h` 都会解析成外部主机 h。
+  if (probe.startsWith('/')) {return /^\/(?![/\\])/.test(probe) ? value : undefined;}
+  return /^(?:output|input|docs|profiles)\//.test(probe) ? value : undefined;
 }
 
 /** 面板专用 marked 实例：与终端渲染（utils/markdown 的 markedTerminal）主题与口径互不牵连。 */

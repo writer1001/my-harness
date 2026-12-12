@@ -13,9 +13,10 @@
  * 适配器知道"什么才算拿到了我要的东西"（比如标记里出现某个状态对象），由它决定继续还是升级。
  * 于是自动降级是有依据的，且每一次升级都可解释。
  */
-import { safeFetch } from '../tools/support/safe-fetch.js';
+import { deadlineSignal, safeFetch } from '../tools/support/safe-fetch.js';
 import { MAX_TEXT_BODY, readCappedText } from '../tools/support/safe-body.js';
 import type { SiteSession } from '../tools/support/site-session.js';
+import { aborted } from '../../utils/abort.js';
 
 /** 取回通道，也是成本档：诊断与升级决策都用它标注。 */
 export type FetchChannel = 'http' | 'browser';
@@ -73,8 +74,7 @@ export type ContentPredicate = (content: FetchContent) => boolean;
  * 明确诊断），静默报错比交出那个不合用的结果更难排查。
  *
  * 失败诊断按层级累积（`tried`），让"浏览器也救不了"与"浏览器没试过"这两种情形可区分。
- */
-/**
+ *
  * 逐级结果 = 取回结果 + 走过的通道记录。写成两个分支而不是 extends 联合类型，
  * 是为了让 ok 作为判别字段继续有效（合并成一行会让 .body/.error 全部收窄失败）。
  */
@@ -93,7 +93,7 @@ export async function fetchTiered(
   let lastContent: FetchContent | undefined;
 
   for (const tier of tiers) {
-    if (options.signal?.aborted === true) {
+    if (aborted(options.signal)) {
       return { ok: false, error: '取回已取消', tried, channel: tier.channel };
     }
     const result = await tier.fetch(url, options);
@@ -148,7 +148,7 @@ export class HttpFetcher implements PageFetcher {
           ...(options.referer !== undefined ? { Referer: options.referer } : {}),
           ...options.headers,
         },
-        signal: deadlineOf(timeoutMs, options.signal),
+        signal: deadlineSignal(timeoutMs, options.signal),
       }, {
         ...(this.options.fetchImpl !== undefined ? { fetchImpl: this.options.fetchImpl } : {}),
         ...(this.options.session !== undefined ? { session: this.options.session } : {}),
@@ -173,11 +173,4 @@ export class HttpFetcher implements PageFetcher {
   }
 
   async close(): Promise<void> {/* 无常驻资源 */}
-}
-
-/** 自身超时叠加外层取消；与工具的 deadlineSignal 同语义（此处避免工具层反向依赖）。 */
-function deadlineOf(timeoutMs: number, outer?: AbortSignal): AbortSignal {
-  const inner = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
-  if (inner !== undefined && outer !== undefined) {return AbortSignal.any([inner, outer]);}
-  return inner ?? outer ?? new AbortController().signal;
 }

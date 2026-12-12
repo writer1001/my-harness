@@ -20,9 +20,10 @@ import { parseToolArgs } from '../support/tool-args.js';
 import { proxyHint } from '../../../utils/net-error.js';
 import { FetchPolicyError, deadlineSignal, safeFetch } from '../support/safe-fetch.js';
 import { SiteSession } from '../support/site-session.js';
-import { MAX_TEXT_BODY, readCappedText } from '../support/safe-body.js';
-import { AGENT_UA, RobotsCache } from '../support/robots.js';
+import { MAX_ERROR_DETAIL, MAX_TEXT_BODY, discardBody, readCappedText } from '../support/safe-body.js';
+import { AGENT_UA, DEFAULT_ROBOTS_FETCH_MS, RobotsCache } from '../support/robots.js';
 import { sleep } from '../../../utils/sleep.js';
+import { aborted } from '../../../utils/abort.js';
 import { isCacheableContentType, ResponseCache } from '../../cache/response-cache.js';
 
 /** 参数 schema：url 必填，其余可选带默认。 */
@@ -36,7 +37,8 @@ export const fetchParameters = z.object({
   offset: z.number().int().min(0).default(0).optional()
     .describe('从正文第 N 个字符开始返回（0=从头）；配合 max_chars 分段读长页，不影响本地缓存'),
   /** 可重试的 HTTP 状态码列表，默认空（不重试）。常见值 [429,502,503,504]。 */
-  retry_on: z.array(z.number()).default([]).optional(),
+  retry_on: z.array(z.number().int().min(100).max(599)).max(10).default([]).optional()
+    .describe('可重试的状态码列表（默认空=不重试），常见值 [429,502,503,504]'),
   /** 是否允许命中本地缓存（默认 true）；要拿最新内容传 false。 */
   use_cache: z.boolean().default(true).optional(),
 });
@@ -55,6 +57,11 @@ export interface FetchToolOptions {
   readonly cache?: ResponseCache;    // 文本响应磁盘缓存（装配层注入；未开启则不传）
   readonly maxBodyBytes?: number;    // 响应体体积闸门，默认 MAX_TEXT_BODY；测试用小值验证拒读路径
 }
+
+/** 站点 Crawl-delay 的等待上限：等不起就如实拒绝——睡穿挂钟顶会让自声明说谎，跳过等待是偷越礼貌。 */
+const MAX_CRAWL_DELAY_WAIT_MS = 20_000;
+/** 链外杂项余量：缓存磁盘读写、正文闸门复读、预热的 discardBody。 */
+const CHAIN_MARGIN_MS = 15_000;
 
 export class FetchTool implements Tool {
   readonly name = 'web-fetch';
@@ -82,8 +89,13 @@ export class FetchTool implements Tool {
     this.doFetch = options.fetchImpl ?? fetch;
     this.maxRetries = options.maxRetries ?? 1;
     this.retryDelayMs = options.retryDelayMs ?? 1_000;
-    // 整链截止：所有尝试 + 线性退避 + 读体余量——否则编排层 race 会拿单跳值误杀重试链。
-    this.timeoutMs = this.requestTimeoutMs * (this.maxRetries + 1) + this.retryDelayMs * this.maxRetries + 15_000;
+    // 整链截止必须覆盖**实际最坏链**，否则编排层的 race 会在链子中途把工具误杀。
+    // 请求跳数 = maxRetries + 3：预热那一跳不占重试额度；且触发预热的初请本身也可能是
+    // 慢站答到接近超时才回墙（快慢无法预知，按满时长计）；预热后原请求仍要把 maxRetries 跑完。
+    // 退避是三角和（1s+2s+…）；链子开跑前还有 robots.txt 冷拉一跳与站点要求的礼貌等待。
+    this.timeoutMs = this.requestTimeoutMs * (this.maxRetries + 3)
+      + this.retryDelayMs * (this.maxRetries * (this.maxRetries + 1) / 2)
+      + DEFAULT_ROBOTS_FETCH_MS + MAX_CRAWL_DELAY_WAIT_MS + CHAIN_MARGIN_MS;
     this.robotsDefault = options.robotsDefault ?? 'respect';
     this.allowPrivate = options.allowPrivate ?? false;
     this.viaProxy = options.viaProxy ?? false;
@@ -113,8 +125,14 @@ export class FetchTool implements Tool {
         if (policy.crawlDelaySec !== undefined) {
           const last = this.nextAllowedAt.get(originUrl.origin) ?? 0;
           const now = Date.now();
+          const wait = last - now;
+          // Crawl-delay 是站点写的数，没有上界：无界等待会让上面的最坏链预算形同废纸。
+          // 等得起就睡（取消会提前唤醒）；等不起就如实拒绝——礼貌和挂钟两头都不欠。
+          if (wait > MAX_CRAWL_DELAY_WAIT_MS) {
+            return { ok: false, error: `站点要求抓取间隔 ≥${policy.crawlDelaySec}s，距下次可发已不足本工具 ${MAX_CRAWL_DELAY_WAIT_MS / 1000}s 的等待上限；请稍后重试或换来源` };
+          }
           this.nextAllowedAt.set(originUrl.origin, Math.max(now, last) + policy.crawlDelaySec * 1_000);
-          if (last > now) {await sleep(last - now);}
+          if (wait > 0) {await sleep(wait, context.signal);}
         }
       }
     }
@@ -164,19 +182,20 @@ export class FetchTool implements Tool {
           return { ok: true, data: annotateHit(stale.body, max_chars, offset, '缓存再验证命中(304)') };
         }
 
-        // 状态码在可重试列表里 → 退避后重试；重试耗尽才真正失败。
-        if (retry_on.includes(response.status)) {
-          if (attempt < this.maxRetries) {
+        // 非 2xx：不读体也要把连接还回池里，否则失败的页面会占着连接不放。
+        if (!response.ok) {
+          const detail = `HTTP ${response.status} ${response.statusText}`;
+          const retryable = retry_on.includes(response.status) && attempt < this.maxRetries;
+          if (retryable) {
+            await discardBody(response);
             await sleep(this.retryDelayMs * (attempt + 1)); // 线性退避：1s、2s、3s…
             attempt += 1;
             continue;
           }
-          return { ok: false, error: `HTTP ${response.status} ${response.statusText}` };
-        }
-
-        // 其它非 2xx：不可重试，直接失败。
-        if (!response.ok) {
-          return { ok: false, error: `HTTP ${response.status} ${response.statusText}` };
+          // 重试耗尽：报错前带上服务端说明（限体积），否则模型只知道码、不知道为什么。
+          const why = attempt > 0 ? await excerptBody(response) : '';
+          await discardBody(response);
+          return { ok: false, error: why === '' ? detail : `${detail} · ${why}` };
         }
 
         // 成功：体积闸门下读 body → 按类型提取 → 超长截断 → 返回。
@@ -197,9 +216,7 @@ export class FetchTool implements Tool {
           };
         }
 
-        const truncated = offset > 0
-          ? `[偏移 ${offset}]（总长 ${body.length}）\n` + truncateText(body.slice(offset), max_chars)
-          : truncateText(body, max_chars);
+        const truncated = windowed(body, max_chars, offset);
 
         // 只存文本类 2xx 正文（存提取后的结果，命中时零解析成本）；顺带记下服务器指纹。
         if (cache !== undefined && cacheKey !== undefined) {
@@ -219,6 +236,12 @@ export class FetchTool implements Tool {
         if (error instanceof FetchPolicyError) {
           return { ok: false, error: error.message };
         }
+        // 取消必须先看：它是"我们主动停手"，不是"网络坏了所以退回旧副本"。
+        // 早先没有这一步，Ctrl+C 或预算到点时若本地恰好有旧缓存，本工具会返回 ok:true
+        // 把陈旧内容当成功交出去——取消被伪装成一次成功抓取，模型据此继续答题。
+        if (aborted(context.signal)) {
+          return { ok: false, error: '抓取已取消（用户中断或本轮预算到点），未返回内容' };
+        }
         // 再验证请求失败但本地有旧副本：降级用旧内容（stale 优于无）。
         if (stale !== undefined && cacheKey !== undefined) {
           return { ok: true, data: annotateHit(stale.body, max_chars, offset, '再验证失败，返回本地旧副本') };
@@ -233,7 +256,7 @@ export class FetchTool implements Tool {
             attempt += 1;
             continue;
           }
-          return { ok: false, error: `Network Error: request timed out after ${this.timeoutMs}ms` };
+          return { ok: false, error: `Network Error: request timed out after ${this.requestTimeoutMs}ms per hop (retry chain budget ${this.timeoutMs}ms)` };
         }
 
         return { ok: false, error: `Network Error: ${reason}${hint === undefined ? '' : `（${hint}）`}` };
@@ -256,9 +279,17 @@ export class FetchTool implements Tool {
       }, {
         fetchImpl: this.doFetch, allowPrivate: this.allowPrivate, viaProxy: this.viaProxy, session: this.session,
       });
-      await response.body?.cancel().catch(() => {});
+      await discardBody(response);   // 要的是 jar 里的 cookie，不是正文；丢弃走唯一出口
     } catch {/* 预热失败不阻断：重试原请求后会走正常错误分支 */}
   }
+}
+
+/** 失败响应里的服务端说明：只为让模型看清"为什么被拒"，限体积、失败即空串。 */
+async function excerptBody(response: Response): Promise<string> {
+  const read = await readCappedText(response, MAX_ERROR_DETAIL);
+  if (!read.ok) {return '';}
+  const oneLine = read.text.replace(/\s+/g, ' ').trim();
+  return oneLine === '' ? '' : oneLine.slice(0, 200);
 }
 
 /** 请求头进缓存键前归一：同义头顺不同写法不该拆成多条缓存。 */
@@ -273,10 +304,18 @@ function stableHeaders(headers: Record<string, string> | undefined): string {
 
 /** 命中回喂时标明来源与上限内截断，让模型知道这是旧快照。 */
 function annotateHit(body: string, maxChars: number, offset: number, label: string): string {
-  const windowed = offset > 0 ? `[偏移 ${offset}]（总长 ${body.length}）\n` + truncateText(body.slice(offset), maxChars) : truncateText(body, maxChars);
-  return `[${label}]\n${windowed}`;
+  return `[${label}]\n${windowed(body, maxChars, offset)}`;
 }
 
+/**
+ * 取回窗口的唯一写法：从第 offset 个字符起给 maxChars，并如实标注原文总长。
+ * 正常路径与三种缓存命中都用它——各写一遍迟早漂移成"命中时标注格式不一样"。
+ */
+function windowed(body: string, maxChars: number, offset: number): string {
+  const slice = offset > 0 ? body.slice(offset) : body;
+  const head = offset > 0 ? `[偏移 ${offset}]（总长 ${body.length}）\n` : '';
+  return head + truncateText(slice, maxChars);
+}
 
 /** 判断响应是否应走 HTML 正文提取。 */
 function isHtmlContent(contentType: string, body: string): boolean {

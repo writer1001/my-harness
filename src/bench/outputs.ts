@@ -10,7 +10,7 @@
  */
 import { open, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { TRACE_FILE_NAME } from './contract.js';
+import { MAX_OUTPUT_FILES, TRACE_FILE_NAME } from './contract.js';
 import { redact } from './redact.js';
 
 /** 永不提交的目录段（按名字段命中，任意层级都生效）。 */
@@ -21,7 +21,6 @@ const EXCLUDED_FILES = new Set(['output/manifest.jsonl', TRACE_FILE_NAME]);
 const PREVIEW_BYTES = 4096;
 /** 简介里正文行的最大长度（超出截断）。 */
 const SUMMARY_CHARS = 120;
-const MAX_OUTPUTS = 30;
 
 /** 运行前的快照：相对路径 → mtimeMs。 */
 export type FileSnapshot = ReadonlyMap<string, number>;
@@ -76,7 +75,7 @@ export async function collectOutputs(
     || (after.get(b) ?? 0) - (after.get(a) ?? 0)
     || a.localeCompare(b));
   const outputs: BenchOutput[] = [];
-  for (const rel of fresh.slice(0, MAX_OUTPUTS)) {
+  for (const rel of fresh.slice(0, MAX_OUTPUT_FILES)) {
     outputs.push({ path: rel, content: await summarize(join(workdir, rel), rel, secrets) });
   }
   return { outputs, omitted: fresh.length - outputs.length };

@@ -80,6 +80,29 @@ describe('依赖方向', () => {
   });
 });
 
+describe('响应体处置', () => {
+  it('丢弃只有一个出口：不得出现就地 .body?.cancel()', async () => {
+    const offenders: string[] = [];
+    for (const file of await tsFiles()) {
+      if (file === 'implementations/tools/support/safe-body.ts') {continue;}
+      const source = await readFile(join(SRC, file), 'utf8');
+      if (/\.body\??\.cancel\(/.test(source)) {offenders.push(file);}
+    }
+    expect(offenders, `绕过 discardBody 自行丢弃响应体：\n${offenders.join('\n')}`).toEqual([]);
+  });
+
+  it('用到 safeFetch 的模块必须同时引入一种收尾方式（读光或丢弃）', async () => {
+    const offenders: string[] = [];
+    for (const file of await tsFiles()) {
+      const source = await readFile(join(SRC, file), 'utf8');
+      if (!/safeFetch\(/.test(source) || !/await safeFetch\(|= await safeFetch/.test(source)) {continue;}
+      if (/discardBody|readCappedText|excerptBody/.test(source)) {continue;}
+      offenders.push(file);
+    }
+    expect(offenders, `取回响应却没有收尾手段：\n${offenders.join('\n')}`).toEqual([]);
+  });
+});
+
 describe('输出与配色纪律', () => {
   it('只有 utils/logger 写 stdout/stderr', async () => {
     const offenders: string[] = [];

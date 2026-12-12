@@ -6,6 +6,7 @@
  * 并把"压缩 → 执行 → 落 trace → 同步 todo"这条固定序列收在一处。
  */
 import { createSilentViewer, createTurnViewer, type TurnViewer } from '../cli/turn-view.js';
+import { aborted } from '../utils/abort.js';
 import type { WelcomeInfo } from '../cli/banner.js';
 import type { ResolvedConfig } from '../config/loader.js';
 import { AgentLoop, compactSession, type AgentRunResult } from '../core/agent-loop/index.js';
@@ -338,7 +339,7 @@ export async function runAndRecord(
 ): Promise<AgentRunResult> {
   // ① 上下文压缩（过程之外）；小调用走 summarize 分流路由；已取消则不再烧摘要调用。
   let compactUsage: TokenUsage | undefined;
-  if (runtime.context !== undefined && signal?.aborted !== true) {
+  if (runtime.context !== undefined && !aborted(signal)) {
     const compact = await compactSession(runtime.session, runtime.summarizeLlm, runtime.context);
     compactUsage = compact.usage;
     if (compact.changed && compact.summary !== undefined && compact.keepRecent !== undefined) {

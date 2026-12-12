@@ -23,7 +23,7 @@ export function deadlineSignal(timeoutMs: number, outer?: AbortSignal): AbortSig
   return inner ?? outer ?? new AbortController().signal;
 }
 
-/** 安全策略拒绝（协议、私有地址、重定向环）；与网络错误区分，回喂模型时原样呈现。 */
+/** 安全策略拒绝（协议不在白名单、目标是私有地址、重定向跳数超限）；与网络错误区分，回喂模型时原样呈现。 */
 export class FetchPolicyError extends Error {}
 
 export interface SafeFetchOptions {

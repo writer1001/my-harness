@@ -322,6 +322,8 @@ export function spawnYtDlp(
 
       const onAbort = (): void => { aborted = true; child.kill('SIGKILL'); };
       if (signal !== undefined) {
+        // 就地读而非 utils/abort 的 aborted()：本作用域里那个同名布尔量把助手遮蔽了；
+        // 且此处是首次读取不是 await 后的陈旧读点，不存在收窄陷阱。
         if (signal.aborted) {onAbort();} else {signal.addEventListener('abort', onAbort, { once: true });}
       }
 

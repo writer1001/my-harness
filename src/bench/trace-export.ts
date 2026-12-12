@@ -13,21 +13,30 @@
  */
 import type { Message, ToolCall } from '../types/index.js';
 import { extractText } from '../core/agent-loop/index.js';
+import { SUBMIT_CAPS, type TraceCaps } from './contract.js';
 
 /** 平台轨迹行的两种形状（只写平台文档里出现的字段：这个文件逐行受校，未验证的键就是零分风险）。 */
 export type BenchTraceLine =
   | { readonly seq: number; readonly turn: number; readonly time: number; readonly role: 'user' | 'assistant'; readonly content: string }
   | { readonly seq: number; readonly turn: number; readonly time: number; readonly role: 'tool'; readonly name: string; readonly arguments: Record<string, unknown>; readonly result: string };
 
-/** 数组摊平：任意深度的数组 → JSON 串；对象递归；标量原样。 */
-export function flattenValue(value: unknown, clean: (text: string) => string = (text) => text): unknown {
-  if (Array.isArray(value)) {return JSON.stringify(value.map((item) => flattenValue(item, clean)));}
+/**
+ * 数组摊平 + 参数限长：任意深度数组 → JSON 串（平台明令不得有内嵌数组）；对象递归；
+ * 字符串按 argChars 截断并如实标注原始长度。
+ * 参数侧必须限长：file-write 的 content 是**整份文件正文**，不设闸则轨迹单行可达几 MB——
+ * 那是上传窗口维度的风险，不是美观问题。
+ */
+export function flattenValue(
+  value: unknown, clean: (text: string) => string = (text) => text, argChars = Number.POSITIVE_INFINITY,
+): unknown {
+  if (Array.isArray(value)) {return JSON.stringify(value.map((item) => flattenValue(item, clean, argChars)));}
   if (value !== null && typeof value === 'object') {
     const out: Record<string, unknown> = Object.create(null);
-    for (const [key, inner] of Object.entries(value)) {out[clean(key)] = flattenValue(inner, clean);}
+    for (const [key, inner] of Object.entries(value)) {out[clean(key)] = flattenValue(inner, clean, argChars);}
     return out;
   }
-  return typeof value === 'string' ? clean(value) : value;
+  if (typeof value !== 'string') {return value;}
+  return clip(clean(value), argChars, '参数已截断，原始长度');
 }
 
 /**
@@ -36,7 +45,8 @@ export function flattenValue(value: unknown, clean: (text: string) => string = (
  * 找不到结果的孤儿调用不编行——宁缺毋谎（正常路径下循环必然补全配对，孤儿只可能来自损坏历史）。
  */
 export function exportTraceLines(
-  history: readonly Message[], fallbackUserText: string, clean: (text: string) => string = (text) => text,
+  history: readonly Message[], fallbackUserText: string,
+  clean: (text: string) => string = (text) => text, caps: TraceCaps = SUBMIT_CAPS,
 ): readonly BenchTraceLine[] {
   // tool 结果先按调用 id 建索引：助手消息里的每个调用要拼上对应结果才成行。
   const results = new Map<string, string>();
@@ -65,7 +75,8 @@ export function exportTraceLines(
           if (result === undefined) {continue;}
           lines.push({
             seq: lines.length, turn: Math.max(turn, 1), time, role: 'tool',
-            name: clean(call.name), arguments: flattenValue(call.arguments, clean) as Record<string, unknown>, result: clipResult(clean(result), Array.from(result).length),
+            name: clean(call.name), arguments: flattenValue(call.arguments, clean, caps.argChars) as Record<string, unknown>,
+            result: clip(clean(result), caps.resultChars, '结果已截断，原始长度'),
           });
         }
         break;
@@ -84,11 +95,14 @@ export function exportTraceLines(
   return lines;
 }
 
-/** Cap includes the notice; count Unicode code points without cutting a surrogate pair. */
-function clipResult(result: string, originalLength: number): string {
-  if (result.length <= 4000) {return result;}
-  const chars = Array.from(result);
-  if (chars.length <= 4000) {return result;}
-  const notice = `…（已截断，原始长度 ${originalLength} 字符）`;
-  return chars.slice(0, 4000 - notice.length).join('') + notice;
+/**
+ * 截断并如实标注原始长度（码点数，不受代理对影响）。
+ * max<=0 表示"这一档不要正文"，只留长度事实——收缩到最后一档时轨迹仍在描述发生过什么。
+ */
+export function clip(text: string, max: number, label: string): string {
+  const chars = Array.from(text);
+  if (max <= 0) {return chars.length === 0 ? '' : `…（${label} ${chars.length} 字符，内容未提交）`;}
+  if (chars.length <= max) {return text;}
+  const notice = `…（${label} ${chars.length} 字符）`;
+  return chars.slice(0, Math.max(0, max - Array.from(notice).length)).join('') + notice;
 }

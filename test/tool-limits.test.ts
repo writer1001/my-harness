@@ -41,7 +41,6 @@ function blocker(name: string, cooperative: boolean): Tool {
 const scriptedWithUsage = (turns: Array<{ reply: Message; usage?: { promptTokens: number; completionTokens: number; totalTokens: number } }>) =>
   new ScriptedLLMProvider('t', turns.map((t) => t.reply));
 
-
 /** 带 usage 的一次性 provider：验证"取消轮的已发生用量并入本轮"。 */
 class UsageProvider implements LLMProvider {
   readonly model = 'u';
@@ -284,7 +283,13 @@ describe('读回喂口径补齐', () => {
     const tool = new SearchFileTool({ root: process.cwd() });
     const r = await tool.execute({ query: 'fold', max_results: 2 }, ctx);
     expect(r.ok).toBe(true);
-    if (r.ok) {expect(r.data.split('\n').filter((l) => l !== '').length).toBeLessThanOrEqual(2);}
+    if (r.ok) {
+      // 数的是**命中条数**而不是输出行数：回报末尾可以带省略说明（“已达上限…”），
+      // 那些行以全角括号开头。按总行数断言会把“功能变好了”误判成“参数没生效”。
+      const hits = r.data.split('\n').filter((l) => l !== '' && !l.startsWith('（'));
+      expect(hits.length).toBeLessThanOrEqual(2);
+      expect(hits.length).toBeGreaterThan(0);
+    }
     // 静默剥键会让模型误以为参数生效（A-2 锁定的意图）：顶层未知键必须报错并提示核对参数名。
     const stale = await tool.execute({ query: 'fold', maxResults: 2 }, ctx);
     expect(stale.ok).toBe(false);

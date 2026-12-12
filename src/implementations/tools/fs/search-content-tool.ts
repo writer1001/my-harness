@@ -22,6 +22,7 @@ import { truncateText } from '../../../utils/truncate.js';
 import { withinRootDir } from '../support/path-safety.js';
 import { isSecretPath } from '../support/secret-path.js';
 import { isLikelyBinary, shouldSkipDir } from '../support/scan-ignore.js';
+import { aborted } from '../../../utils/abort.js';
 import { parseToolArgs } from '../support/tool-args.js';
 
 /** 单文件读取上限：超过就当它是数据文件跳过，不参与内容搜索。 */
@@ -53,6 +54,7 @@ interface ScanState {
   skippedLarge: number;
   skippedSecret: number;
   stopped: boolean;
+  cancelled: boolean;
 }
 
 export class SearchContentTool implements Tool {
@@ -71,7 +73,7 @@ export class SearchContentTool implements Tool {
     this.root = resolve(options.root ?? projectRoot());
   }
 
-  async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {
+  async execute(args: unknown, context: ToolContext): Promise<ToolResult> {
     const parsed = parseToolArgs(searchContentParameters, args);
     if (!parsed.ok) {return parsed;}
     const { query, path, case_sensitive: caseSensitive = false, glob, max_results: maxResults = 40 } = parsed.data;
@@ -80,22 +82,26 @@ export class SearchContentTool implements Tool {
     if (!loc.ok) {return loc;}
 
     const needle = caseSensitive ? query : query.toLowerCase();
-    const state: ScanState = { matches: [], scanned: 0, skippedLarge: 0, skippedSecret: 0, stopped: false };
+    const state: ScanState = { matches: [], scanned: 0, skippedLarge: 0, skippedSecret: 0, stopped: false, cancelled: false };
 
     try {
-      await this.walk(loc.target, needle, caseSensitive, glob, maxResults, state);
+      await this.walk(loc.target, needle, caseSensitive, glob, maxResults, state, context.signal);
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : String(error);
       return { ok: false, error: `File Error: ${reason}` };
     }
+    // 取消优先于任何结果：交出一份被截断的命中清单，模型会把它当成完整答案。
+    if (state.cancelled) {return { ok: false, error: '内容搜索已取消（用户中断或本轮预算到点），未返回不完整结果' };}
 
     return { ok: true, data: this.render(state, maxResults, query, glob) };
   }
 
   private async walk(
     dir: string, needle: string, caseSensitive: boolean,
-    glob: string | undefined, maxResults: number, state: ScanState,
+    glob: string | undefined, maxResults: number, state: ScanState, signal?: AbortSignal,
   ): Promise<void> {
+    // 每层核对取消：整仓扫描是这条工具链上最贵的同步 IO，取消后不该继续读下去。
+    if (aborted(signal)) {state.cancelled = true; return;}
     if (state.matches.length >= maxResults || state.scanned >= MAX_SCANNED_FILES) {
       state.stopped = true;
       return;
@@ -106,11 +112,12 @@ export class SearchContentTool implements Tool {
     } catch {return;}   // 无权限或已消失的目录：跳过而不是让整次搜索失败
 
     for (const entry of entries) {
+      if (aborted(signal)) {state.cancelled = true; return;}
       if (state.matches.length >= maxResults || state.scanned >= MAX_SCANNED_FILES) {state.stopped = true; return;}
       const full = join(dir, entry.name);
       if (entry.isDirectory()) {
         if (shouldSkipDir(entry.name)) {continue;}
-        await this.walk(full, needle, caseSensitive, glob, maxResults, state);
+        await this.walk(full, needle, caseSensitive, glob, maxResults, state, signal);
         continue;
       }
       if (!entry.isFile() || isLikelyBinary(entry.name)) {continue;}

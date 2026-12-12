@@ -62,10 +62,12 @@ export class TextToolProtocolProvider implements LLMProvider {
 
     // 缓冲到结束再判定协议：文本通道没有"这是不是调用块"的流式判据，只能事后解析。
     let full = '';
+    let innerEnd: StreamChunk | undefined;
     const passThrough: StreamChunk[] = [];
     for await (const chunk of this.inner.chatStream(attachProtocol(history, tools), stripTools(options))) {
       if (chunk.type === 'text-delta') {full += chunk.delta;}
-      else if (chunk.type !== 'end') {passThrough.push(chunk);}
+      else if (chunk.type === 'end') {innerEnd = chunk;}   // 收尾原因要留住：length=截断，吞掉=假收敛
+      else {passThrough.push(chunk);}
     }
     for (const chunk of passThrough) {yield chunk;}
 
@@ -78,7 +80,9 @@ export class TextToolProtocolProvider implements LLMProvider {
       return;
     }
     if (full !== '') {yield { type: 'text-delta', delta: full };}
-    yield { type: 'end', finishReason: 'stop' };
+    // fail-open 交回原文时沿用后端的收尾原因；只有后端没给才默认 stop。
+    const reason = innerEnd !== undefined && 'finishReason' in innerEnd ? innerEnd.finishReason : undefined;
+    yield { type: 'end', ...(reason !== undefined ? { finishReason: reason } : {}) };
   }
 }
 
@@ -111,13 +115,14 @@ function stripTools(options: ChatOptions): ChatOptions {
  * undefined——fail-open 当最终回答，比替模型瞎猜调用安全。
  */
 export function parseCall(text: string): ToolCall | undefined {
+  // 候选从后往前试：协议要求独占一桶，但模型多话是常态。旧的"只看末围栏"有两个漏——
+  // 先调用后寒暄时末块是散文，真调用被忽略；末围栏 JSON 坏了也不回退，尽管整段裸文本
+  // 本身可能是合法调用。逐个试、第一个成形的胜出，fail-open 语义不变。
   const fenced = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/g)]
     .map((m) => m[1])
     .filter((s): s is string => s !== undefined)
-    .pop();
-  const candidates = fenced !== undefined
-    ? [fenced]
-    : [text.trim()];
+    .reverse();
+  const candidates = [...fenced, text.trim()];
 
   for (const candidate of candidates) {
     let value: unknown;

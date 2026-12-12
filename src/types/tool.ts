@@ -18,41 +18,50 @@
 export interface JSONSchema {
   readonly type?: 'object' | 'array' | 'string' | 'number' | 'integer' | 'boolean' | 'null';
   readonly description?: string;
+
+  /** 当 type 为 object 时，定义对象各属性的子 schema。*/
   readonly properties?: Readonly<Record<string, JSONSchema>>;
+  /** 列出 properties 中必须存在的属性名。缺失任一即校验失败。*/
+  readonly required?: readonly string[];
+  /** 控制 properties 未声明的属性是否合法。*/
+  readonly additionalProperties?: boolean | JSONSchema;
+
+  /** 当 type 为 array 时，定义数组每个元素必须满足的 schema。*/
   readonly items?: JSONSchema;
-  /** `anyOf` / `oneOf` 允许的单个子 schema。 */
+
+  /** 限定值必须是数组中的某一个。*/
+  readonly enum?: readonly (string | number | boolean | null)[];
+  /** 子 schema 数组 */
   readonly anyOf?: readonly JSONSchema[];
   readonly oneOf?: readonly JSONSchema[];
-  readonly required?: readonly string[];
-  readonly enum?: readonly (string | number | boolean | null)[];
+
+  /** 校验器不会自动填充默认值；是否应用默认值取决于使用方。*/
   readonly default?: unknown;
-  readonly additionalProperties?: boolean | JSONSchema;
-  /** 出现在转换后的 Zod 对象上，原样转发。 */
+
+  /** 存放可复用的子 schema 定义，供 $ref 引用，出现在转换后的 Zod 对象上，原样转发。 */
   readonly $defs?: Readonly<Record<string, JSONSchema>>;
 }
 
 /** 与参数一起传递给工具调用的上下文。 */
 export interface ToolContext {
-  //该调用所属对话的标识符。
+  /** 本次调用所属会话的标识符：工具据此把自己的产物关联回对话。 */
   readonly sessionId: string;
   /**
    * 本次调用的取消信号，由编排层组合而成：运行级取消源（Ctrl+C、面板断连、
-   * 将来父任务取消子任务）叠加单次调用的挂钟截止。工具不读它也能被循环兑底
-   * （race 会放弃迟到的执行），但读了就能真正停下网络流与外部进程——能接尽接。
+   * 将来父任务取消子任务）叠加单次调用的挂钟截止。工具不读它也能被循环兜底
+   * （race 会放弃迟到的执行），但读了就能真正停下网络流、外部进程与目录遍历——能接尽接。
+   * 判定走 utils/abort 的 `aborted()`，不要就地读属性（会被类型收窄骗过）。
    * 工具实例跨调用复用，绝不得把这里的信号存成实例字段。
    */
   readonly signal?: AbortSignal;
 }
 
 /**
- * 工具执行的结果。
+ * 工具执行的结果：靠 `ok` 判别的可辨识联合。
  *
- * 通过 `ok` 进行辨识，Agent 循环不中断，让调用方（大模型）须显式处理失败
- * 抛出的异常：
- * - 成功时在 `data` 中携带工具输出
- * - 失败时在 `error` 中携带模型可读的说明
+ * 失败不是异常而是返回值——循环把 `{ ok: false }` 原样回喂给模型，让它自己改道，
+ * 一次工具失败不该终结整轮任务。`error` 因此是写给人和模型读的说明，不是堆栈。
  */
-// 带有泛型和可辨识联合的返回类型，默认 data 为字符串
 export type ToolResult<TData extends string = string> =
   | { readonly ok: true; readonly data: TData }
   | { readonly ok: false; readonly error: string };
@@ -84,6 +93,8 @@ export interface Tool<TData extends string = string> {
    * 强制点在编排层：超时后循环立即回喂超时错误继续运转，不依赖工具自觉；省略则
    * 退回装配注入的全局缺省（config defaults.toolTimeoutMs），两者皆无则无限制运行。
    * 长耗时工具（批量、外部下载器）应显式声明高于缺省值，否则会被全局兜底误杀。
+   * 装配层还可以再压一道上限：`toolTimeoutCapMs` 与本值取小，连这里的显式声明也封顶；
+   * 限时场景（评测一题一进程）下，声明豁免反而会成为吃光整轮预算的那一个。
    */
   readonly timeoutMs?: number;
   /** 使用模型提供的、原始的、不可信的参数执行工具。 */

@@ -67,6 +67,26 @@ describe('mirrorRun', () => {
     expect((await readdir(join(dir, 'artifacts'))).sort()).toEqual(['answer.txt', 'reports']);
   });
 
+  it('并发 20 题的索引不产生半行、不撞名（把"可能有竞态"变成证据）', async () => {
+    const root = await temp();
+    const workdir = await temp();
+    await writeFile(join(workdir, 'answer.txt'), '42\n', 'utf8');
+    const results = await Promise.all(Array.from({ length: 20 }, (_, i) => mirrorRun({
+      root, dir: 'bench-runs', workdir, trace: `{"seq":0,"i":${i}}\n`, block: `b${i}\n`,
+      artifacts: ['answer.txt'], summary: { ...summary, startedAt: `2026-12-11T22:0${i % 6}:00.000Z` },
+    })));
+    expect(new Set(results.map((r) => r.id)).size).toBe(20);
+    const raw = await readFile(join(root, 'bench-runs', 'index.jsonl'), 'utf8');
+    // appendFile 是一次 write()：O_APPEND 的偏移推进与写入在内核里是原子的，短行不会互相穿插。
+    // 这条断言钉的是"确实没穿插"：行数、每行可解析、id 集合三样都得对得上。
+    const lines = raw.split('\n');
+    expect(lines.at(-1)).toBe('');                    // 末尾恰好一个换行
+    const rows = lines.slice(0, -1).map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(rows).toHaveLength(20);
+    expect(new Set(rows.map((r) => r['id']))).toEqual(new Set(results.map((r) => r.id)));
+    expect((await readdir(join(root, 'bench-runs'))).length).toBe(21); // 20 个题目目录 + index.jsonl
+  }, 20_000);
+
   it('越限或读不到的交付物只计数不搬内容，目录本身仍算成功', async () => {
     const root = await temp();
     const workdir = await temp();

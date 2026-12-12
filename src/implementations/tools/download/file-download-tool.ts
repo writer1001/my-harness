@@ -19,9 +19,11 @@ import { findExistingDownload, appendManifest } from '../support/manifest.js';
 import { classifyKind, planOutputPath, sanitizeJob } from '../support/output-layout.js';
 import { safeRelativeFilename, withinRoot } from '../support/path-safety.js';
 import { FetchPolicyError, deadlineSignal, safeFetch } from '../support/safe-fetch.js';
+import { discardBody } from '../support/safe-body.js';
 import { AGENT_UA, RobotsCache } from '../support/robots.js';
 import { formatBytes } from '../../../utils/format.js';
 import { parseToolArgs } from '../support/tool-args.js';
+import { aborted } from '../../../utils/abort.js';
 
 /** 复用命中的回报前缀：bulk-fetch 据此结构化归类，不再靠文案子串搜索（跨文件契约同处定义）。 */
 export const REUSE_NOTICE_PREFIX = '已下过，复用现有文件';
@@ -123,15 +125,24 @@ export class FileDownloadTool implements Tool {
     }
 
     if (!response.ok) {
+      await discardBody(response);
       return { ok: false, error: `HTTP ${response.status} ${response.statusText}` };
     }
     const contentType = response.headers.get('content-type') ?? '';
     if (contentType.includes('text/html')) {
+      await discardBody(response);
       return {
         ok: false,
         error: 'URL 返回的是 HTML 页面而非文件直链。网页正文用 web-fetch；'
              + '媒体资源需从页面/接口中找到真实直链（或用 media-download）再下载。',
       };
+    }
+    // 服务端已声明体积超限就别再收流了：省下一次必然被丢弃的传输（声明可缺省或谎报，
+    // 所以这只是优化，真正的闸门仍是下面的逐块计数）。
+    const declared = Number(response.headers.get('content-length') ?? '');
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await discardBody(response);
+      return { ok: false, error: `文件声明体积 ${formatBytes(declared)} 超过上限 ${max_mb}MB，未开始下载` };
     }
     if (response.body === null) {
       return { ok: false, error: '响应体为空，无可下载内容' };
@@ -154,7 +165,7 @@ export class FileDownloadTool implements Tool {
         if (done) {break;}
         if (value === undefined) {continue;}
         // 运行级取消：中断流读并清半成品——与超限中断走同一套善后。
-        if (context.signal?.aborted === true) {
+        if (aborted(context.signal)) {
           await reader.cancel().catch(() => {});
           await handle.close();
           handle = undefined;

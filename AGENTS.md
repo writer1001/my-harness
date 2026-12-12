@@ -113,7 +113,9 @@ could bypass it.
 - `verbatimModuleSyntax` is on, so type-only imports must use `import type`.
 - Strict flags are on: index access yields `T | undefined`, optional properties are set by
   conditional spread rather than assigned `undefined`, overrides are explicit, caught values are
-  `unknown`.
+  `unknown`, every code path returns (`noImplicitReturns` — an implicit `undefined` from a switch
+  that gained a new case is how a page ends up printing the literal word), and switch cases do not
+  fall through.
 - Avoid the non-null assertion; prefer control-flow narrowing.
 - Switch a closed union on its discriminant and end with a default or an assertion.
 - Files end with exactly one trailing newline.
@@ -141,12 +143,38 @@ could bypass it.
   run ends — orphan calls would poison replay. Timeout and cancellation texts carry no clock or
   random values, so fold determinism and byte-identical replays hold for them too. Long-running
   tools may declare `Tool.timeoutMs`, which overrides the config fallback, including when set to
-  zero (unlimited). A run may clamp even that declaration with `toolTimeoutCapMs`, and a run with a
+  zero (unlimited). A declaration must cover the chain it budgets: every request hop — including a
+  warm-up hop that does not consume a retry slot and the slow first request that triggered it —
+  summed (triangular) backoff sleeps, rule fetches ahead of the work, and any politeness wait;
+  such waits must be bounded, cancellation-aware, and refused when longer than the bound — never
+  slept through the declaration, never skipped in favour of speed. A run may clamp even that declaration with `toolTimeoutCapMs`, and a run with a
   finite horizon supplies `remainingWorkMs`: a tool deadline never exceeds the time left, and a call
   cut short by that horizon is reported as cancellation rather than as an ordinary tool failure.
   Whichever race is won, the facts stay true — a call that returned keeps its real result, and the
   horizon stops the *next* turn, so call/result pairing and byte-identical replay still hold.
+- Ask "did cancellation happen" through `utils/abort.js`, never by reading `signal.aborted` inline: the
+  checker narrows that to permanently-false past an await, which is exactly how a cancel check
+  becomes dead code; this repo hit it three times before the single helper existed.
+- Long local scans (recursive file search) are cooperative with cancellation for the same reason
+  network tools are: they are the slowest thing a cancelled turn can still be doing. A traversal
+  tool also needs its own entry cap and its own `timeoutMs`, because the result-count limit does not
+  bound the case that costs the most — finding nothing.
 - Cache and manifest failures degrade to diagnostics and never abort the primary operation.
+- A fetched response is either consumed or discarded, never abandoned. The body is a connection held
+  out of the pool, so an unread, uncancelled response leaks a socket per skipped page — invisible on
+  one fetch, fatal across a crawl. `discardBody` is the single discard point and the failure branches
+  of every fetching tool must reach it; `test/response-body.test.ts` asserts the behaviour and
+  `test/architecture.test.ts` guards the shape (no ad-hoc `.body?.cancel()`, and any module that calls
+  `safeFetch` also imports a way to finish the body).
+- A tool whose work is synchronous CPU (binary document parsing, large scans) must cap its input at
+  the entry point, because no deadline or abort can interrupt it once it starts — the event loop is
+  the only place those signals get delivered. Gate before the work begins (size, page range, an
+  explicit opt-in to pay the cost), and make the refusal name the cheaper path; a runtime budget is
+  not a substitute for this.
+- A projection sent to an external validator is sized by that validator's limits, not by what the
+  local record can hold. Truncate fields with an honest note about the original length and shrink a
+  whole projection level by level when it overflows — never drop rows, never reorder, never silently
+  omit. The local copy keeps the generous version; the two audiences have different constraints.
 - Any tool that touches the filesystem takes its base directory from the mount context
   (`MountContext.root`, injectable via `buildRuntime({ root })`) rather than calling
   `projectRoot()` itself. A plugin-style tool that resolves its own root silently writes into the

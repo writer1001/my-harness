@@ -34,6 +34,17 @@ describe('isPrivateHost', () => {
     expect(isPrivateHost('2001:0000:0808:0808:fefd:fcbc:8000:1')).toBe(false);  // 服务端与客户端（1.2.3.4）均公网
   });
 
+  it('NAT64 前缀拆回 v4 再判（回归：首组非零，"头部全零"那类判据永远碰不到它）', () => {
+    // 64:ff9b::/96 把 v4 原样放在末两段：不拆就等于让 127.0.0.1 穿着公网外壳过关。
+    expect(isPrivateHost('64:ff9b::127.0.0.1')).toBe(true);
+    expect(isPrivateHost('[64:ff9b::127.0.0.1]')).toBe(true);
+    expect(isPrivateHost('64:ff9b::7f00:1')).toBe(true);            // 同一地址的十六进制段写法
+    expect(isPrivateHost('64:ff9b::0a01:0203')).toBe(true);         // 藏 10.1.2.3
+    expect(isPrivateHost('64:ff9b::c0a8:1')).toBe(true);            // 藏 192.168.0.1
+    expect(isPrivateHost('64:ff9b::808:808')).toBe(false);          // 藏 8.8.8.8，继续放行
+    expect(isPrivateHost('64:ff9b:1::127.0.0.1')).toBe(false);      // 非标准前缀（第 3–4 组非零）不误伤
+  });
+
   it('补拦 CGNAT 与 this-host 段；zone 编号不影响链路局部判定', () => {
     expect(isPrivateHost('100.64.0.1')).toBe(true);        // 运营商级 NAT，云元数据常在此
     expect(isPrivateHost('100.127.255.255')).toBe(true);
@@ -113,7 +124,7 @@ describe('走代理时的判定退化（实测现场：污染 DNS 把 youtube/go
   });
 
   it('字面量一层不动：代理开着也拦得住回环/内网/元数据地址与换皮写法', async () => {
-    for (const host of ['127.0.0.1', 'localhost', 'api.localhost', '169.254.169.254', '192.168.1.1', '10.0.0.1', '[::ffff:127.0.0.1]', '[::1]']) {
+    for (const host of ['127.0.0.1', 'localhost', 'api.localhost', '169.254.169.254', '192.168.1.1', '10.0.0.1', '[::ffff:127.0.0.1]', '[::1]', '[64:ff9b::127.0.0.1]']) {
       expect(await isPrivateTarget(host, { viaProxy: true, ...poisoned }), host).toBe(true);
     }
   });

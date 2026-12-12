@@ -17,6 +17,19 @@ import { parseJsonc } from '../utils/jsonc.js';
 import { projectRoot } from '../utils/project-root.js';
 import type { CacheConfig, RobotsPolicyMode } from '../types/index.js';
 
+/** 人类单位与运行期单位的换算基数（配置写小时/兆，运行态用毫秒/字节）。 */
+export const HOUR_MS = 3_600_000;
+export const MB_BYTES = 1024 * 1024;
+
+/**
+ * 配置里的缓存块用人能写的单位，运行态用可直接算的单位。换算公式只住这一处：
+ * 装载层正向换算，面板设置页读写两个方向都要用，两处各写各的迟早漂移成"界面显示 6 小时、实际 6 毫秒"。
+ */
+export const hoursToMs = (hours: number): number => Math.round(hours * HOUR_MS);
+export const msToHours = (ms: number): number => Math.round(ms / (HOUR_MS / 10)) / 10;
+export const mbToBytes = (mb: number): number => mb * MB_BYTES;
+export const bytesToMb = (bytes: number): number => bytes / MB_BYTES;
+
 export interface ResolvedLLMProvider {
   readonly type: string;
   readonly baseUrl: string;
@@ -106,9 +119,9 @@ export async function loadConfig(
   // 缓存默认开启（省略整块即如此）：同一会话里反复抓同页很常见，命中即省时间也省额度。
   const cache = {
     enabled: fromFile.cache?.enabled ?? true,
-    ttlMs: Math.round((fromFile.cache?.ttlHours ?? 6) * 3_600_000),
+    ttlMs: hoursToMs(fromFile.cache?.ttlHours ?? 6),
     maxEntries: fromFile.cache?.maxEntries ?? 500,
-    maxBytes: (fromFile.cache?.maxMb ?? 64) * 1024 * 1024,
+    maxBytes: mbToBytes(fromFile.cache?.maxMb ?? 64),
     dir: resolve(projectRoot(), fromFile.cache?.dir ?? '.cache/web'),
   };
 

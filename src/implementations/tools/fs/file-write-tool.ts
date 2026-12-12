@@ -24,7 +24,7 @@ export const fileWriteParameters = z.object({
 export type FileWriteToolArgs = z.infer<typeof fileWriteParameters>;
 
 export interface FileWriteToolOptions {
-  readonly root?: string; // 项目根，默认 process.cwd()
+  readonly root?: string; // 项目根，缺省取 projectRoot()（不是 cwd：装配层靠注入 root 隔离每题/每测的落点）
 }
 
 export class FileWriteTool implements Tool {

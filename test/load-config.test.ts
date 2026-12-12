@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { loadConfig, defaultConfigCandidates } from '../src/config/loader.js';
+import { loadConfig, defaultConfigCandidates, hoursToMs, mbToBytes, msToHours, bytesToMb } from '../src/config/loader.js';
 import { createLLMProvider } from '../src/implementations/llm/index.js';
 
 const created: string[] = [];
@@ -178,6 +178,19 @@ describe('loadConfig', () => {
     expect(tuned.bench).toEqual({
       profile: 'bench', model: 'm-x', budgetMs: 60_000, toolCapMs: 5_000, supportsTools: false, supportsVision: true, providerIndex: 0, finalizeReserveMs: 30_000, persist: true, persistDir: 'bench-runs',
     });
+  });
+
+  it('缓存单位换算的四个函数互为逆运算，且装载结果与它们一致', async () => {
+    // 装载层与面板设置页共用这组函数：这里钉住换算本身，面板就无从漂移。
+    expect(hoursToMs(6)).toBe(21_600_000);
+    expect(mbToBytes(64)).toBe(64 * 1024 * 1024);
+    expect(msToHours(hoursToMs(6))).toBe(6);
+    expect(bytesToMb(mbToBytes(64))).toBe(64);
+    // 0.1 小时的展示粒度不该把非整小时抹平成 0
+    expect(msToHours(hoursToMs(0.5))).toBe(0.5);
+    const loaded = await loadConfig(await writeConfig({ ...FULL, cache: { enabled: true, ttlHours: 3, maxMb: 8, maxEntries: 5, dir: '.cache/x' } }));
+    expect(loaded.cache.ttlMs).toBe(hoursToMs(3));
+    expect(loaded.cache.maxBytes).toBe(mbToBytes(8));
   });
 
   it('defaultConfigCandidates：工作目录优先、仓根兜底、同址去重', () => {

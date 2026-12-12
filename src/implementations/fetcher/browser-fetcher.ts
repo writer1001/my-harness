@@ -16,7 +16,7 @@ import { proxyActiveFromEnv } from '../../utils/net-error.js';
 import {
   BLOCKED_FOR_TEXT, browserContextOptions, browserLaunchOptions, decideRoute,
 } from '../tools/support/browser-launch.js';
-import { DESKTOP_CHROME_UA, type FetchOptions, type FetchResult, type PageFetcher } from './fetcher.js';
+import { type FetchOptions, type FetchResult, type PageFetcher } from './fetcher.js';
 
 export interface BrowserFetcherOptions {
   readonly allowPrivate?: boolean;
@@ -110,6 +110,3 @@ export class BrowserFetcher implements PageFetcher {
     return fresh;
   }
 }
-
-/** 供适配器拼请求头：与 HTTP 通道用同一个 UA，避免两条通道的指纹不一致。 */
-export const BROWSER_UA = DESKTOP_CHROME_UA;

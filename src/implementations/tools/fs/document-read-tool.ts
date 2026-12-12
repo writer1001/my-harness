@@ -12,11 +12,13 @@
  * 已知边界：扫描件的"文字"是图片，从文档结构里提不出文本，如实返回提示；
  * 老式 .doc 不支持，需要先转成 docx。
  */
+import { stat } from 'node:fs/promises';
 import { extname, resolve } from 'node:path';
 import { z } from 'zod';
 import { extractText } from 'unpdf';
 import { extractRawText } from 'mammoth';
 import type { JSONSchema, Tool, ToolContext, ToolResult } from '../../../types/index.js';
+import { formatBytes } from '../../../utils/format.js';
 import { truncateText } from '../../../utils/truncate.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { projectRoot } from '../../../utils/project-root.js';
@@ -39,9 +41,13 @@ export const documentReadParameters = z.object({
 
 export type DocumentReadToolArgs = z.infer<typeof documentReadParameters>;
 
+/** 整本解析（不带页码范围）的缺省体积门槛（兆）：同步 CPU 活，超线即在限时环境里打断不了。 */
+const DEFAULT_FULL_PARSE_MB = 8;
+
 export interface DocumentReadToolOptions {
   readonly root?: string;
-  readonly maxFileMb?: number; // 预检上限：解析需整读进内存，不设防则巨型"文档"直接撞死进程，默认 50
+  readonly maxFileMb?: number;      // 预检上限：解析需整读进内存，不设防则巨型"文档"直接撞死进程，默认 50
+  readonly fullParseMb?: number;    // 未指定页码范围时的整本解析上限，默认 8；设 0 等于关掉这道门槛
 }
 
 export class DocumentReadTool implements Tool {
@@ -54,10 +60,12 @@ export class DocumentReadTool implements Tool {
 
   private readonly root: string;
   private readonly maxFileBytes: number;
+  private readonly fullParseBytes: number;
 
   constructor(options: DocumentReadToolOptions = {}) {
     this.root = resolve(options.root ?? projectRoot());
     this.maxFileBytes = (options.maxFileMb ?? 50) * 1024 * 1024;
+    this.fullParseBytes = (options.fullParseMb ?? DEFAULT_FULL_PARSE_MB) * 1024 * 1024;
   }
 
   async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {
@@ -82,6 +90,20 @@ export class DocumentReadTool implements Tool {
     }
 
     // 先 stat 预检再读：解析整读进内存，不对体积设防则巨型"文档"直接撞死进程。
+    //
+    // 再加一道**解析前**的门槛：PDF 抽取是同步 CPU 活（JS 单线程里谁也打断不了它），运行级
+    // 取消与挂钟截止都要等事件循环空出来才生效。所以只能在这里拦——超过门槛且模型没指定
+    // 页码范围（即"整本都要"）时拒绝一次，并把分页出路讲清楚：让模型改成分段读，而不是
+    // 让它把限时环境耗死在一个人质式的解析调用上。
+    const info = await stat(loc.target).catch(() => undefined);
+    if (info !== undefined && ext === '.pdf' && page_from === undefined && page_to === undefined
+      && this.fullParseBytes > 0 && info.size > this.fullParseBytes) {
+      return {
+        ok: false,
+        error: `File Error: ${formatBytes(info.size)} 的 PDF 未指定页码范围，拒绝整本解析（同步解析不可中断）。`
+          + '先用 file-info 看页数，再带 page_from/page_to 分段读',
+      };
+    }
     const capped = await readCapped(loc.target, this.maxFileBytes, '解析');
     if (!capped.ok) {return capped;}
 

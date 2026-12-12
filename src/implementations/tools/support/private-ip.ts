@@ -9,7 +9,8 @@
  * 100.64/10、0/8）；IPv6 拦回环、未指定、链路局部与唯一本地段。IPv6 必须**展开成组再判**而不是
  * 看字符串前缀：`::ffff:127.0.0.1` 这类内嵌 IPv4 的写法（点分、十六进制段、全展开三种形式）
  * 前缀看起来是公网，实际连的就是回环——换皮绕过曾在评审中被点名。隧道封装同样拆回 v4 再判：
- * 6to4 把 v4 编在第二三段，Teredo 的服务端地址在第三四段、客户端地址取反存在第五六段。
+ * 6to4 把 v4 编在第二三段，Teredo 的服务端地址在第三四段、客户端地址取反存在第五六段，
+ * NAT64 的 64:ff9b::/96 把 v4 放在末两段（前缀非零，与"头部全零"那类判据互斥，必须单列）。
  * 仍未覆盖的是域名重绑的二次解析窗口，见架构文档技术债。
  *
  * 已知局限：仍是"解析一次、判一次"。判定与真正建连之间域名可以再解析（rebinding 窗口），
@@ -39,23 +40,24 @@ function isReservedV4(host: string): boolean {
 }
 
 /**
- * 把 IPv6 字面量展开成 8 个 16 位组。支持 `::` 压缩、末尾混合点分 IPv4
- * （`::ffff:127.0.0.1` 与 `::127.0.0.1`）与 zone 编号之外的标准写法；非法形式返回 undefined
- * （交 DNS 或 fetch 报错，不猜）。
+ * 把 IPv6 字面量展开成 8 个 16 位组：末尾的点分 IPv4 先归一成两个十六进制段，再按 `::`
+ * 压缩展开。一套逻辑覆盖 `::ffff:127.0.0.1`、`::127.0.0.1`、`64:ff9b::127.0.0.1` 与全展开写法。
+ * 非法形式返回 undefined（交 DNS 或 fetch 报错，不猜）。
  */
 function v6Groups(host: string): readonly number[] | undefined {
-  let head = host;
-  const tail: number[] = [];
-  const mixed = /(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(head);
+  let text = host;
+  // 末尾的点分 IPv4 先换成等值的两个十六进制段：`64:ff9b::127.0.0.1` 变成 `64:ff9b::7f00:1`。
+  // 这样 "::" 的展开只有一套逻辑，不必为"点分紧跟 ::"再开一个剥尾冒号的特例——
+  // 那个特例正是漏判 NAT64 的原因（`64:ff9b::` 剥掉一个冒号成 `64:ff9b:`，整串判不出）。
+  const mixed = /(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(text);
   if (mixed !== null) {
     const octets = (mixed[1] ?? '').split('.').map(Number);
     if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {return undefined;}
     const [o0, o1, o2, o3] = octets;
     if (o0 === undefined || o1 === undefined || o2 === undefined || o3 === undefined) {return undefined;}
-    tail.push((o0 << 8) | o1, (o2 << 8) | o3);
-    head = head.slice(0, mixed.index);          // 剩下列分隔符的冒号
-    if (head.endsWith(':')) {head = head.slice(0, -1);}
-    if (head === ':') {head = '::';}           // `::` + 点分：剥掉分隔符后剩下的正是压缩记号
+    const hi = ((o0 << 8) | o1).toString(16);
+    const lo = ((o2 << 8) | o3).toString(16);
+    text = `${text.slice(0, mixed.index)}${hi}:${lo}`;
   }
   const parse = (segment: string): number[] | undefined => {
     if (segment === '') {return [];}
@@ -66,18 +68,16 @@ function v6Groups(host: string): readonly number[] | undefined {
     }
     return out;
   };
-  const splits = head.split('::');
+  const splits = text.split('::');
   if (splits.length > 2) {return undefined;}
   const front = parse(splits[0] ?? '');
   if (front === undefined) {return undefined;}
-  if (splits.length === 1) {
-    return front.length + tail.length === 8 ? [...front, ...tail] : undefined;
-  }
+  if (splits.length === 1) {return front.length === 8 ? front : undefined;}
   const back = parse(splits[1] ?? '');
   if (back === undefined) {return undefined;}
-  const fill = 8 - front.length - back.length - tail.length;
+  const fill = 8 - front.length - back.length;
   if (fill < 0) {return undefined;}
-  return [...front, ...new Array<number>(fill).fill(0), ...back, ...tail];
+  return [...front, ...new Array<number>(fill).fill(0), ...back];
 }
 
 /**
@@ -86,19 +86,32 @@ function v6Groups(host: string): readonly number[] | undefined {
  * 客户端地址**按位取反**存在第五六段——两个都得拆，否则攻击者挑哪段藏内网就绕哪段。
  * 任何一个拆出的 v4 落在保留段即判私有——宁可误拦隧道合法用户，不可漏过换皮回环。
  */
-function embeddedV4s(groups: readonly number[]): readonly string[] {
+function* embeddedV4s(groups: readonly number[]): Generator<string> {
   const g = (i: number): number => groups[i] ?? 0;
   const dotted = (hi: number, lo: number): string => `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
   const headZero = (upto: number): boolean => groups.slice(0, upto).every((x) => x === 0);
-  const out: string[] = [];
-  if (headZero(5) && g(5) === 0xffff) {out.push(dotted(g(6), g(7)));}          // ::ffff:x:x 映射
-  else if (headZero(5) && g(5) === 0 && (g(6) !== 0 || g(7) !== 0)) {out.push(dotted(g(6), g(7)));} // ::x 兼容
-  if (g(0) === 0x2002) {out.push(dotted(g(1), g(2)));}                         // 6to4
-  if (g(0) === 0x2001 && g(1) === 0) {                                         // Teredo
-    out.push(dotted(g(2), g(3)));                                              // 服务端
-    out.push(dotted(~g(4) & 0xffff, ~g(5) & 0xffff));                          // 客户端（存反）
+  // NAT64 标准前缀 64:ff9b::/96（RFC 6052）：前 96 位固定、末 32 位是 v4 原样。
+  // 它首组非零，"头部全零"那一类判据永远碰不到它——漏判等于把 127.0.0.1 藏进公网壳里。
+  if (g(0) === 0x0064 && g(1) === 0xff9b && groups.slice(2, 6).every((x) => x === 0)) {
+    yield dotted(g(6), g(7));
   }
-  return out;
+  if (headZero(5) && g(5) === 0xffff) {yield dotted(g(6), g(7));}              // ::ffff:x:x 映射
+  else if (headZero(5) && g(5) === 0 && (g(6) !== 0 || g(7) !== 0)) {yield dotted(g(6), g(7));} // ::x 兼容
+  if (g(0) === 0x2002) {yield dotted(g(1), g(2));}                             // 6to4
+  if (g(0) === 0x2001 && g(1) === 0) {                                         // Teredo
+    yield dotted(g(2), g(3));                                                  // 服务端
+    yield dotted(~g(4) & 0xffff, ~g(5) & 0xffff);                              // 客户端（存反）
+  }
+}
+
+/**
+ * IPv6 字面量的私有性：先看 v6 自身的保留段（纯位运算，最便宜），再逐个看拆出的内嵌 v4。
+ * 顺序配合惰性生成器，公网地址一次判定都不多花。
+ */
+function isPrivateV6(groups: readonly number[]): boolean {
+  if (isReservedV6(groups)) {return true;}
+  for (const embedded of embeddedV4s(groups)) {if (isReservedV4(embedded)) {return true;}}
+  return false;
 }
 
 /** IPv6 自身的保留段：回环 ::1、未指定 ::、链路局部 fe80::/10、唯一本地 fc00::/7。 */
@@ -116,8 +129,7 @@ export function isPrivateHost(hostname: string): boolean {
   if (host.includes(':')) {
     const groups = v6Groups(host);
     if (groups === undefined) {return false;}
-    const embedded = embeddedV4s(groups);
-    return embedded.some(isReservedV4) || isReservedV6(groups);
+    return isPrivateV6(groups);
   }
   return host === 'localhost' || host.endsWith('.localhost') || isReservedV4(host);
 }

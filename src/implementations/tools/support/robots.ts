@@ -114,6 +114,12 @@ export function parseRobots(text: string, userAgent: string = AGENT_UA): RobotsP
 }
 
 /**
+ * robots.txt 冷拉一跳的上限。这个值被 web-fetch 的自声明挂钟计入（两处共用常量，
+ * 防止一侧改动把另一侧的预算算成谎）。
+ */
+export const DEFAULT_ROBOTS_FETCH_MS = 5_000;
+
+/**
  * 按 origin 缓存 robots 策略。fetchImpl 注入便于离线测试；allowPrivate 透自宿主工具。
  * robots 探测也是网络请求：私址且不放行时在发包前就被策略拒绝，拿礼貌检查当 SSRF 探针的
  * 路子同样堵死；正文还过体积闸门，超限按"拉不到"处理。
@@ -129,7 +135,7 @@ export class RobotsCache {
   constructor(options: { fetchImpl?: typeof fetch; ttlMs?: number; timeoutMs?: number; allowPrivate?: boolean; viaProxy?: boolean } = {}) {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.ttlMs = options.ttlMs ?? 30 * 60_000;
-    this.timeoutMs = options.timeoutMs ?? 5_000;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_ROBOTS_FETCH_MS;
     this.allowPrivate = options.allowPrivate ?? false;
     this.viaProxy = options.viaProxy ?? false;
   }

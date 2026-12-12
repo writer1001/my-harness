@@ -15,14 +15,16 @@ import { applyEdits, modify } from 'jsonc-parser';
 import { formatToolLabel, type TurnViewer } from '../cli/turn-view.js';
 import { buildRuntime, runAndRecord } from '../app/runtime.js';
 import { parseJsonc } from '../utils/jsonc.js';
-import type { ResolvedConfig } from '../config/loader.js';
+import { bytesToMb, hoursToMs, mbToBytes, msToHours, HOUR_MS, type ResolvedConfig } from '../config/loader.js';
 import { ResponseCache } from '../implementations/cache/index.js';
 import { DocumentReadTool } from '../implementations/tools/fs/document-read-tool.js';
 import { withinRoot } from '../implementations/tools/support/path-safety.js';
 import { readManifest, type ManifestEntry } from '../implementations/tools/support/manifest.js';
-import { listTraces, readTraceFile, readTodos } from '../trace/reader.js';
+import { latestTitle, listTraces, readTraceFile, readTodos, resolveTracePath } from '../trace/reader.js';
 import { TraceRecorder, type TraceRunRecord } from '../trace/recorder.js';
 import { cleanTitle, TITLE_MAX_WIDTH } from '../app/title.js';
+import { extractText } from '../core/agent-loop/index.js';
+import { mergeUsage } from '../utils/usage.js';
 import { displayWidth } from '../utils/display.js';
 import { renderMarkdown } from './sanitize.js';
 import type { CacheConfig, LLMProvider, Message, TokenUsage } from '../types/index.js';
@@ -53,12 +55,6 @@ export interface SessionSummary {
   /** 子代理会话的父 id：列表里标记来源并可回跳（非子会话缺席）。 */
   readonly parentSession?: string;
 }
-
-const addUsageOpt = (a: TokenUsage | undefined, b: TokenUsage | undefined): TokenUsage | undefined => {
-  if (a === undefined) {return b;}
-  if (b === undefined) {return a;}
-  return { promptTokens: a.promptTokens + b.promptTokens, completionTokens: a.completionTokens + b.completionTokens, totalTokens: a.totalTokens + b.totalTokens };
-};
 
 /** 分页/筛选的统一参数与结果（全走 query 参数，无 JS 也能翻页筛选）。 */
 export interface PageQuery {
@@ -95,7 +91,7 @@ export async function querySessions(
     let toolCalls = 0;
     let profile = '';
     for (const run of runs) {
-      usage = addUsageOpt(usage, run.usage);
+      usage = mergeUsage(usage, run.usage);
       turns += run.turns;
       toolCalls += run.toolCallsCount ?? 0;
       profile = run.profileName;
@@ -130,7 +126,7 @@ function matchesQuery(summary: SessionSummary, runs: readonly TraceRunRecord[], 
   for (const run of runs) {
     if (run.input.toLowerCase().includes(needle)) {return true;}
     for (const message of run.messages) {
-      if (message.role === 'assistant' && textOf(message).toLowerCase().includes(needle)) {return true;}
+      if (message.role === 'assistant' && extractText(message).toLowerCase().includes(needle)) {return true;}
     }
   }
   return false;
@@ -164,13 +160,15 @@ export interface Timeline {
 export async function timeline(ctx: PanelContext, sessionId: string): Promise<Timeline | null> {
   const records = await readTraceFileSafe(ctx, sessionId);
   if (records === null) {return null;}
-  let title = sessionId;
+  // 标题规则（最后一条 meta 生效）住在 trace/reader，面板不再重述一遍
+  const title = latestTitle(records) ?? sessionId;
   const items: TimelineItem[] = [];
   let index = 0;                      // 全部 run messages 摊平后的全局下标（懒加载定位键）
-  const pending = new Map<string, { name: string; label: string }>();
+  // callId → 药丸对象本身：结果回来原地回填，省掉"回头扫 items 找那条 assistant"的二次查找
+  const pending = new Map<string, ToolPill>();
   let foldedSet = new Set<string>();
   for (const record of records) {
-    if (record.type === 'meta') {title = record.title; continue;}
+    if (record.type === 'meta') {continue;}
     if (record.type === 'compact') {items.push({ kind: 'compact', summary: record.summary, keepRecent: record.keepRecent}); continue;}
     foldedSet = new Set(record.folded ?? []);
     items.push({
@@ -181,14 +179,18 @@ export async function timeline(ctx: PanelContext, sessionId: string): Promise<Ti
     for (const message of record.messages) {
       const at = index;
       index += 1;
-      if (message.role === 'user') {items.push({ kind: 'user', index: at, text: textOf(message) }); continue;}
+      if (message.role === 'user') {items.push({ kind: 'user', index: at, text: extractText(message) }); continue;}
       if (message.role === 'assistant') {
         const pills: ToolPill[] = [];
         for (const call of message.toolCalls ?? []) {
-          pending.set(call.id, { name: call.name, label: formatToolLabel(call.name, call.arguments) });
-          pills.push({ callId: call.id, name: call.name, label: pending.get(call.id)?.label ?? '', toolIndex: -1, bytes: 0, folded: foldedSet.has(call.id) });
+          const pill: ToolPill = {
+            callId: call.id, name: call.name, label: formatToolLabel(call.name, call.arguments),
+            toolIndex: -1, bytes: 0, folded: foldedSet.has(call.id),
+          };
+          pending.set(call.id, pill);
+          pills.push(pill);
         }
-        const text = textOf(message);
+        const text = extractText(message);
         items.push({
           kind: 'assistant', index: at,
           ...(text !== '' ? { html: renderMarkdown(text) } : {}),
@@ -197,21 +199,14 @@ export async function timeline(ctx: PanelContext, sessionId: string): Promise<Ti
         continue;
       }
       if (message.role === 'system') { continue; }
-      // tool：回填到最近一条含该 call 的 assistant 药丸
+      // tool：回填到发起它的那条 assistant 药丸（pending 里存的就是对象本身，O(1) 定位）
       const callId = message.toolCallId ?? '';
-      const meta = pending.get(callId);
+      const pill = pending.get(callId);
       const part = message.content.find((p) => p.type === 'tool_result');
       const bytes = part?.type === 'tool_result' ? part.content.length : 0;
-      if (meta !== undefined) {
-        for (let i = items.length - 1; i >= 0; i -= 1) {
-          const item = items[i];
-          if (item?.kind !== 'assistant') {continue;}
-          const pill = item.pills.find((p) => p.callId === callId);
-          if (pill === undefined) {continue;}
-          pill.toolIndex = at;
-          pill.bytes = bytes;
-          break;
-        }
+      if (pill !== undefined) {
+        pill.toolIndex = at;
+        pill.bytes = bytes;
       } else {
         // 找不到调用记录（旧 trace/异常）：独立展示，避免内容凭空消失
         items.push({ kind: 'fold-note', index: at, text: part?.type === 'tool_result' ? part.content.slice(0, 40) : '', label: 'tool', bytes });
@@ -223,7 +218,7 @@ export async function timeline(ctx: PanelContext, sessionId: string): Promise<Ti
 
 async function readTraceFileSafe(ctx: PanelContext, sessionId: string) {
   try {
-    return await readTraceFile(join(ctx.traceDir, `${sessionId}.jsonl`));
+    return await readTraceFile(resolveTracePath(sessionId, ctx.traceDir));
   } catch {
     return null;
   }
@@ -241,7 +236,7 @@ export async function messageSegment(
     for (const message of record.messages) {
       if (cursor === index) {
         const part = message.content.find((p) => p.type === 'tool_result');
-        const raw = part?.type === 'tool_result' ? part.content : textOf(message);
+        const raw = part?.type === 'tool_result' ? part.content : extractText(message);
         const text = head > 0 ? raw.slice(0, head) : raw;
         return { text, total: raw.length, truncated: text.length < raw.length, role: message.role };
       }
@@ -249,13 +244,6 @@ export async function messageSegment(
     }
   }
   return null;
-}
-
-function textOf(message: Message): string {
-  return message.content
-    .filter((part) => part.type === 'text')
-    .map((part) => part.type === 'text' ? part.text : '')
-    .join('');
 }
 
 // —— 会话操作（与 CLI 等价）——
@@ -270,7 +258,7 @@ export async function renameSession(ctx: PanelContext, sessionId: string, rawTit
 
 export async function removeSession(ctx: PanelContext, sessionId: string): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
-    await stat(join(ctx.traceDir, `${sessionId}.jsonl`));
+    await stat(resolveTracePath(sessionId, ctx.traceDir));
   } catch {
     return { ok: false, error: '会话不存在' };
   }
@@ -281,13 +269,14 @@ export async function removeSession(ctx: PanelContext, sessionId: string): Promi
 // —— 产物账本 ——
 
 export interface FileRow extends ManifestEntry {
-  readonly exists: boolean;
   readonly viewer: 'image' | 'audio' | 'video' | 'pdf' | 'text' | 'docx' | 'other';
   /** 来源会话的已解析标题（无 meta 时退而显示 uuid）；旧账本行无 session 字段则缺省。 */
   readonly sessionTitle?: string;
 }
 
 const DOCX_EXT = new Set(['.docx', '.doc']);
+/** 文本预览上限：整份读进内存再渲染，不设防则点开一个几十兆日志会把面板拖死。 */
+const TEXT_PREVIEW_MAX_BYTES = 1024 * 1024;
 
 /**
  * 产物查询：job/kind/via/session/关键词筛 + 分页（新记在前）。
@@ -306,7 +295,7 @@ export async function queryFiles(
     const info = gate.ok ? await stat(gate.target).catch(() => undefined) : undefined;
     if (info === undefined || !info.isFile()) {continue;}
     all.push({
-      ...entry, exists: true, viewer: viewerOf(entry.path, entry.contentType),
+      ...entry, viewer: viewerOf(entry.path, entry.contentType),
       ...(entry.session !== undefined ? { sessionTitle: titles.get(entry.session) ?? entry.session } : {}),
     });
   }
@@ -428,8 +417,10 @@ export async function serveFile(
   };
   let start = 0;
   let end = info.size - 1;
-  const range = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader ?? '');
-  if (rangeHeader !== undefined && range !== null) {
+  // 两侧全空的 `bytes=-` 不是合法区间：当成"没有 Range"发整份，而不是发一个覆盖全文件的 206。
+  let range = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader ?? '');
+  if (range !== null && range[1] === '' && range[2] === '') {range = null;}
+  if (range !== null) {
     const rawStart = Number.parseInt(range[1] ?? '', 10);
     const rawEnd = Number.parseInt(range[2] ?? '', 10);
     if (Number.isFinite(rawStart) && range[1] !== '') {start = rawStart;}
@@ -451,7 +442,10 @@ function streamText(text: string): NodeJS.ReadableStream {
 
 const MIME = new Map<string, string>([
   ['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'], ['.gif', 'image/gif'],
+  // 这张表与 viewerOf 的扩展名清单必须同一口径：viewer 说是 image 而这里没 MIME，
+  // 响应就退化成 octet-stream，浏览器直接下载而不是在产物页里显示。
   ['.webp', 'image/webp'], ['.svg', 'image/svg+xml'], ['.ico', 'image/x-icon'],
+  ['.bmp', 'image/bmp'], ['.avif', 'image/avif'],
   ['.mp3', 'audio/mpeg'], ['.wav', 'audio/wav'], ['.flac', 'audio/flac'], ['.m4a', 'audio/mp4'],
   ['.ogg', 'audio/ogg'], ['.oga', 'audio/ogg'], ['.opus', 'audio/ogg'], ['.aac', 'audio/aac'],
   ['.mp4', 'video/mp4'], ['.webm', 'video/webm'], ['.mkv', 'video/x-matroska'], ['.mov', 'video/quicktime'], ['.avi', 'video/x-msvideo'],
@@ -475,7 +469,7 @@ export async function docPreview(ctx: PanelContext, relPath: string): Promise<{ 
   return result.ok ? { ok: true, text: result.data } : { ok: false, text: result.error };
 }
 
-/** 文本/MD 文件查看（同样过白名单）：md 经网页 marked 渲染，其余纯文本。上限 1MB 防手滑。 */
+/** 文本/MD 文件查看（同样过白名单）：md 经网页 marked 渲染，其余纯文本。 */
 export async function fileText(
   ctx: PanelContext, relPath: string,
 ): Promise<{ ok: true; kind: 'md' | 'text'; html?: string; text?: string } | { ok: false; reason: 'forbidden' | 'missing' | 'toolong' }> {
@@ -484,7 +478,7 @@ export async function fileText(
   const target = gate.target;
   const info = await stat(target).catch(() => undefined);
   if (info === undefined || !info.isFile()) {return { ok: false, reason: 'missing' };}
-  if (info.size > 1_048_576) {return { ok: false, reason: 'toolong' };}
+  if (info.size > TEXT_PREVIEW_MAX_BYTES) {return { ok: false, reason: 'toolong' };}
   const raw = await readFile(target, 'utf8');
   if (extname(relPath).toLowerCase() === '.md') {
     return { ok: true, kind: 'md', html: renderMarkdown(raw) };
@@ -505,7 +499,7 @@ export interface CacheRow {
 
 /** 缓存"时间点"筛选窗口：写入时刻距现在多久以内（比"新鲜/过期"的状态筛更贴近意图）。 */
 const SINCE_MS: Readonly<Record<string, number>> = {
-  '1h': 3_600_000, '6h': 6 * 3_600_000, '24h': 24 * 3_600_000, '7d': 7 * 24 * 3_600_000,
+  '1h': HOUR_MS, '6h': 6 * HOUR_MS, '24h': 24 * HOUR_MS, '7d': 7 * 24 * HOUR_MS,
 };
 
 export async function queryCache(ctx: PanelContext, query: PageQuery & { since?: string | undefined }): Promise<Paged<CacheRow>> {
@@ -520,9 +514,6 @@ export async function queryCache(ctx: PanelContext, query: PageQuery & { since?:
   return paginate(matched, query, 25);
 }
 
-export async function cacheRows(ctx: PanelContext): Promise<readonly CacheRow[]> {
-  return new ResponseCache(ctx.cache).list();
-}
 export async function cacheEntry(ctx: PanelContext, key: string) {
   return new ResponseCache(ctx.cache).raw(key);
 }
@@ -552,11 +543,7 @@ export async function todoRows(ctx: PanelContext): Promise<readonly TodoRow[]> {
     const todos = await readTodos(ctx.traceDir, sessionId) ?? [];
     if (todos.length === 0) {continue;} // 不变式：空清单不落盘；历史残留的 `[]` 文件直接跳过
     const records = await readTraceFileSafe(ctx, sessionId);
-    let title = sessionId;
-    for (const record of records ?? []) {
-      if (record.type === 'meta') {title = record.title;}
-    }
-    out.push({ sessionId, title, todos });
+    out.push({ sessionId, title: latestTitle(records ?? []) ?? sessionId, todos });
   }
   return out;
 }
@@ -631,9 +618,9 @@ export function recomputeCacheConfig(base: CacheConfig, v: Record<string, string
   return {
     ...base,
     ...(v['enabled'] !== undefined ? { enabled: v['enabled'] === true || v['enabled'] === 'true' } : {}),
-    ...(v['ttlHours'] !== undefined ? { ttlMs: Math.round(Number(v['ttlHours']) * 3_600_000) } : {}),
+    ...(v['ttlHours'] !== undefined ? { ttlMs: hoursToMs(Number(v['ttlHours'])) } : {}),
     ...(v['maxEntries'] !== undefined ? { maxEntries: Number(v['maxEntries']) } : {}),
-    ...(v['maxMb'] !== undefined ? { maxBytes: Number(v['maxMb']) * 1024 * 1024 } : {}),
+    ...(v['maxMb'] !== undefined ? { maxBytes: mbToBytes(Number(v['maxMb'])) } : {}),
   };
 }
 
@@ -657,8 +644,13 @@ export interface ConfigView {
   readonly traceDir: string;
 }
 
-function maskKey(key: string): string {
-  return key === '' ? '（未配）' : `••••${key.slice(-4)}`;
+/**
+ * 密钥只露末四位，且只在密钥本身长到"露出来不构成泄漏"时露（导出供单测钉住这条边界）。
+ * 原先无条件 slice(-4)：一把 4 字符的 key 会被显示成 "••••abcd"，即全文明文。
+ */
+export function maskKey(key: string): string {
+  if (key === '') {return '（未配）';}
+  return key.length > 8 ? `••••${key.slice(-4)}` : '••••';
 }
 
 /** 原文件值优先、缺字段回退已解析配置——设置页展示的即"当前生效"。 */
@@ -707,9 +699,9 @@ export async function configView(ctx: PanelContext): Promise<ConfigView> {
     network: { proxy: typeof rn['proxy'] === 'string' ? rn['proxy'] : ctx.config.networkProxy ?? '' },
     cache: {
       enabled: typeof rc['enabled'] === 'boolean' ? rc['enabled'] : ctx.cache.enabled,
-      ttlHours: num(rc['ttlHours'], Math.round(ctx.cache.ttlMs / 360_000) / 10),
+      ttlHours: num(rc['ttlHours'], msToHours(ctx.cache.ttlMs)),
       maxEntries: num(rc['maxEntries'], ctx.cache.maxEntries),
-      maxMb: num(rc['maxMb'], Math.round(ctx.cache.maxBytes / 1024 / 1024)),
+      maxMb: num(rc['maxMb'], bytesToMb(ctx.cache.maxBytes)),
       dir: typeof rc['dir'] === 'string' ? rc['dir'] : ctx.cache.dir,
     },
     profile: typeof raw['profile'] === 'string' ? raw['profile'] : ctx.config.profile,

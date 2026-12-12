@@ -118,51 +118,57 @@ export class GeminiProvider implements LLMProvider {
     let slots = 0;
     let lastUsage: TokenUsage | undefined;
 
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) {break;}
-      if (value === undefined) {continue;}
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
+    // 同上：finishReason 分支的 return 与消费方掐断都会把尾部字节留在流上，
+    // 任何退出路径都要把这条流处理干净，不读完就得 cancel，否则连接不回池。
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {break;}
+        if (value === undefined) {continue;}
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
 
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('data:')) {continue;}
-        const payload = trimmed.slice('data:'.length).trim();
-        if (payload === '' || payload === '[DONE]') {continue;}
-        let raw: unknown;
-        try {raw = JSON.parse(payload);} catch {continue;}
-        const parsed = responseSchema.safeParse(raw);
-        if (!parsed.success) {continue;}
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) {continue;}
+          const payload = trimmed.slice('data:'.length).trim();
+          if (payload === '' || payload === '[DONE]') {continue;}
+          let raw: unknown;
+          try {raw = JSON.parse(payload);} catch {continue;}
+          const parsed = responseSchema.safeParse(raw);
+          if (!parsed.success) {continue;}
 
-        const candidate = parsed.data.candidates?.[0];
-        for (const part of candidate?.content?.parts ?? []) {
-          if (part.text !== undefined && part.text !== '') {
-            yield { type: 'text-delta', delta: part.text };
+          const candidate = parsed.data.candidates?.[0];
+          for (const part of candidate?.content?.parts ?? []) {
+            if (part.text !== undefined && part.text !== '') {
+              yield { type: 'text-delta', delta: part.text };
+            }
+            if (part.functionCall !== undefined) {
+              // Gemini 的函数调用不分片增量：一次给全 args，整段序列化后按一槽发出。
+              yield {
+                type: 'tool-call-delta', index: slots,
+                id: part.functionCall.id ?? randomUUID(),
+                ...(part.functionCall.name !== undefined ? { name: part.functionCall.name } : {}),
+                argumentsDelta: JSON.stringify(part.functionCall.args ?? {}),
+              };
+              slots += 1;
+            }
           }
-          if (part.functionCall !== undefined) {
-            // Gemini 的函数调用不分片增量：一次给全 args，整段序列化后按一槽发出。
-            yield {
-              type: 'tool-call-delta', index: slots,
-              id: part.functionCall.id ?? randomUUID(),
-              ...(part.functionCall.name !== undefined ? { name: part.functionCall.name } : {}),
-              argumentsDelta: JSON.stringify(part.functionCall.args ?? {}),
-            };
-            slots += 1;
+          if (parsed.data.usageMetadata !== undefined) {lastUsage = toUsage(parsed.data.usageMetadata);}
+          const finish = candidate?.finishReason;
+          if (finish !== undefined && finish !== '') {
+            if (lastUsage !== undefined) {yield { type: 'usage', usage: lastUsage };}
+            // 有调用时以调用语义收尾；STOP 且无调用才是收敛。发完即退，不再补第二个 end。
+            yield { type: 'end', finishReason: slots > 0 ? 'tool_calls' : mapFinishReason(finish) };
+            return;
           }
-        }
-        if (parsed.data.usageMetadata !== undefined) {lastUsage = toUsage(parsed.data.usageMetadata);}
-        const finish = candidate?.finishReason;
-        if (finish !== undefined && finish !== '') {
-          if (lastUsage !== undefined) {yield { type: 'usage', usage: lastUsage };}
-          // 有调用时以调用语义收尾；STOP 且无调用才是收敛。发完即退，不再补第二个 end。
-          yield { type: 'end', finishReason: slots > 0 ? 'tool_calls' : mapFinishReason(finish) };
-          return;
         }
       }
+      yield { type: 'end' };
+    } finally {
+      await reader.cancel().catch(() => {/* 流已随 done 结束，再取消是无操作 */});
     }
-    yield { type: 'end' };
   }
 
   private async post(method: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {

@@ -28,6 +28,29 @@ afterAll(async () => {
   await new Promise<void>((r) => server.close(() => r()));
 });
 
+// 第二个源：Crawl-delay 远超 web-fetch 的等待上限，专测"等不起→拒绝"而不会真睡。
+let slowServer: http.Server;
+let slowOrigin: string;
+const slowPageHits: string[] = [];
+
+beforeAll(async () => {
+  slowServer = http.createServer((req, res) => {
+    res.setHeader('content-type', req.url === '/robots.txt' ? 'text/plain' : 'text/html');
+    if (req.url === '/robots.txt') {
+      res.end('User-agent: *\nCrawl-delay: 30\n');
+      return;
+    }
+    slowPageHits.push(req.url ?? '?');
+    res.end('<html><body><p>SLOW</p></body></html>');
+  });
+  await new Promise<void>((r) => slowServer.listen(0, '127.0.0.1', r));
+  slowOrigin = `http://127.0.0.1:${(slowServer.address() as AddressInfo).port}`;
+});
+
+afterAll(async () => {
+  await new Promise<void>((r) => slowServer.close(() => r()));
+});
+
 describe('FetchTool × robots.txt（本地服务器集成）', () => {
   it('respect：被 Disallow 的路径拒绝，未禁路径放行', async () => {
     const tool = new FetchTool({ robotsDefault: 'respect', allowPrivate: true });
@@ -64,5 +87,16 @@ describe('FetchTool × robots.txt（本地服务器集成）', () => {
     await tool.execute({ url: `${origin}/b` }, ctx);
     const after = robotsHits.filter((u) => u === '/robots.txt').length;
     expect(after - before).toBe(1); // 第二页直接吃缓存，严格 1 次
+  }, 30_000);
+
+  it('Crawl-delay 超过等待上限：如实拒绝而不睡穿，内容页零请求（自声明挂钟不说谎）', async () => {
+    slowPageHits.length = 0;
+    const tool = new FetchTool({ robotsDefault: 'respect', allowPrivate: true });
+    const first = await tool.execute({ url: `${slowOrigin}/a` }, ctx);
+    expect(first.ok).toBe(true);   // 首次没有历史命中，直接放行
+    const second = await tool.execute({ url: `${slowOrigin}/b` }, ctx);
+    expect(second.ok).toBe(false); // 站点要 30s，工具只肯等 20s：拒绝而非睡穿挂钟顶
+    if (!second.ok) {expect(second.error).toContain('等待上限');}
+    expect(slowPageHits).toEqual(['/a']); // 第二发根本没出本地网络栈
   }, 30_000);
 });

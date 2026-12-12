@@ -16,6 +16,7 @@ import { TraceRecorder } from '../trace/recorder.js';
 import { displayWidth, padDisplay } from '../utils/display.js';
 import { renderMarkdown } from '../utils/markdown.js';
 import { cleanTitle, TITLE_MAX_WIDTH } from '../app/title.js';
+import { extractText } from '../core/agent-loop/index.js';
 import { stdoutStyle, writeAnswer, writeError } from '../utils/logger.js';
 
 type TraceParse = Extract<CliParseResult, { type: 'trace' }>;
@@ -162,21 +163,13 @@ export function formatRecords(records: readonly TraceRecord[]): string {
 
 function extractUserInput(messages: readonly Message[]): string {
   const user = messages.find((m) => m.role === 'user');
-  return user !== undefined ? textOf(user) : '';
+  return user !== undefined ? extractText(user).trim() : '';
 }
 
 function extractFinalReply(messages: readonly Message[]): string {
   const assistants = messages.filter((m) => m.role === 'assistant');
   const last = assistants[assistants.length - 1];
-  return last !== undefined ? textOf(last) : '';
-}
-
-function textOf(message: Message): string {
-  return message.content
-    .filter((part) => part.type === 'text')
-    .map((part) => part.text)
-    .join('')
-    .trim();
+  return last !== undefined ? extractText(last).trim() : '';
 }
 
 function formatMinute(iso: string): string {

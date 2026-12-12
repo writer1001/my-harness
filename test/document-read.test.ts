@@ -161,6 +161,31 @@ describe('DocumentReadTool（document-read）', () => {
     if (!result.ok) {expect(result.error).toContain('扫描件');}
   });
 
+  it('超过整本解析门槛且未指定页码时拒绝（同步解析不可中断）', async () => {
+    const root = await tempRoot();
+    // 用多页构造一份"超过门槛"的合法 PDF：门槛设得极小即可，不必造真巨型文件。
+    // 页文本必须 ASCII：Helvetica 的单字节编码装不下汉字，写中文会让断言变成编码测试。
+    const pdf = buildMinimalPdf(Array.from({ length: 30 }, (_, i) => `page ${i + 1} body text`));
+    await writeFile(join(root, 'big.pdf'), pdf);
+    const tool = new DocumentReadTool({ root, fullParseMb: 0.00001 });
+
+    const bare = await tool.execute({ filename: 'big.pdf' }, ctx);
+    expect(bare.ok).toBe(false);
+    if (!bare.ok) {
+      expect(bare.error).toContain('拒绝整本解析');
+      expect(bare.error).toContain('page_from'); // 报错必须给出路，否则模型只会原样重试
+    }
+
+    // 指定页码范围即视为知情选择：同一文件放行，且内容确实取到了。
+    const paged = await tool.execute({ filename: 'big.pdf', page_from: 1, page_to: 2 }, ctx);
+    expect(paged.ok).toBe(true);
+    if (paged.ok) {expect(paged.data).toContain('page 1 body text');}
+
+    // 门槛设为 0 表示关掉这道闸（自用场景显式担责）。
+    const off = new DocumentReadTool({ root, fullParseMb: 0 });
+    expect((await off.execute({ filename: 'big.pdf' }, ctx)).ok).toBe(true);
+  });
+
   it('超过 maxFileMb 预检拒绝读入（D3）', async () => {
     const root = await tempRoot();
     await writeFile(join(root, 'fat.pdf'), buildMinimalPdf(['Hi']));

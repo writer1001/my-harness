@@ -24,10 +24,11 @@ import { extractText, type AgentRunResult } from '../core/agent-loop/index.js';
 import type { ImageUrlPart, Message, MessageContent } from '../types/index.js';
 import { diag, writeAnswerSync, writeError } from '../utils/logger.js';
 import { projectRoot } from '../utils/project-root.js';
+import { aborted } from '../utils/abort.js';
 import { exportTraceLines } from './trace-export.js';
 import { collectOutputs, snapshotFiles } from './outputs.js';
 import { redact, secretValues } from './redact.js';
-import { RESULT_OPEN, RESULT_CLOSE, TRACE_FILE_NAME } from './contract.js';
+import { RESULT_OPEN, RESULT_CLOSE, TRACE_FILE_NAME, MAX_TRACE_BYTES, CAP_LEVELS, SUBMIT_CAPS, MIRROR_CAPS, type TraceCaps } from './contract.js';
 import { mirrorRun } from './mirror.js';
 
 /** parse-args 的 bench 分支交下来的任务书。 */
@@ -142,8 +143,10 @@ export async function runBench(request: BenchRequest): Promise<void> {
 
     const history = run.runtime.session.getHistory();
     const tracePath = join(workdir, TRACE_FILE_NAME);
-    const trace = exportTraceLines(history, request.text, clean).map((line) => JSON.stringify(line)).join('\n') + '\n';
+    // 交卷体按预算收缩字段，本地镜像留宽松档：平台受上传窗口约束，复盘不受。
+    const trace = renderTrace(history, request.text, clean, CAP_LEVELS, MAX_TRACE_BYTES, '交卷');
     await writeFile(tracePath, trace, 'utf8'); // 写完即关（writeFile 自带关闭）
+    const mirrorTrace = renderTrace(history, request.text, clean, [MIRROR_CAPS], Number.POSITIVE_INFINITY, '镜像');
 
     const { outputs, omitted } = await collectOutputs(workdir, before, secrets, request.text);
     const answer = clean(pickAnswer(run.result, history)
@@ -154,7 +157,7 @@ export async function runBench(request: BenchRequest): Promise<void> {
     const block = `${RESULT_OPEN}\n${json}\n${RESULT_CLOSE}`;
 
     if (bench.persist) {
-      await mirrorOrFail({ cfg, startedAt, started, run, host, model, clean, workdir, outputs, omitted, trace, block, runDeadline });
+      await mirrorOrFail({ cfg, startedAt, started, run, host, model, clean, workdir, outputs, omitted, trace: mirrorTrace, block, runDeadline });
     }
 
     writeAnswerSync(block);
@@ -226,7 +229,7 @@ async function resolveModel(
   cfg: ResolvedConfig, request: BenchRequest, fallback: string, signal: AbortSignal, clean: (text: string) => string,
 ): Promise<string> {
   if (cfg.bench.model !== undefined) {return cfg.bench.model;}
-  if (signal.aborted) {return fallback;}
+  if (aborted(signal)) {return fallback;}
   const probe = await probeModels({ baseUrl: request.baseUrl, apiKey: request.key, signal });
   const first = probe.names?.[0];
   if (first !== undefined) {
@@ -239,19 +242,53 @@ async function resolveModel(
 }
 
 /**
- * answer 取"最后一段有内容的助手话"：预算到点取消时 result.text 为空，但历史里
- * 可能已有阶段性结论——部分交付优于空串。全空时交一句实话而不是空字符串：
- * 空 answer 与"运行失败：原因"判分同为零，后者至少让人能审计这一题死在哪。
+ * answer 取"最后一段收束的助手话"。
+ *
+ * 不能简单倒着找第一段有内容的话：预算到点时最后那条几乎总是**带工具调用的意图句**
+ * （"现在我来生成 answer.txt"），把它当最终答案交上去，等于用半截话冒充结论。
+ * 判据用结构事实而不是措辞猜测——带 toolCalls 的助手消息是"我打算做"，不带的才是"我做完了"。
+ * 只剩意图句时交出去但如实标注；一句都没有时交失败说明（空 answer 与"失败：原因"判分同为零，
+ * 后者至少让人能审计这一题死在哪）。
  */
-function pickAnswer(result: AgentRunResult, history: readonly Message[]): string {
-  if (result.text !== '') {return result.text;}
+export function pickAnswer(result: AgentRunResult, history: readonly Message[]): string {
+  if (result.finishReason === 'stop' && result.text !== '') {return result.text;}
+  let intentFallback = '';
   for (const message of [...history].reverse()) {
     if (message.role !== 'assistant') {continue;}
     const text = extractText(message).trim();
-    if (text !== '') {return text;}
+    if (text === '') {continue;}
+    if (message.toolCalls === undefined || message.toolCalls.length === 0) {return text;}
+    // 倒着找的第一条往往是意图句（"现在我来生成文件"）：它只作兜底，继续往前找真正收束过的那条。
+    if (intentFallback === '') {intentFallback = text;}
   }
+  if (intentFallback !== '') {return `（本轮未收束，以下为中止前的过程叙述，非最终结论）\n${intentFallback}`;}
   const reason = result.error !== undefined ? `：${result.error.slice(0, 200)}` : '';
   return `运行未产出答案（${result.finishReason}${reason}）`;
+}
+
+/**
+ * 按体积预算渲染轨迹：从宽松档起逐级收缩字段长度，直到总量落进预算。
+ * 收缩而不删行——平台要求 seq 从 0 连续、至少一行，丢行或跳号直接判 output_error。
+ */
+function renderTrace(
+  history: readonly Message[], fallbackText: string, clean: (text: string) => string,
+  levels: readonly TraceCaps[], budget: number, label: string,
+): string {
+  const render = (caps: TraceCaps): string => exportTraceLines(history, fallbackText, clean, caps)
+    .map((line) => JSON.stringify(line)).join('\n') + '\n';
+  let body = render(levels[0] ?? SUBMIT_CAPS);
+  for (const [index, caps] of levels.entries()) {
+    body = render(caps);
+    if (Buffer.byteLength(body, 'utf8') <= budget) {
+      if (index > 0) {diag('bench', `${label}轨迹超出预算，已收缩到第 ${index + 1} 档字段上限（过程事实保留，正文变短）`);}
+      return body;
+    }
+  }
+  // 收到最后一档仍超限（行极多的长会话）：保留结构交卷，超限事实说清楚，不静默丢行。
+  if (Buffer.byteLength(body, 'utf8') > budget) {
+    diag('bench', `${label}轨迹 ${Buffer.byteLength(body, 'utf8')} B 仍超预算 ${budget} B：按最小档交卷`);
+  }
+  return body;
 }
 
 /** 供 main 的 catch 复用：bench 语境下的失败播报（写 stderr，stdout 保持只有标记块）。 */

@@ -98,6 +98,14 @@ describe('轨迹与容量', () => {
 describe('访客墙判定与按需预热', () => {
   const url = 'https://m.weibo.cn/api/container/getIndex?containerid=1';
 
+  it('坏 URL 返回 false 而不是抛穿（判定早于工具的错误处理）', () => {
+    const s = new SiteSession({ enabled: true });
+    expect(s.shouldWarmUp('not a url', 432, 'not a url')).toBe(false);
+    expect(s.shouldWarmUp('javascript:alert(1)', 403, 'javascript:alert(1)')).toBe(false);
+    expect(s.lastHitAt('nonsense')).toBeUndefined();
+    expect(s.requestHeaders('nonsense')).toEqual({});
+  });
+
   it('432/401/403 触发预热；200/404/429 不触发', () => {
     const s = new SiteSession();
     expect(s.shouldWarmUp(url, 432, url)).toBe(true);   // 微博访客墙专有码

@@ -60,9 +60,7 @@ export class ToolRegistry<TCtx> {
   }
 
   /** 当前已登记的名称快照。 */
-  names(): readonly string[] {
-    return [...this.factories.keys()];
-  }
+  names(): readonly string[] {return [...this.factories.keys()];}
 
   /**
    * 当前登记的浅快照，配 {@link restoreSnapshot} 使用。

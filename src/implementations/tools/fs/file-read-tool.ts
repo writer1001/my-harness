@@ -27,7 +27,7 @@ export const fileReadParameters = z.object({
 export type FileReadToolArgs = z.infer<typeof fileReadParameters>;
 
 export interface FileReadToolOptions {
-  readonly root?: string; // 项目根，默认 process.cwd()
+  readonly root?: string; // 项目根，缺省取 projectRoot()（不是 cwd：装配层靠注入 root 隔离每题/每测的落点）
   readonly maxFileMb?: number; // 读入预检上限（返回虽被 max_chars 截断，readFile 仍是全量进内存），默认 50
 }
 

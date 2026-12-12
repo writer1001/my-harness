@@ -62,6 +62,30 @@ afterAll(async () => {
   await new Promise<void>((r) => server.close(() => r()));
 });
 
+// 第二个源：Crawl-delay 巨大，专测"站点要求的间隔超过剩余预算→先收轮"（不真睡）。
+let slowServer: http.Server;
+let slowOrigin: string;
+const slowHits: string[] = [];
+
+beforeAll(async () => {
+  slowServer = http.createServer((req, res) => {
+    const path = (req.url ?? '/').split('?')[0] ?? '/';
+    slowHits.push(path);
+    res.setHeader('content-type', path === '/robots.txt' ? 'text/plain' : 'text/html');
+    if (path === '/robots.txt') {
+      res.end('User-agent: *\nCrawl-delay: 60\n');
+      return;
+    }
+    res.end(page('SLOW-ROOT', ['/one', '/two']));
+  });
+  await new Promise<void>((r) => slowServer.listen(0, '127.0.0.1', r));
+  slowOrigin = `http://127.0.0.1:${(slowServer.address() as AddressInfo).port}`;
+});
+
+afterAll(async () => {
+  await new Promise<void>((r) => slowServer.close(() => r()));
+});
+
 function tool(cache?: ResponseCache): SiteCrawlTool {
   return new SiteCrawlTool({ allowPrivate: true, robotsDefault: 'respect', timeoutMs: 30_000, ...(cache !== undefined ? { cache } : {}) });
 }
@@ -73,6 +97,26 @@ describe('normalizeUrl（纯函数）', () => {
     expect(normalizeUrl('http://ex.com/p?spm=a&k=1')).toBe('http://ex.com/p?k=1');
     expect(normalizeUrl('ftp://ex.com/p')).toBeNull();
     expect(normalizeUrl('not a url')).toBeNull();
+  });
+});
+
+describe('SiteCrawlTool 参数校验（在任何请求之前）', () => {
+  it('非法正则回喂 ok:false 并点名是哪一条，且零请求（抛穿会被循环记成 bug）', async () => {
+    hits.clear();
+    const bad = await tool().execute({ url: `${origin}/`, select_paths: ['('], delay_ms: 0 }, ctx);
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {expect(bad.error).toContain('select_paths');}
+    const bad2 = await tool().execute({ url: `${origin}/`, exclude_paths: ['[a-'], delay_ms: 0 }, ctx);
+    expect(bad2.ok).toBe(false);
+    if (!bad2.ok) {expect(bad2.error).toContain('exclude_paths');}
+    expect(hits.size).toBe(0);
+  });
+
+  it('合法正则照常生效（校验没有把功能一起关掉）', async () => {
+    hits.clear();
+    const ok = await tool().execute({ url: `${origin}/`, select_paths: ['^/a$'], same_origin: true, delay_ms: 0 }, ctx);
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {expect(ok.data).toContain('ROOT');}
   });
 });
 
@@ -156,6 +200,20 @@ describe('SiteCrawlTool（本地爬取循环）', () => {
   it('坏参数：非 http 起始被拒', async () => {
     expect((await tool().execute({ url: 'file:///etc/passwd' }, ctx)).ok).toBe(false);
   });
+
+  it('站点要求的间隔长于剩余预算：先收轮并如实说明，既不睡穿硬顶也不无间隔抢抓', async () => {
+    slowHits.length = 0;
+    const slowTool = new SiteCrawlTool({ allowPrivate: true, robotsDefault: 'respect', timeoutMs: 2_000 });
+    const result = await slowTool.execute({ url: `${slowOrigin}/`, max_depth: 1, delay_ms: 0 }, ctx);
+    expect(result.ok).toBe(true); // 已抓到的首页仍正常交付，收轮不是失败
+    if (result.ok) {
+      expect(result.data).toContain('SLOW-ROOT');
+      expect(result.data).toContain('先收轮');
+      expect(result.data).toContain('队列剩余 2');
+      expect(result.data).not.toContain('已达页数上限'); // 页数上限的误导文案不得出现
+    }
+    expect(slowHits.filter((p) => p === '/one' || p === '/two')).toHaveLength(0);
+  }, 30_000);
 
   it('逐页写入本地缓存，且键与 web-fetch 无头请求完全互操作（折叠后单页零网络重取）', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'myharness-crawlcache-'));
