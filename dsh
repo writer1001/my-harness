@@ -27,7 +27,7 @@ if [ ! -e "$TSX" ]; then
   exit 1
 fi
 
-# 出站代理：Node 只在进程启动前读代理环境变量（运行中改写实测无效），因此必须在这里导出。
+# 日常模式：Node 在启动时读取代理环境变量。评测模式单独在适配层预检并安装出口。
 # 取信顺序与 loader 一致——配置文件优先，其次沿用环境里已有的值；两者皆无则完全不碰环境。
 # 无头浏览器与外部下载器不吃这套环境（自带网络栈），由装配层按同一配置项显式传参。
 #
@@ -39,29 +39,33 @@ CONFIG_JSON=""
 # 取信顺序与装载层同步：--config 显式指定 > 工作目录 ./config.json > 仓库根 config.json。
 # 装载层新增了仓库根兜底（bench 在临时目录启动也读得到配置），启动器必须跟同一口径，
 # 否则会出现"配置在仓根生效、代理却从工作目录另一份文件读"的两本账。
-# --baseurl 一并扫：评测形态的模型地址是参数给的，启动器看不见配置里的 llmProviders 就等于
-# 看不见它——平台域名不在 NO_PROXY 例外里，配了代理的机器会把整场评测跑成 fetch failed
-#（与"代理挂掉拖死控制面"同型的实测坑）。
-BASEURL=""
+BENCH_FORM=0
 PREV=""
 for ARG in "$@"; do
   case "$PREV" in
-    --config) CONFIG_JSON="$ARG" ;;
-    --baseurl) BASEURL="$ARG" ;;
+    --config) CONFIG_JSON="$ARG"; PREV=""; continue ;;
+    --baseurl|--key|prompt) PREV=""; continue ;;
   esac
   case "$ARG" in
+    --config) PREV="$ARG" ;;
     --config=*) CONFIG_JSON="${ARG#--config=}" ;;
-    --baseurl=*) BASEURL="${ARG#--baseurl=}" ;;
+    --baseurl|--key) BENCH_FORM=1; PREV="$ARG" ;;
+    --baseurl=*|--key=*) BENCH_FORM=1 ;;
+    prompt) PREV="$ARG" ;;
   esac
-  PREV="$ARG"
 done
 if [ -z "$CONFIG_JSON" ]; then
   if [ -f "./config.json" ]; then CONFIG_JSON="./config.json"; else CONFIG_JSON="$PROJECT_ROOT/config.json"; fi
 fi
+# 评测由适配层在选定出口后安装代理；否则 Node 会在预检之前锁住旧出口。
+if [ "$BENCH_FORM" -eq 1 ]; then
+  export NODE_USE_ENV_PROXY=0
+  exec "$TSX" "$ENTRY" "$@"
+fi
 CFG_PROXY=""
 CFG_HOSTS=""
 if [ -f "$CONFIG_JSON" ] && command -v node >/dev/null 2>&1; then
-  PROBE=$(CONFIG_JSON="$CONFIG_JSON" BASEURL="$BASEURL" RESOLVE_FROM="$PROJECT_ROOT/package.json" node --input-type=commonjs -e '
+  PROBE=$(CONFIG_JSON="$CONFIG_JSON" RESOLVE_FROM="$PROJECT_ROOT/package.json" node --input-type=commonjs -e '
     const { createRequire } = require("node:module");
     const fs = require("node:fs");
     try {
@@ -74,11 +78,7 @@ if [ -f "$CONFIG_JSON" ] && command -v node >/dev/null 2>&1; then
       const hosts = (Array.isArray(doc.llmProviders) ? doc.llmProviders : [])
         .map((p) => { try { return p && typeof p.baseUrl === "string" ? new URL(p.baseUrl).hostname : ""; } catch { return ""; } })
         .filter(Boolean).join(",");
-      // 评测形态的 --baseurl 也是控制面：它不在配置里，但同样是"必须绕过代理才能对话"的端点。
-      let baseHost = "";
-      try { if (process.env.BASEURL) { baseHost = new URL(process.env.BASEURL).hostname; } } catch { /* 非 URL 形态的 --baseurl 由装载层报错，这里不判 */ }
-      const allHosts = hosts + (baseHost ? "," + baseHost : "");
-      process.stdout.write(proxy + "\n" + allHosts);
+      process.stdout.write(proxy + "\n" + hosts);
     } catch { /* 配置读不动就当没配代理：启动器不做诊断，真正的报错归装载层 */ }
   ' 2>/dev/null || true)
   CFG_PROXY=$(printf '%s\n' "$PROBE" | sed -n 1p)
@@ -96,4 +96,3 @@ if [ -n "$PROXY" ]; then
 fi
 
 exec "$TSX" "$ENTRY" "$@"
-

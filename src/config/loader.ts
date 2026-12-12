@@ -59,6 +59,8 @@ export interface ResolvedDefaults {
 export interface ResolvedBench {
   readonly profile: string;        // bench 模式的角色名
   readonly providerIndex: number;  // 继承哪一项 provider 的能力声明
+  readonly platformLimitMs: number; // 数据集实测限时；Runner 不传
+  readonly toolResultReserveMs: number; // 工具停止后留给模型收束
   readonly budgetMs: number;       // 整题挂钟预算（到点取消收场，留收尾时间）
   readonly finalizeReserveMs: number;
   readonly toolCapMs: number;      // 单次工具调用硬顶（连自声明豁免也封顶）
@@ -79,6 +81,7 @@ export interface ResolvedConfig {
   readonly crawlRobots: RobotsPolicyMode;   // 缺省 respect（crawl 块省略时）
   readonly crawlCookiesPath?: string;       // 省略 = 不注入登录态
   readonly crawlSession: boolean;           // 站点浏览态（游客 cookie/Referer/预热），缺省开
+  readonly proxyOnUnavailable?: 'fail' | 'direct';
   readonly networkProxy?: string;          // 省略 = 直连；启用时由启动器导出为环境变量
   readonly pluginDirs: readonly string[];   // 外部插件目录（空 = 不装载，也是信任开关）
   readonly memoryDir: string;              // 长期记忆目录（缺省 memory）
@@ -143,6 +146,7 @@ export async function loadConfig(
     crawlSession: fromFile.crawl?.session ?? true,
     traceAutoTitle: fromFile.trace?.autoTitle ?? true,
     ...(fromFile.crawl?.cookiesPath !== undefined ? { crawlCookiesPath: fromFile.crawl.cookiesPath } : {}),
+    ...(fromFile.network?.proxyOnUnavailable !== undefined ? { proxyOnUnavailable: fromFile.network.proxyOnUnavailable } : {}),
     ...(fromFile.network?.proxy !== undefined ? { networkProxy: fromFile.network.proxy } : {}),
     pluginDirs: fromFile.pluginDirs,
     memoryDir: fromFile.memory?.dir ?? 'memory',
@@ -151,9 +155,11 @@ export async function loadConfig(
     bench: {
       profile: fromFile.bench?.profile ?? 'bench',
       providerIndex: fromFile.bench?.providerIndex ?? 0,
-      budgetMs: fromFile.bench?.budgetMs ?? 500_000,
-      finalizeReserveMs: fromFile.bench?.finalizeReserveMs ?? 30_000,
-      toolCapMs: fromFile.bench?.toolCapMs ?? 120_000,
+      platformLimitMs: fromFile.bench?.platformLimitMs ?? 180_000,
+      budgetMs: fromFile.bench?.budgetMs ?? 168_000,
+      finalizeReserveMs: fromFile.bench?.finalizeReserveMs ?? 12_000,
+      toolResultReserveMs: fromFile.bench?.toolResultReserveMs ?? 25_000,
+      toolCapMs: fromFile.bench?.toolCapMs ?? 45_000,
       persist: fromFile.bench?.persist ?? true,
       persistDir: fromFile.bench?.persistDir ?? 'bench-runs',
       ...(fromFile.bench?.supportsVision !== undefined ? { supportsVision: fromFile.bench.supportsVision } : {}),

@@ -28,6 +28,7 @@ export interface LoadedPreset {
   readonly topP?: number;
   readonly maxTokens?: number;
   readonly toolFreshTurns?: number;
+  readonly toolProjection?: { readonly costlyMultiplier?: number; readonly previewChars?: Readonly<Record<string, number>> };
   readonly context?: ContextConfig;
 }
 
@@ -82,6 +83,7 @@ export async function loadPreset<TCtx>(
           : {}),
       };
 
+  const projection = parsed.data.toolProjection;
   return {
     name,
     systemPrompt: parsed.data.systemPrompt,
@@ -91,6 +93,10 @@ export async function loadPreset<TCtx>(
     ...(parsed.data.topP !== undefined ? { topP: parsed.data.topP } : {}),
     ...(parsed.data.maxTokens !== undefined ? { maxTokens: parsed.data.maxTokens } : {}),
     ...(parsed.data.toolFreshTurns !== undefined ? { toolFreshTurns: parsed.data.toolFreshTurns } : {}),
+    ...(projection !== undefined ? { toolProjection: {
+      ...(projection.costlyMultiplier !== undefined ? { costlyMultiplier: projection.costlyMultiplier } : {}),
+      ...(projection.previewChars !== undefined ? { previewChars: projection.previewChars } : {}),
+    } } : {}),
     ...(context !== undefined ? { context } : {}),
   };
 }

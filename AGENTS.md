@@ -184,6 +184,12 @@ could bypass it.
   credential file, never persisted to disk, and cookie values never reach tool output, traces, or
   logs (diagnostics report counts only). It adds no pacing of its own — request intervals stay under
   the robots policy switch.
+- Treat a configured proxy as an intentional egress identity. A failed proxy endpoint check fails closed
+  by default; direct fallback needs explicit configuration and a stderr warning before target traffic.
+  Target DNS or response failures alone cannot justify switching egress.
+- Bench budgets must leave platform headroom for measured process startup and separate time for
+  one answer-only model request and submission I/O. Do not let a search-phase request consume
+  the final-answer window.
 - Adapter shells (cli, panel, bench) re-shape behaviour for their audience; they never relax a
   gate to make an audience happy. Specifically the bench adapter must not loosen robots, SSRF,
   the credential denylist or path fences to pass platform validation, must not fork kernel logic

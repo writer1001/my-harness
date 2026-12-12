@@ -58,7 +58,7 @@ async function fixture(): Promise<{ ctx: PanelContext; base: string; root: strin
       profile: 'spider', searchApiKey: 'k', traceDir,
       crawlRobots: 'ignore', crawlSession: true, traceAutoTitle: false, pluginDirs: [],
       memoryDir: 'memory', memoryIndexMaxChars: 3000, cache: cacheCfg,
-      bench: { profile: 'bench', budgetMs: 500_000, toolCapMs: 120_000, providerIndex: 0, finalizeReserveMs: 30_000, persist: false, persistDir: 'bench-runs' },
+      bench: { platformLimitMs: 600_000, toolResultReserveMs: 12_000, profile: 'bench', budgetMs: 500_000, toolCapMs: 120_000, providerIndex: 0, finalizeReserveMs: 30_000, persist: false, persistDir: 'bench-runs' },
     },
     configPath,
     presetDir: join(root, 'profiles'),

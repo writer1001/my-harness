@@ -138,6 +138,23 @@ describe('web-fetch 对失败响应的处置', () => {
     if (!r.ok) {expect(r.error).toContain('取消');}
   });
 
+  it('默认对 503 重试一次；过长 Retry-After 不提前重试', async () => {
+    const first = fakeResponse({ status: 503, contentType: 'text/plain', ended: false });
+    const second = fakeResponse({ status: 200, contentType: 'text/plain', chunks: ['正常正文'] });
+    const spy = queue(first.response, second.response);
+    const result = await new FetchTool({ robotsDefault: 'ignore', allowPrivate: true, retryDelayMs: 1, fetchImpl: spy.fetch })
+      .execute({ url: 'https://files.example.test/x' }, ctx);
+    expect(result.ok).toBe(true);
+    expect(spy.calls()).toBe(2);
+    expect(first.released()).toBe(true);
+
+    const limited = queue(new Response(null, { status: 429, headers: { 'retry-after': '90' } }));
+    const rejected = await new FetchTool({ robotsDefault: 'ignore', allowPrivate: true, fetchImpl: limited.fetch })
+      .execute({ url: 'https://files.example.test/x' }, ctx);
+    expect(rejected.ok === false && rejected.error).toContain('未重试');
+    expect(limited.calls()).toBe(1);
+  });
+
   it('声明的单次调用截止覆盖实际最坏链（初请 + 预热 + 全部重试 + 三角退避 + robots + 礼貌等待）', () => {
     const tool = new FetchTool({ timeoutMs: 30_000, maxRetries: 2, retryDelayMs: 1_000 });
     // 预热跳不占重试额度，且触发预热的初请本身也可能慢到接近一跳超时：实际最坏是

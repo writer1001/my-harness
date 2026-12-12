@@ -49,11 +49,11 @@ export function exportTraceLines(
   clean: (text: string) => string = (text) => text, caps: TraceCaps = SUBMIT_CAPS,
 ): readonly BenchTraceLine[] {
   // tool 结果先按调用 id 建索引：助手消息里的每个调用要拼上对应结果才成行。
-  const results = new Map<string, string>();
+  const results = new Map<string, { content: string; time: number }>();
   for (const message of history) {
     if (message.role !== 'tool' || message.toolCallId === undefined) {continue;}
     const part = message.content[0];
-    if (part !== undefined && part.type === 'tool_result') {results.set(message.toolCallId, part.content);}
+    if (part !== undefined && part.type === 'tool_result') {results.set(message.toolCallId, { content: part.content, time: message.createdAt });}
   }
 
   const lines: BenchTraceLine[] = [];
@@ -74,9 +74,9 @@ export function exportTraceLines(
           const result = results.get(call.id);
           if (result === undefined) {continue;}
           lines.push({
-            seq: lines.length, turn: Math.max(turn, 1), time, role: 'tool',
+            seq: lines.length, turn: Math.max(turn, 1), time: result.time, role: 'tool',
             name: clean(call.name), arguments: flattenValue(call.arguments, clean, caps.argChars) as Record<string, unknown>,
-            result: clip(clean(result), caps.resultChars, '结果已截断，原始长度'),
+            result: clip(clean(result.content), caps.resultChars, '结果已截断，原始长度'),
           });
         }
         break;

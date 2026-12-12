@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { exportTraceLines, flattenValue, clip } from '../src/bench/trace-export.js';
 import { pickAnswer } from '../src/bench/run-bench.js';
 import { SUBMIT_CAPS, MAX_TRACE_BYTES } from '../src/bench/contract.js';
-import { collectOutputs, snapshotFiles } from '../src/bench/outputs.js';
+import { collectOutputs, snapshotFiles, writtenPaths } from '../src/bench/outputs.js';
 import { redact, secretValues } from '../src/bench/redact.js';
 import { createAssistantMessage, createToolMessage, createUserMessage } from '../src/core/agent-loop/messages.js';
 import { createSystemMessage } from '../src/implementations/session/index.js';
@@ -25,6 +25,11 @@ function hasArray(value: unknown): boolean {
 }
 
 describe('exportTraceLines', () => {
+  it('工具行时间取结果消息，不取调用它的助手消息', () => {
+    const call = { ...createAssistantMessage('', [{ id: 'clock', name: 'x', arguments: {} }]), createdAt: 1000 };
+    const result = { ...createToolMessage('clock', 'ok', false), createdAt: 1420 };
+    expect(exportTraceLines([call, result], 'q').map((row) => row.time)).toEqual([1000, 1420]);
+  });
   const call = createAssistantMessage('', [{ id: 'c1', name: 'file-write', arguments: { filename: 'answer.txt', tags: ['a', 'b'] } }]);
   const history = [
     createSystemMessage('系统提示不应出现在平台轨迹'),
@@ -153,6 +158,23 @@ describe('collectOutputs', () => {
   }
   afterEach(async () => {
     await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  });
+
+  it('评测只收成功写入的产物或题面点名文件，不收未点名草稿', async () => {
+    const workdir = await tempDir();
+    const before = await snapshotFiles(workdir);
+    for (const name of ['report.md', 'wanted.txt', 'draft.html', 'failed.md']) {
+      await writeFile(join(workdir, name), 'sample');
+    }
+    const paths = writtenPaths([
+      createAssistantMessage('', [
+        { id: '1', name: 'file-write', arguments: { filename: './report.md' } },
+        { id: '2', name: 'file-edit', arguments: { filename: 'failed.md' } },
+      ]),
+      createToolMessage('1', 'ok', false), createToolMessage('2', 'no', true),
+    ]);
+    const { outputs } = await collectOutputs(workdir, before, [], '提交 wanted.txt。', paths);
+    expect(outputs.map((row) => row.path)).toEqual(['wanted.txt', 'report.md']);
   });
 
   it('新增/改动收，未动与内部状态一律不收；简介非空且过脱敏', async () => {

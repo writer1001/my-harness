@@ -36,9 +36,9 @@ export const fetchParameters = z.object({
   /** 读取窗口起点：跳过提取后正文的前 N 字符（翻页用）。只影响返回，不影响缓存内容（存全量）。 */
   offset: z.number().int().min(0).default(0).optional()
     .describe('从正文第 N 个字符开始返回（0=从头）；配合 max_chars 分段读长页，不影响本地缓存'),
-  /** 可重试的 HTTP 状态码列表，默认空（不重试）。常见值 [429,502,503,504]。 */
-  retry_on: z.array(z.number().int().min(100).max(599)).max(10).default([]).optional()
-    .describe('可重试的状态码列表（默认空=不重试），常见值 [429,502,503,504]'),
+  /** 可重试的 HTTP 状态码列表；空数组显式关闭状态码重试。 */
+  retry_on: z.array(z.number().int().min(100).max(599)).max(10).optional()
+    .describe('可重试的状态码列表（默认对 429/503 退避一次，空数组不重试），常见值 [429,502,503,504]'),
   /** 是否允许命中本地缓存（默认 true）；要拿最新内容传 false。 */
   use_cache: z.boolean().default(true).optional(),
 });
@@ -95,7 +95,7 @@ export class FetchTool implements Tool {
     // 退避是三角和（1s+2s+…）；链子开跑前还有 robots.txt 冷拉一跳与站点要求的礼貌等待。
     this.timeoutMs = this.requestTimeoutMs * (this.maxRetries + 3)
       + this.retryDelayMs * (this.maxRetries * (this.maxRetries + 1) / 2)
-      + DEFAULT_ROBOTS_FETCH_MS + MAX_CRAWL_DELAY_WAIT_MS + CHAIN_MARGIN_MS;
+      + DEFAULT_ROBOTS_FETCH_MS + MAX_CRAWL_DELAY_WAIT_MS * (1 + this.maxRetries) + CHAIN_MARGIN_MS;
     this.robotsDefault = options.robotsDefault ?? 'respect';
     this.allowPrivate = options.allowPrivate ?? false;
     this.viaProxy = options.viaProxy ?? false;
@@ -110,11 +110,12 @@ export class FetchTool implements Tool {
     const parsed = parseToolArgs(fetchParameters, args);
     if (!parsed.ok) {return parsed;}
 
-    const { url, method = 'GET', headers, max_chars = 50_000, offset = 0, retry_on = [], use_cache = true } = parsed.data;
+    const { url, method = 'GET', headers, max_chars = 50_000, offset = 0, retry_on, use_cache = true } = parsed.data;
 
     // URL 校验（绝对性/协议/公网/重定向逐跳）集中在 safeFetch，不在此重复。
     // robots 检查先于一切网络动作（含缓存再验证）：礼貌开关由用户配置决定，模型不可翻转；
     // 也防被禁路径靠旧缓存绕开门。
+    let crawlDelayMs = 0;
     if (this.robotsDefault === 'respect' && URL.canParse(url)) {
       const originUrl = new URL(url);
       if (originUrl.protocol === 'http:' || originUrl.protocol === 'https:') {
@@ -123,6 +124,7 @@ export class FetchTool implements Tool {
           return { ok: false, error: `被 robots.txt 拒绝抓取：${url}（如需用站点请改用 web-search/web-crawl）` };
         }
         if (policy.crawlDelaySec !== undefined) {
+          crawlDelayMs = policy.crawlDelaySec * 1_000;
           const last = this.nextAllowedAt.get(originUrl.origin) ?? 0;
           const now = Date.now();
           const wait = last - now;
@@ -153,9 +155,11 @@ export class FetchTool implements Tool {
     else if (stale?.lastModified !== undefined) {conditional['If-Modified-Since'] = stale.lastModified;}
 
     let attempt = 0;
+    const cancelled = { ok: false, error: '抓取已取消（用户中断或本轮预算到点），未返回内容' } as const;
 
       // 重试循环只有 return 一个出口，不存在循环体自然耗尽后的兜底死代码。
     for (;;) {
+      if (aborted(context.signal)) {return cancelled;}
       try {
         // 每次现建截止信号：单跳超时叠加运行级取消（循环注入）；不留跨调用状态。
         const signal = deadlineSignal(this.requestTimeoutMs, context.signal);
@@ -185,17 +189,22 @@ export class FetchTool implements Tool {
         // 非 2xx：不读体也要把连接还回池里，否则失败的页面会占着连接不放。
         if (!response.ok) {
           const detail = `HTTP ${response.status} ${response.statusText}`;
-          const retryable = retry_on.includes(response.status) && attempt < this.maxRetries;
-          if (retryable) {
+          const retryable = retry_on === undefined
+            ? (response.status === 429 || response.status === 503) && attempt === 0 && this.maxRetries > 0
+            : retry_on.includes(response.status) && attempt < this.maxRetries;
+          const retryAfter = response.headers.get('retry-after');
+          const wait = Math.max(this.retryDelayMs * (attempt + 1), crawlDelayMs, retryAfterMs(retryAfter));
+          if (retryable && wait <= MAX_CRAWL_DELAY_WAIT_MS) {
             await discardBody(response);
-            await sleep(this.retryDelayMs * (attempt + 1)); // 线性退避：1s、2s、3s…
+            await sleep(wait, context.signal);
             attempt += 1;
             continue;
           }
           // 重试耗尽：报错前带上服务端说明（限体积），否则模型只知道码、不知道为什么。
           const why = attempt > 0 ? await excerptBody(response) : '';
           await discardBody(response);
-          return { ok: false, error: why === '' ? detail : `${detail} · ${why}` };
+          const note = retryable && wait > MAX_CRAWL_DELAY_WAIT_MS ? ' · 站点要求等待过久，未重试；请稍后再试或换来源' : '';
+          return { ok: false, error: detail + note + (why === '' ? '' : ` · ${why}`) };
         }
 
         // 成功：体积闸门下读 body → 按类型提取 → 超长截断 → 返回。
@@ -240,7 +249,7 @@ export class FetchTool implements Tool {
         // 早先没有这一步，Ctrl+C 或预算到点时若本地恰好有旧缓存，本工具会返回 ok:true
         // 把陈旧内容当成功交出去——取消被伪装成一次成功抓取，模型据此继续答题。
         if (aborted(context.signal)) {
-          return { ok: false, error: '抓取已取消（用户中断或本轮预算到点），未返回内容' };
+          return cancelled;
         }
         // 再验证请求失败但本地有旧副本：降级用旧内容（stale 优于无）。
         if (stale !== undefined && cacheKey !== undefined) {
@@ -252,7 +261,7 @@ export class FetchTool implements Tool {
         // 超时/中止 → 可重试；其它（断网、DNS）→ 不重试，直接失败。
         if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
           if (attempt < this.maxRetries) {
-            await sleep(this.retryDelayMs * (attempt + 1));
+            await sleep(this.retryDelayMs * (attempt + 1), context.signal);
             attempt += 1;
             continue;
           }
@@ -282,6 +291,13 @@ export class FetchTool implements Tool {
       await discardBody(response);   // 要的是 jar 里的 cookie，不是正文；丢弃走唯一出口
     } catch {/* 预热失败不阻断：重试原请求后会走正常错误分支 */}
   }
+}
+
+function retryAfterMs(header: string | null): number {
+  if (header === null) {return 0;}
+  if (/^\d+$/.test(header)) {return Number(header) * 1_000;}
+  const when = Date.parse(header);
+  return Number.isNaN(when) ? 0 : Math.max(0, when - Date.now());
 }
 
 /** 失败响应里的服务端说明：只为让模型看清"为什么被拒"，限体积、失败即空串。 */

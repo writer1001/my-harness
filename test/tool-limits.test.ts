@@ -177,6 +177,77 @@ describe('运行级取消', () => {
     expect(session.getHistory().map((m) => m.role)).toEqual(['user', 'assistant', 'tool']);
   });
 
+  it('工具窗口结束仍补齐回喂，并允许模型用已有结果作答', async () => {
+    const session = new Session();
+    const llm = scriptedWithUsage([
+      { reply: buildAssistantMessage('', [buildToolCall('hang', {}, 'c1')]) },
+      { reply: buildAssistantMessage('以现有资料作答') },
+    ]);
+    const loop = new AgentLoop({ llm, session, tools: [blocker('hang', false)], maxTurns: 3,
+      remainingWorkMs: () => 50, toolResultReserveMs: 35, toolTimeoutCapMs: 5_000 });
+    const result = await loop.run('q');
+    const part = session.getHistory().find((m) => m.toolCallId === 'c1')?.content[0];
+    expect(part?.type === 'tool_result' && part.content).toContain('工具工作窗口结束');
+    expect(result.finishReason).toBe('stop');
+    expect(result.text).toBe('以现有资料作答');
+  });
+
+  it('收束轮不声明工具；即使模型仍请求工具也只补回执，不再发下一轮', async () => {
+    const session = new Session();
+    let requests = 0;
+    let offeredTools: ChatOptions['tools'];
+    let askedToFinalize = false;
+    const llm: LLMProvider = {
+      model: 'test',
+      async chat(messages, options) {
+        requests += 1;
+        offeredTools = options?.tools;
+        askedToFinalize = messages.at(-1)?.role === 'user' && JSON.stringify(messages.at(-1)).includes('工具阶段已结束');
+        return { message: buildAssistantMessage('', [buildToolCall('hang', {}, 'final-call')]) };
+      },
+      async *chatStream() {yield { type: 'end' };},
+    };
+    const loop = new AgentLoop({ llm, session, tools: [blocker('hang', false)], maxTurns: 4,
+      remainingWorkMs: () => 20, toolResultReserveMs: 25 });
+    expect((await loop.run('q')).finishReason).toBe('cancelled');
+    expect(requests).toBe(1);
+    expect(offeredTools).toBeUndefined();
+    expect(askedToFinalize).toBe(true);
+    expect(session.getHistory().map((m) => m.role)).toEqual(['user', 'assistant', 'tool']);
+  });
+
+  it('采集中的模型请求跨线时取消它，仍给最终请求单独的信号和窗口', async () => {
+    const session = new Session();
+    const outer = new AbortController();
+    let remaining = 50;
+    let requests = 0;
+    const signals: Array<AbortSignal | undefined> = [];
+    const llm: LLMProvider = {
+      model: 'test',
+      async chat(_messages, options) {
+        requests += 1;
+        const signal = options?.signal;
+        signals.push(signal);
+        if (requests === 1) {
+          if (signal === undefined) {throw new Error('缺少采集截止信号');}
+          await new Promise<void>((resolve) => {
+            signal.addEventListener('abort', () => {remaining = 25; resolve();}, { once: true });
+          });
+          throw signal.reason;
+        }
+        return { message: buildAssistantMessage('最终答案') };
+      },
+      async *chatStream() {yield { type: 'end' };},
+    };
+    const loop = new AgentLoop({ llm, session, maxTurns: 4, remainingWorkMs: () => remaining, toolResultReserveMs: 25 });
+    const result = await loop.run('q', undefined, undefined, outer.signal);
+    expect(result.text).toBe('最终答案');
+    expect(requests).toBe(2);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]).toBe(outer.signal);
+    expect(outer.signal.aborted).toBe(false);
+  });
+
   it('收尾预留已触线，不调用模型', async () => {
     const session = new Session();
     const llm = scriptedWithUsage([{ reply: buildAssistantMessage('不可到达') }]);

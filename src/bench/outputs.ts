@@ -9,7 +9,8 @@
  * hb-trace.jsonl 是提交物本身——把它们交上去等于把内部目录结构泄给平台，还挤占真产物。
  */
 import { open, readdir, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, normalize } from 'node:path';
+import type { Message, ToolCall } from '../types/index.js';
 import { MAX_OUTPUT_FILES, TRACE_FILE_NAME } from './contract.js';
 import { redact } from './redact.js';
 
@@ -61,6 +62,7 @@ async function walk(workdir: string, relDir: string, out: Map<string, number>): 
  */
 export async function collectOutputs(
   workdir: string, before: FileSnapshot, secrets: readonly string[], promptText = '',
+  written?: ReadonlySet<string>,
 ): Promise<{ outputs: BenchOutput[]; omitted: number }> {
   const after = new Map<string, number>();
   await walk(workdir, '', after);
@@ -68,6 +70,7 @@ export async function collectOutputs(
   for (const [rel, mtime] of after) {
     if (EXCLUDED_FILES.has(rel) || secrets.some((secret) => rel.includes(secret))) {continue;}
     if (rel.split('/').some((segment) => EXCLUDED_DIRS.has(segment))) {continue;}
+    if (written !== undefined && !written.has(rel) && !namedInPrompt(rel, promptText)) {continue;}
     const prev = before.get(rel);
     if (prev === undefined || prev !== mtime) {fresh.push(rel);} // 新文件或本轮改动
   }
@@ -75,18 +78,42 @@ export async function collectOutputs(
     || (after.get(b) ?? 0) - (after.get(a) ?? 0)
     || a.localeCompare(b));
   const outputs: BenchOutput[] = [];
-  for (const rel of fresh.slice(0, MAX_OUTPUT_FILES)) {
-    outputs.push({ path: rel, content: await summarize(join(workdir, rel), rel, secrets) });
+  for (const rel of fresh) {
+    if (outputs.length === MAX_OUTPUT_FILES) {break;}
+    const content = await summarize(join(workdir, rel), rel, secrets);
+    if (content !== undefined) {outputs.push({ path: rel, content });}
   }
   return { outputs, omitted: fresh.length - outputs.length };
 }
 
+/** 以成功的工具回执指认产物，不把 shell 草稿或失败写入当成交付。 */
+export function writtenPaths(history: readonly Message[]): ReadonlySet<string> {
+  const calls = new Map<string, ToolCall>();
+  const paths = new Set<string>();
+  for (const message of history) {
+    for (const call of message.toolCalls ?? []) {calls.set(call.id, call);}
+    if (message.role !== 'tool' || message.toolCallId === undefined) {continue;}
+    const result = message.content[0];
+    const call = calls.get(message.toolCallId);
+    if (result?.type !== 'tool_result' || result.isError || (call?.name !== 'file-write' && call?.name !== 'file-edit')) {continue;}
+    const filename = call.arguments['filename'];
+    if (typeof filename === 'string') {paths.add(normalize(filename));}
+  }
+  return paths;
+}
+
+function namedInPrompt(rel: string, prompt: string): boolean {
+  const names = prompt.match(/[\p{L}\p{N}_.-]+(?:\/[\p{L}\p{N}_.-]+)*/gu) ?? [];
+  const basename = rel.split('/').at(-1);
+  return names.some((name) => {
+    const candidate = name.replace(/^\.\//, '').replace(/\.$/, '');
+    return candidate === rel || candidate === basename;
+  });
+}
+
 /** 取舍优先级：题目点名的路径 > 约定产物目录 > 其余（再按新旧）。 */
 function rank(rel: string, promptText: string): number {
-  if (promptText !== '') {
-    const name = rel.split('/').pop() ?? rel;
-    if (promptText.includes(rel) || promptText.includes(name)) {return 0;}
-  }
+  if (namedInPrompt(rel, promptText)) {return 0;}
   return rel.startsWith('output/') ? 1 : 2;
 }
 
@@ -94,17 +121,19 @@ function rank(rel: string, promptText: string): number {
  * 一句话简介：文本取首个非空行，二进制/空文件给名称与体积。
  * 简介空白是平台违规项，所以每条出口都保证非空；内容里若引用了 key 也在此被过滤。
  */
-async function summarize(abs: string, rel: string, secrets: readonly string[]): Promise<string> {
+async function summarize(abs: string, rel: string, secrets: readonly string[]): Promise<string | undefined> {
   const name = rel.split('/').pop() ?? rel;
-  const info = await stat(abs).catch(() => undefined);
-  const bytes = info?.size ?? 0;
-  if (bytes === 0) {return redact(`${name}（空文件）`, secrets);}
+  let bytes: number;
 
   let preview = '';
   let isText = false;
   try {
     const handle = await open(abs, 'r');
     try {
+      const info = await handle.stat();
+      if (!info.isFile()) {return undefined;}
+      bytes = info.size;
+      if (bytes === 0) {return redact(`${name}（空文件）`, secrets);}
       const buf = Buffer.alloc(PREVIEW_BYTES);
       const { bytesRead } = await handle.read(buf, 0, PREVIEW_BYTES, 0);
       preview = buf.subarray(0, bytesRead).toString('utf8');
@@ -112,7 +141,7 @@ async function summarize(abs: string, rel: string, secrets: readonly string[]): 
       isText = bytesRead > 0 && !preview.includes('\u0000') && !preview.includes('\uFFFD');
     } finally {await handle.close();}
   } catch {
-    return redact(`${name}（${bytes} B，内容不可读）`, secrets);
+    return undefined;
   }
   if (!isText) {return redact(`${name}（二进制产物，${bytes} B）`, secrets);}
 

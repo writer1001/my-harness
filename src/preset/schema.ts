@@ -14,6 +14,11 @@ export const presetConfigSchema = z.object({
   topP: z.number().min(0).optional(),
   maxTokens: z.number().int().positive().optional(),
   toolFreshTurns: z.number().int().min(0).optional().describe('覆盖 config.defaults.toolFreshTurns（折叠投影轮数）'),
+  /** 发送视图的角色级限幅；运行回执与轨迹不改。 */
+  toolProjection: z.object({
+    costlyMultiplier: z.number().int().min(1).max(2).optional(),
+    previewChars: z.record(z.string(), z.number().int().min(256).max(200_000)).optional(),
+  }).optional(),
   /** 上下文压缩配置；缺省不压缩 */
   context: z.object({
     enabled: z.boolean().optional(),

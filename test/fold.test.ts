@@ -37,6 +37,17 @@ const toolErr = (id: string, content: string): Message => createMessage({
 });
 
 describe('projectForModel（纯函数纪律）', () => {
+  it('角色预览仅修改发送视图，costly 可设为普通窗口且保留最新结果首尾', () => {
+    const content = `HEAD${'长'.repeat(3000)}TAIL`;
+    const history = [assistantCall('old', 'shell', {}), toolMsg('old', content),
+      assistantCall('new', 'shell', {}), toolMsg('new', content)];
+    expect(projectForModel(history, 1).messages).toEqual(history);
+    const result = projectForModel(history, 1, { costlyMultiplier: 1, previewChars: { shell: 256 } });
+    expect(result.foldedIds).toEqual(['old', 'new']);
+    const last = result.messages.at(-1)?.content[0];
+    expect(last?.type === 'tool_result' && last.content).toMatch(/^HEAD[\s\S]*原始 3008 字符[\s\S]*TAIL$/);
+    expect(history.at(-1)?.content[0]).toMatchObject({ content });
+  });
   it('① wire 合法：stub 保留 role/toolCallId/part 类型，调用-结果配对不破', () => {
     const history = [
       sys, user('问'),

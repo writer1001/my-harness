@@ -169,14 +169,14 @@ describe('loadConfig', () => {
 
   it('bench 块：省略取缺省；显式覆盖透传；model 未配时键缺席', async () => {
     const bare = await loadConfig(await writeConfig(FULL));
-    expect(bare.bench).toEqual({ profile: 'bench', budgetMs: 500_000, toolCapMs: 120_000, providerIndex: 0, finalizeReserveMs: 30_000, persist: true, persistDir: 'bench-runs' });
+    expect(bare.bench).toEqual({ profile: 'bench', platformLimitMs: 180_000, toolResultReserveMs: 25_000, budgetMs: 168_000, toolCapMs: 45_000, providerIndex: 0, finalizeReserveMs: 12_000, persist: true, persistDir: 'bench-runs' });
 
     const tuned = await loadConfig(await writeConfig({
       ...FULL,
       bench: { profile: 'bench', model: 'm-x', budgetMs: 60_000, toolCapMs: 5_000, supportsTools: false, supportsVision: true },
     }));
     expect(tuned.bench).toEqual({
-      profile: 'bench', model: 'm-x', budgetMs: 60_000, toolCapMs: 5_000, supportsTools: false, supportsVision: true, providerIndex: 0, finalizeReserveMs: 30_000, persist: true, persistDir: 'bench-runs',
+      profile: 'bench', model: 'm-x', budgetMs: 60_000, toolCapMs: 5_000, supportsTools: false, supportsVision: true, providerIndex: 0, platformLimitMs: 180_000, toolResultReserveMs: 25_000, finalizeReserveMs: 12_000, persist: true, persistDir: 'bench-runs',
     });
   });
 

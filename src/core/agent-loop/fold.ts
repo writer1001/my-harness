@@ -120,6 +120,12 @@ function buildStub(name: string, args: Readonly<Record<string, unknown>>, conten
     + `｜${retentionOf(name).hint}`;
 }
 
+/** 角色级发送视图选项。未配置时保留历史投影行为。 */
+export interface ToolProjectionOptions {
+  readonly costlyMultiplier?: number;
+  readonly previewChars?: Readonly<Record<string, number>>;
+}
+
 /**
  * 投影：返回"发给模型的窗口 + 本次折叠的 id 清单"。
  * 年龄以 assistant 轮为尺：tool 消息属于它前面最近的 assistant 消息那一轮；
@@ -127,8 +133,8 @@ function buildStub(name: string, args: Readonly<Record<string, unknown>>, conten
  * 工具结果 age=1，freshTurns=1 时保全文，符合"模型正等这份结果"的语义）。
  * 有效窗口 = freshTurns × 分级倍率，失败结果再 ×2；lost 级为无穷。
  */
-export function projectForModel(history: readonly Message[], freshTurns: number): FoldPlan {
-  if (freshTurns <= 0 || history.length === 0) {
+export function projectForModel(history: readonly Message[], freshTurns: number, options: ToolProjectionOptions = {}): FoldPlan {
+  if ((freshTurns <= 0 && options.previewChars === undefined) || history.length === 0) {
     return { messages: history, foldedIds: [] };
   }
   // 第一遍：toolCallId → {name, args}（供 stub 引参数、查分级）。
@@ -158,14 +164,25 @@ export function projectForModel(history: readonly Message[], freshTurns: number)
       out.push(message);
       continue;
     }
-    let window = freshTurns * LEVEL_MULTIPLIER[retentionOf(call.name).level];
+    const level = retentionOf(call.name).level;
+    const multiplier = level === 'costly' ? options.costlyMultiplier ?? LEVEL_MULTIPLIER.costly : LEVEL_MULTIPLIER[level];
+    let window = freshTurns * multiplier;
     if (part.isError) {window *= 2;}
     // 太年轻 / 太小 / lost 级 / 失败延长后仍新鲜：保留全文。
-    if (currentTurn - turn <= window || part.content.length < FOLD_MIN_CHARS) {
+    const fold = freshTurns > 0 && currentTurn - turn > window && part.content.length >= FOLD_MIN_CHARS;
+    const previews = options.previewChars;
+    const cap = previews !== undefined && Object.hasOwn(previews, call.name) ? previews[call.name] : undefined;
+    let stub: string;
+    if (fold) {
+      stub = buildStub(call.name, call.arguments, part.content, part.isError);
+    } else if (level !== 'lost' && cap !== undefined && part.content.length > cap) {
+      // Preserve both ends: headers/citations and final results or errors often sit at opposite ends.
+      const tail = Math.floor(cap / 4);
+      stub = `${part.content.slice(0, cap - tail)}\n[模型预览省略中段，原始 ${part.content.length} 字符]\n${part.content.slice(-tail)}`;
+    } else {
       out.push(message);
       continue;
     }
-    const stub = buildStub(call.name, call.arguments, part.content, part.isError);
     out.push({...message,
       content: message.content.map((p) => (p.type === 'tool_result' ? { ...p, content: stub } : p)),
     });

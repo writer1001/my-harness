@@ -61,7 +61,8 @@ function makeMock(): Server {
       let raw = '';
       req.on('data', (chunk) => {raw += String(chunk);});
       req.on('end', () => {
-        const body = JSON.parse(raw) as { model: string; messages: Array<{ role: string; content: unknown }> };
+        const body = JSON.parse(raw) as { model: string; messages: Array<{ role: string; content: unknown }>; tools?: Array<{ function: { name: string } }> };
+        if (wireTools.length === 0) {wireTools = body.tools?.map((tool) => tool.function.name) ?? [];}
         seen.chatModels.push(body.model);
         wireUser = body.messages.find((m) => m.role === 'user')?.content;
         const didTool = body.messages.some((m) => m.role === 'tool');
@@ -109,6 +110,7 @@ let beforeMemory: string[] = [];
 let beforeOutput: string[] = [];
 let beforeMirror: string[] = [];
 let wireUser: unknown;
+let wireTools: string[] = [];
 
 describe('bench 整机链路（mock 网关 + 真进程）', () => {
   beforeAll(async () => {
@@ -168,6 +170,10 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
     expect(stderr.split('\n')[0]).toContain('平台模型主机 127.0.0.1');
     expect(stderr).toContain('本地镜像未完成，不影响交卷');
     expect(Object.keys(block).sort()).toEqual(['answer', 'outputs', 'trace']);
+  });
+
+  it('首轮请求只声明评测角色保留的工具，仍能读文档和写产物', () => {
+    expect(wireTools).toEqual(['web-search', 'web-fetch', 'web-render', 'file-read', 'file-write', 'file-info', 'document-read', 'shell']);
   });
 
   it('三字段齐备且形状合法：answer 含 42、outputs 有 answer.txt、trace 为绝对 .jsonl', () => {
@@ -245,6 +251,43 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
       expect(parsed.searchParams.get('api-version')).toBe('2026-12');
     }
   });
+
+  it('坏代理默认拒绝：不访问模型，仍交唯一结果块和可读轨迹', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'myharness-proxy-fail-'));
+    try {
+      const calls = seen.hits.length;
+      const fixture = JSON.parse(await readFile(join(workdir, 'bench-config.json'), 'utf8')) as Record<string, unknown>;
+      // HTTP mock 不能完成 TLS 握手，因此是可重复的坏代理，不赌端口是否空闲。
+      fixture.network = { proxy: `https://127.0.0.1:${port}` };
+      fixture.bench = { persist: false };
+      await writeFile(join(dir, 'config.json'), JSON.stringify(fixture));
+      const failed = await execFileAsync(DSH, ['--baseurl', `http://127.0.0.1:${port}/v1`, '--key', SENTINEL, 'prompt', '测试代理'],
+        { cwd: dir, timeout: 12_000 });
+      const block = JSON.parse(failed.stdout.split(RESULT_OPEN)[1]?.split(RESULT_CLOSE)[0] ?? '') as { answer: string; outputs: unknown[]; trace: string };
+      expect(failed.stdout.split(RESULT_OPEN)).toHaveLength(2);
+      expect(block.answer).toContain('PROXY_UNAVAILABLE');
+      expect(block.outputs).toEqual([]);
+      expect(await readFile(block.trace, 'utf8')).toContain('测试代理');
+      expect(seen.hits).toHaveLength(calls);
+      expect(failed.stderr).not.toContain(SENTINEL);
+    } finally {await rm(dir, { recursive: true, force: true });}
+  }, 15_000);
+
+  it('坏代理显式允许直连：发出警告后正常作答', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'myharness-proxy-direct-'));
+    try {
+      const fixture = JSON.parse(await readFile(join(workdir, 'bench-config.json'), 'utf8')) as Record<string, unknown>;
+      fixture.network = { proxy: `https://127.0.0.1:${port}`, proxyOnUnavailable: 'direct' };
+      fixture.bench = { persist: false };
+      await writeFile(join(dir, 'config.json'), JSON.stringify(fixture));
+      const direct = await execFileAsync(DSH, ['--baseurl', `http://127.0.0.1:${port}/v1`, '--key', SENTINEL, 'prompt', PROMPT],
+        { cwd: dir, timeout: 12_000 });
+      expect(direct.stderr).toContain('改走直连');
+      expect(direct.stderr).toContain('真实 IP');
+      expect(direct.stdout).toContain(RESULT_OPEN);
+      expect(await readFile(join(dir, 'answer.txt'), 'utf8')).toBe('42');
+    } finally {await rm(dir, { recursive: true, force: true });}
+  }, 15_000);
 
   it('内部状态落在工作目录（跨题隔离）：traces/ 与 hb-trace.jsonl 都在题内', async () => {
     const entries = await readdir(workdir);

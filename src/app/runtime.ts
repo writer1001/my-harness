@@ -76,6 +76,8 @@ export interface BuildRuntimeOptions {
    */
   readonly toolTimeoutCapMs?: number;
   readonly remainingWorkMs?: () => number;
+  /** 工作期限之前，专留给模型读取结果与收束的时间。 */
+  readonly toolResultReserveMs?: number;
   /** 复用父运行时的后端实例（子装配用）：同一批 provider 不应为子任务再 new 一份。 */
   readonly reuseRouters?: UsageRouters;
   /** 子运行时装配标记：有值即代 depth=1——不带 spawner、筛掉 task、会话身份改落 origin='sub'。 */
@@ -196,8 +198,10 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
       llm, session, tools,
       maxTurns: options.maxTurns ?? preset.maxTurns ?? config.defaults.maxTurns,
       freshTurns: preset.toolFreshTurns ?? config.defaults.toolFreshTurns,
+      ...(preset.toolProjection !== undefined ? { toolProjection: preset.toolProjection } : {}),
       toolTimeoutMs: config.defaults.toolTimeoutMs,
       ...(options.remainingWorkMs !== undefined ? { remainingWorkMs: options.remainingWorkMs } : {}),
+      ...(options.toolResultReserveMs !== undefined ? { toolResultReserveMs: options.toolResultReserveMs } : {}),
       ...(options.toolTimeoutCapMs !== undefined ? { toolTimeoutCapMs: options.toolTimeoutCapMs } : {}),
       modelDefaults: {
         temperature: preset.temperature ?? config.defaults.temperature,
@@ -270,6 +274,7 @@ function createSubagentSpawner(
           ...(options.toolTimeoutCapMs !== undefined ? { toolTimeoutCapMs: options.toolTimeoutCapMs } : {}),
           ...(options.root !== undefined ? { root: options.root } : {}),
           ...(options.remainingWorkMs !== undefined ? { remainingWorkMs: options.remainingWorkMs } : {}),
+          ...(options.toolResultReserveMs !== undefined ? { toolResultReserveMs: options.toolResultReserveMs } : {}),
           maxTurns: request.maxTurns,
           subagent: {
             parentSessionId: request.parentSessionId,

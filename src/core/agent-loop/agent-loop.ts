@@ -28,7 +28,7 @@ import type {
 } from '../../types/index.js';
 import type { Session } from '../../implementations/session/index.js';
 import { createAssistantMessage, createToolMessage, createUserMessage, extractText } from './messages.js';
-import { projectForModel } from './fold.js';
+import { projectForModel, type ToolProjectionOptions } from './fold.js';
 import { aborted } from '../../utils/abort.js';
 import { parseToolArguments } from '../../utils/arguments.js';
 import { addUsage } from '../../utils/usage.js';
@@ -59,6 +59,7 @@ export interface AgentLoopOptions {
   readonly modelDefaults?: ModelDefaults;
   /** 折叠投影：保留全文的最近工具轮数（<=0 关闭）。只影响发送，不改 Session/Trace。 */
   readonly freshTurns?: number;
+  readonly toolProjection?: ToolProjectionOptions;
   /** 全局单次工具调用截止（毫秒）；工具自带 timeoutMs 优先。0/省略 = 不限。 */
   readonly toolTimeoutMs?: number;
   /**
@@ -69,6 +70,8 @@ export interface AgentLoopOptions {
   readonly toolTimeoutCapMs?: number;
   /** Monotonic work time left; zero prevents starting another model or tool call. */
   readonly remainingWorkMs?: () => number;
+  /** 工作期限前的模型收束窗口；窗口内拒绝工具，但保留调用与结果配对。 */
+  readonly toolResultReserveMs?: number;
 }
 
 export type AgentFinishReason = 'stop' | 'max_turns' | 'error' | 'cancelled';
@@ -89,6 +92,7 @@ type CallOutcome =
   | { readonly kind: 'done'; readonly result: Awaited<ReturnType<Tool['execute']>> }
   | { readonly kind: 'thrown'; readonly reason: string }
   | { readonly kind: 'timeout'; readonly timeoutMs: number }
+  | { readonly kind: 'tool-window-closed' }
   | { readonly kind: 'cancelled' };
 
 export class AgentLoop {
@@ -98,8 +102,10 @@ export class AgentLoop {
   private readonly defaultMaxTurns: number;
   private readonly modelDefaults: ModelDefaults;
   private readonly freshTurns: number;
+  private readonly toolProjection: ToolProjectionOptions | undefined;
   private readonly toolTimeoutMs: number;
   private readonly toolTimeoutCapMs: number;
+  private readonly toolResultReserveMs: number;
   private readonly remainingWorkMs: (() => number) | undefined;
 
   constructor(options: AgentLoopOptions) {
@@ -109,9 +115,11 @@ export class AgentLoop {
     this.defaultMaxTurns = options.maxTurns;
     this.modelDefaults = options.modelDefaults ?? {};
     this.freshTurns = options.freshTurns ?? 0;
+    this.toolProjection = options.toolProjection;
     this.toolTimeoutMs = options.toolTimeoutMs ?? 0;
     this.toolTimeoutCapMs = options.toolTimeoutCapMs ?? 0;
     this.remainingWorkMs = options.remainingWorkMs;
+    this.toolResultReserveMs = options.toolResultReserveMs ?? 0;
   }
 
   async run(
@@ -130,18 +138,22 @@ export class AgentLoop {
       if (aborted(signal) || (this.remainingWorkMs?.() ?? Infinity) <= 0) {
         return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
       }
+      const finalizing = this.toolResultReserveMs > 0
+        && (turn === maxTurns || (this.remainingWorkMs?.() ?? Infinity) <= this.toolResultReserveMs);
+      const modelSignal = this.modelSignal(signal, finalizing);
       const llmStart = Date.now();
       let response: ChatResponse;
       // 发送前投影：旧工具结果折叠为 stub；id 清单持续覆盖，留下的即末次发送所见。
-      const plan = projectForModel(this.session.getHistory(), this.freshTurns);
+      const plan = projectForModel(this.session.getHistory(), this.freshTurns, this.toolProjection);
       lastFoldedIds = plan.foldedIds;
 
       try {
-        response = await this.llm.chat(plan.messages, this.chatOptions(signal));
+        response = await this.llm.chat(this.modelInput(plan.messages, finalizing), this.chatOptions(modelSignal, finalizing));
       } catch (error: unknown) {
         if (aborted(signal)) {
           return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
         }
+        if (!finalizing && aborted(modelSignal) && turn < maxTurns) {continue;}
         return {
           text: '', turns: turn, finishReason: 'error',
           error: error instanceof Error ? error.message : String(error),
@@ -179,7 +191,8 @@ export class AgentLoop {
       for (let i = 0; i < toolCalls.length; i += 1) {
         const call = toolCalls[i];
         if (call === undefined) {continue;}
-        const outcome = await this.executeToolCall(call, turn, onEvent, signal);
+        const outcome = finalizing ? this.finishToolWindow(call, turn, Date.now(), onEvent)
+          : await this.executeToolCall(call, turn, onEvent, signal);
         this.session.append(outcome.message);
         toolCallsCount += 1;
         // 取消打断了这批调用：剩余调用不补结果会破坏"调用-结果配对"的 wire 合法性，
@@ -192,6 +205,7 @@ export class AgentLoop {
           return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
         }
       }
+      if (finalizing) {return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);}
     }
     return {
       text, turns: maxTurns, finishReason: 'max_turns',
@@ -219,17 +233,20 @@ export class AgentLoop {
       if (aborted(signal) || (this.remainingWorkMs?.() ?? Infinity) <= 0) {
         return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
       }
+      const finalizing = this.toolResultReserveMs > 0
+        && (turn === maxTurns || (this.remainingWorkMs?.() ?? Infinity) <= this.toolResultReserveMs);
+      const modelSignal = this.modelSignal(signal, finalizing);
       const llmStart = Date.now();
       let text = '';
       let finishReason: string | undefined;
       let turnUsage: TokenUsage | undefined;
       const pending = new Map<number, { id: string; name: string; argumentsRaw: string }>();
       // 发送前投影（与 run 同机制）：旧工具结果折叠为 stub。
-      const plan = projectForModel(this.session.getHistory(), this.freshTurns);
+      const plan = projectForModel(this.session.getHistory(), this.freshTurns, this.toolProjection);
       lastFoldedIds = plan.foldedIds;
 
       try {
-        const stream = this.llm.chatStream(plan.messages, this.chatOptions(signal));
+        const stream = this.llm.chatStream(this.modelInput(plan.messages, finalizing), this.chatOptions(modelSignal, finalizing));
         for await (const chunk of stream) {
           if (chunk.type === 'text-delta') {
             text += chunk.delta;
@@ -254,6 +271,7 @@ export class AgentLoop {
           // user 消息孤立存在是合法形态。
           return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
         }
+        if (!finalizing && aborted(modelSignal) && turn < maxTurns) {continue;}
         return {
           text: '', turns: turn, finishReason: 'error',
           error: error instanceof Error ? error.message : String(error),
@@ -292,7 +310,8 @@ export class AgentLoop {
       for (let i = 0; i < toolCalls.length; i += 1) {
         const call = toolCalls[i];
         if (call === undefined) {continue;}
-        const outcome = await this.executeToolCall(call, turn, onEvent, signal);
+        const outcome = finalizing ? this.finishToolWindow(call, turn, Date.now(), onEvent)
+          : await this.executeToolCall(call, turn, onEvent, signal);
         this.session.append(outcome.message);
         toolCallsCount += 1;
         if (outcome.cancelled) {
@@ -303,6 +322,7 @@ export class AgentLoop {
           return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
         }
       }
+      if (finalizing) {return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);}
     }
     return {
       text: lastText, turns: maxTurns, finishReason: 'max_turns',
@@ -312,9 +332,23 @@ export class AgentLoop {
     };
   }
 
-  private chatOptions(signal?: AbortSignal): ChatOptions {
+  /** Stop a search-phase model request at the tool boundary, not inside the reserved final turn. */
+  private modelSignal(signal: AbortSignal | undefined, finalizing: boolean): AbortSignal | undefined {
+    const remaining = this.remainingWorkMs?.() ?? Infinity;
+    if (finalizing || this.toolResultReserveMs <= 0 || !Number.isFinite(remaining)) {return signal;}
+    const cutoff = AbortSignal.timeout(Math.max(0, Math.ceil(remaining - this.toolResultReserveMs)));
+    return signal === undefined ? cutoff : AbortSignal.any([signal, cutoff]);
+  }
+
+  private modelInput(messages: readonly Message[], finalizing: boolean): readonly Message[] {
+    return finalizing
+      ? [...messages, createUserMessage('工具阶段已结束。现在直接用已核实的信息回答原题；如无法确定，请交代已找到的证据和未解决之处。不要再请求工具。')]
+      : messages;
+  }
+
+  private chatOptions(signal?: AbortSignal, finalizing = false): ChatOptions {
     return {
-      ...(this.tools.length > 0 ? { tools: this.tools } : {}),
+      ...(!finalizing && this.tools.length > 0 ? { tools: this.tools } : {}),
       ...(this.modelDefaults.temperature !== undefined ? { temperature: this.modelDefaults.temperature } : {}),
       ...(this.modelDefaults.topP !== undefined ? { topP: this.modelDefaults.topP } : {}),
       ...(this.modelDefaults.maxTokens !== undefined ? { maxTokens: this.modelDefaults.maxTokens } : {}),
@@ -335,6 +369,8 @@ export class AgentLoop {
 
     const remaining = this.remainingWorkMs?.() ?? Infinity;
     if (aborted(signal) || remaining <= 0) {return this.finishCancelledCall(call, turn, start, onEvent);}
+    const toolRemaining = remaining - this.toolResultReserveMs;
+    if (toolRemaining <= 0) {return this.finishToolWindow(call, turn, start, onEvent);}
     const tool = this.tools.find((candidate) => candidate.name === call.name);
     if (tool === undefined) {
       // 回喂里提示模型改用可用工具，减少固执重试。
@@ -348,8 +384,8 @@ export class AgentLoop {
     const timeoutMs = this.toolTimeoutCapMs > 0
       ? (declared > 0 ? Math.min(declared, this.toolTimeoutCapMs) : this.toolTimeoutCapMs)
       : declared;
-    const budgetLimited = remaining <= (timeoutMs > 0 ? timeoutMs : Infinity) && Number.isFinite(remaining);
-    const deadlineMs = Math.min(timeoutMs > 0 ? timeoutMs : Infinity, remaining);
+    const budgetLimited = toolRemaining <= (timeoutMs > 0 ? timeoutMs : Infinity) && Number.isFinite(toolRemaining);
+    const deadlineMs = Math.min(timeoutMs > 0 ? timeoutMs : Infinity, toolRemaining);
     const deadline = Number.isFinite(deadlineMs) ? AbortSignal.timeout(Math.floor(deadlineMs)) : undefined;
     const inner = deadline !== undefined && signal !== undefined
       ? AbortSignal.any([signal, deadline])
@@ -364,13 +400,19 @@ export class AgentLoop {
       .catch((error: unknown): CallOutcome => ({ kind: 'thrown', reason: error instanceof Error ? error.message : String(error) }));
 
     const aborters: Array<Promise<CallOutcome>> = [];
-    if (deadline !== undefined) {aborters.push(onAbortSignal(deadline).then(() => (budgetLimited ? { kind: 'cancelled' } : { kind: 'timeout', timeoutMs }) as CallOutcome));}
+    if (deadline !== undefined) {
+      aborters.push(onAbortSignal(deadline).then((): CallOutcome => {
+        if (!budgetLimited) {return { kind: 'timeout', timeoutMs };}
+        return { kind: this.toolResultReserveMs > 0 ? 'tool-window-closed' : 'cancelled' };
+      }));
+    }
     if (signal !== undefined) {aborters.push(onAbortSignal(signal).then(() => ({ kind: 'cancelled' }) as CallOutcome));}
 
     const outcome: CallOutcome = aborters.length === 0
       ? await settled
       : await Promise.race([settled, ...aborters]);
 
+    if (outcome.kind === 'tool-window-closed') {return this.finishToolWindow(call, turn, start, onEvent);}
     if (outcome.kind === 'cancelled') {
       return this.finishCancelledCall(call, turn, start, onEvent);
     }
@@ -396,6 +438,12 @@ export class AgentLoop {
     }
     const note = `Tool "${call.name}" failed:${result.error}。若反复失败，请改用其他方法或直接告知用户。`;
     onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: false, bytes: result.error.length, error: result.error });
+    return { message: createToolMessage(call.id, note, true), cancelled: false };
+  }
+
+  private finishToolWindow(call: ToolCall, turn: number, start: number, onEvent?: AgentEventHandler): { message: Message; cancelled: false } {
+    const note = `Tool "${call.name}" 未交回结果：工具工作窗口结束。请立即用已核实的信息作答，不再调用工具；如有未完成项请说明。`;
+    onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: false, bytes: note.length, error: '工具窗口结束' });
     return { message: createToolMessage(call.id, note, true), cancelled: false };
   }
 

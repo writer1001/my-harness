@@ -26,10 +26,11 @@ import { diag, writeAnswerSync, writeError } from '../utils/logger.js';
 import { projectRoot } from '../utils/project-root.js';
 import { aborted } from '../utils/abort.js';
 import { exportTraceLines } from './trace-export.js';
-import { collectOutputs, snapshotFiles } from './outputs.js';
+import { collectOutputs, snapshotFiles, writtenPaths } from './outputs.js';
 import { redact, secretValues } from './redact.js';
 import { RESULT_OPEN, RESULT_CLOSE, TRACE_FILE_NAME, MAX_TRACE_BYTES, CAP_LEVELS, SUBMIT_CAPS, MIRROR_CAPS, type TraceCaps } from './contract.js';
 import { mirrorRun } from './mirror.js';
+import { ProxyUnavailableError, selectBenchProxy } from './proxy.js';
 
 /** parse-args 的 bench 分支交下来的任务书。 */
 export interface BenchRequest {
@@ -91,27 +92,47 @@ export async function runBench(request: BenchRequest): Promise<void> {
   const started = performance.now();
   const startedAt = new Date().toISOString();
   const host = platformHost(request.baseUrl);
-  const cfg = benchScopedConfig(await loadConfig(request.configPath), resolve(process.cwd()));
+  let cfg = benchScopedConfig(await loadConfig(request.configPath), resolve(process.cwd()));
   const { bench } = cfg;
-  if (bench.finalizeReserveMs >= bench.budgetMs) {throw new Error('bench.finalizeReserveMs 必须小于 bench.budgetMs');}
+  if (bench.budgetMs >= bench.platformLimitMs || bench.finalizeReserveMs + bench.toolResultReserveMs + bench.toolCapMs > bench.budgetMs) {
+    throw new Error('评测预算不合法：bench.budgetMs 须低于 platformLimitMs，且须容纳收尾、模型收束和一次完整工具调用');
+  }
   const template = cfg.llmProviders[bench.providerIndex];
   if (template === undefined) {throw new Error('bench.providerIndex 超出 llmProviders 范围');}
 
   // 一个绝对期限，两个视图：signal 到点真打断在途调用；remainingWorkMs 让循环提前不再开新轮。
-  const workDeadline = Date.now() + bench.budgetMs - bench.finalizeReserveMs;
-  const runDeadline = Date.now() + bench.budgetMs;
-  const remainingWorkMs = (): number => Math.max(0, workDeadline - Date.now());
+  const workDeadline = started + bench.budgetMs - bench.finalizeReserveMs;
+  const runDeadline = started + bench.budgetMs;
+  const remainingWorkMs = (): number => Math.max(0, workDeadline - performance.now());
   const controller = new AbortController();
-  const killer = setTimeout(() => {controller.abort();}, Math.max(0, workDeadline - Date.now()));
+  const killer = setTimeout(() => {controller.abort();}, Math.max(0, workDeadline - performance.now()));
 
   // 敏感值集合：本题 key + 本地所有已配凭据（工具报错可能回显配置内容，宁可多滤）。
   const secrets = secretValues([request.key, cfg.searchApiKey, ...cfg.llmProviders.map((p) => p.apiKey)]);
   const clean = (text: string): string => redact(text, secrets);
 
   try {
-    diag('bench', `平台模型主机 ${clean(host)} · 整题预算 ${bench.budgetMs}ms（跑题 ${bench.budgetMs - bench.finalizeReserveMs}ms + 收尾 ${bench.finalizeReserveMs}ms）· 单调用硬顶 ${bench.toolCapMs}ms`);
-    const model = await resolveModel(cfg, request, template.model, controller.signal, clean);
+    diag('bench', `平台模型主机 ${clean(host)} · 平台限时 ${bench.platformLimitMs}ms · 本地预算 ${bench.budgetMs}ms（含落盘 ${bench.finalizeReserveMs}ms、模型收束 ${bench.toolResultReserveMs}ms）· 单调用硬顶 ${bench.toolCapMs}ms`);
     const workdir = resolve(process.cwd());
+    const tracePath = join(workdir, TRACE_FILE_NAME);
+    const proxyStarted = performance.now();
+    let egress;
+    try {
+      const { proxy, egress: mode } = await selectBenchProxy(cfg.networkProxy, cfg.proxyOnUnavailable ?? 'fail',
+        [host, ...cfg.llmProviders.flatMap((p) => URL.canParse(p.baseUrl) ? [new URL(p.baseUrl).hostname] : [])], controller.signal);
+      egress = mode;
+      const { networkProxy: _oldProxy, ...rest } = cfg;
+      cfg = { ...rest, ...(proxy !== undefined ? { networkProxy: proxy } : {}) };
+    } catch (error: unknown) {
+      if (!(error instanceof ProxyUnavailableError)) {throw error;}
+      const answer = clean(error.message);
+      diag('bench', answer);
+      await writeFile(tracePath, renderTrace([], request.text, clean, CAP_LEVELS, MAX_TRACE_BYTES, '交卷'), 'utf8');
+      writeAnswerSync(resultBlock(answer, [], tracePath));
+      process.exit(0);
+    }
+    const proxyPreflightMs = Math.round(performance.now() - proxyStarted);
+    const model = await resolveModel(cfg, request, template.model, controller.signal, clean);
     const before = await snapshotFiles(workdir);
     // 平台固定 OpenAI Chat 方言与地址/凭据；能力声明（视觉/工具）从继承项取，可被 bench 覆盖。
     const baseConfig: LLMProviderConfig = {
@@ -127,6 +148,7 @@ export async function runBench(request: BenchRequest): Promise<void> {
         profile: request.profile ?? bench.profile,
         toolTimeoutCapMs: bench.toolCapMs,
         remainingWorkMs,
+        toolResultReserveMs: bench.toolResultReserveMs,
       });
       const result = await runAndRecord(runtime, request.text, createSilentViewer(), undefined, controller.signal, content);
       return { runtime, result, usedImages: typeof content !== 'string', prompt: request.text, attempt: retried ? 'text-after-image-rejection' : 'first' };
@@ -142,29 +164,29 @@ export async function runBench(request: BenchRequest): Promise<void> {
     }
 
     const history = run.runtime.session.getHistory();
-    const tracePath = join(workdir, TRACE_FILE_NAME);
     // 交卷体按预算收缩字段，本地镜像留宽松档：平台受上传窗口约束，复盘不受。
     const trace = renderTrace(history, request.text, clean, CAP_LEVELS, MAX_TRACE_BYTES, '交卷');
     await writeFile(tracePath, trace, 'utf8'); // 写完即关（writeFile 自带关闭）
-    const mirrorTrace = renderTrace(history, request.text, clean, [MIRROR_CAPS], Number.POSITIVE_INFINITY, '镜像');
 
-    const { outputs, omitted } = await collectOutputs(workdir, before, secrets, request.text);
+    const { outputs, omitted } = await collectOutputs(workdir, before, secrets, request.text, writtenPaths(history));
     const answer = clean(pickAnswer(run.result, history)
       + (omitted > 0 ? `\n\n产物仅提交最相关的 ${outputs.length} 项，另省略 ${omitted} 项。` : ''));
-    // 尖括号转义：模型正文里若出现 </hb_result> 会提前终结结果块，把一题变成 output_error。
-    const json = JSON.stringify({ answer, outputs, trace: tracePath })
-      .replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
-    const block = `${RESULT_OPEN}\n${json}\n${RESULT_CLOSE}`;
-
-    if (bench.persist) {
-      await mirrorOrFail({ cfg, startedAt, started, run, host, model, clean, workdir, outputs, omitted, trace: mirrorTrace, block, runDeadline });
-    }
-
+    const block = resultBlock(answer, outputs, tracePath);
     writeAnswerSync(block);
+    if (bench.persist && performance.now() < runDeadline) {
+      const mirrorTrace = renderTrace(history, request.text, clean, [MIRROR_CAPS], Number.POSITIVE_INFINITY, '镜像');
+      await mirrorOrFail({ cfg, startedAt, started, run, host, model, clean, workdir, outputs, omitted, trace: mirrorTrace, block, runDeadline, egress, proxyPreflightMs });
+    }
     process.exit(0);
   } finally {
     clearTimeout(killer);
   }
+}
+
+/** 避免正文里的尖括号提前终结结果块。 */
+function resultBlock(answer: string, outputs: readonly { path: string; content: string }[], trace: string): string {
+  const json = JSON.stringify({ answer, outputs, trace }).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
+  return `${RESULT_OPEN}\n${json}\n${RESULT_CLOSE}`;
 }
 
 /** 镜像是复盘材料：失败只诊断，绝不阻断交卷（同 cache/manifest 的降级纪律）。 */
@@ -172,10 +194,11 @@ async function mirrorOrFail(args: {
   readonly cfg: ResolvedConfig; readonly startedAt: string; readonly started: number; readonly run: Attempt;
   readonly host: string; readonly model: string; readonly clean: (text: string) => string;
   readonly workdir: string; readonly outputs: readonly { readonly path: string }[]; readonly omitted: number;
+  readonly egress: import('./proxy.js').BenchEgress; readonly proxyPreflightMs: number;
   readonly trace: string; readonly block: string; readonly runDeadline: number;
 }): Promise<void> {
-  const { cfg, startedAt, started, run, host, model, clean, workdir, outputs, omitted, trace, block, runDeadline } = args;
-  const wait = Math.min(5_000, Math.max(0, runDeadline - Date.now()));
+  const { cfg, startedAt, started, run, host, model, clean, workdir, outputs, omitted, trace, block, runDeadline, egress, proxyPreflightMs } = args;
+  const wait = Math.min(5_000, Math.max(0, runDeadline - performance.now()));
   if (wait === 0) {diag('bench', '收尾预算已用尽，跳过本地镜像'); return;}
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -185,6 +208,7 @@ async function mirrorOrFail(args: {
         artifacts: outputs.map((o) => o.path),
         summary: {
           startedAt,
+          egress, proxyPreflightMs,
           durationMs: Math.round(performance.now() - started),
           host: clean(host),
           model: clean(model),

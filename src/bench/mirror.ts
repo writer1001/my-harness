@@ -13,11 +13,14 @@
 import { appendFile, copyFile, mkdir, mkdtemp, realpath, stat, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import type { TokenUsage } from '../types/index.js';
+import type { BenchEgress } from './proxy.js';
 import { TRACE_FILE_NAME } from './contract.js';
 
 export interface RunSummary {
   readonly startedAt: string;
   readonly durationMs: number;
+  readonly egress?: BenchEgress;
+  readonly proxyPreflightMs?: number;
   readonly host: string;
   readonly model: string;
   readonly vision: boolean;

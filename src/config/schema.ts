@@ -72,6 +72,8 @@ export const userConfigSchema = z.object({
   }).optional(),
   /** 网络出口（可整块省略 = 直连）。 */
   network: z.object({
+    proxyOnUnavailable: z.enum(['fail', 'direct']).optional()
+      .describe('评测启动器预检失败时的出口策略：默认 fail，不发送目标请求；direct 显式警告后直连'),
     // 只收 http(s) 形式：Node 侧的代理开关只认这两类，socks 会被静默忽略。宁在装载期拒掉，
     // 也不要同一份配置在 fetch 链路与浏览器链路上一半生效一半不生效。
     proxy: z.string().trim().min(1).refine((value) => {
@@ -119,9 +121,13 @@ export const userConfigSchema = z.object({
       .describe('平台模型能否看图；未写时继承指定 provider 的声明，视觉题必须确认并开启'),
     supportsTools: z.boolean().optional()
       .describe('平台端点是否支持原生 tool_calls；未写时继承指定 provider，false 时套文本协议兜底'),
+    platformLimitMs: z.number().int().positive().max(3_600_000)
+      .describe('数据集的题目硬限时；Runner 不传，默认依据 websearch-bench@v1 实测'),
     budgetMs: z.number().int().min(10_000).max(3_600_000)
-      .describe('整题挂钟预算：平台缺省 600s 强杀，这里取 500s 留收尾；单题时限不同在此覆盖'),
-    finalizeReserveMs: z.number().int().min(1_000).max(300_000).default(30_000)
+      .describe('本地整题挂钟预算，含收尾，须低于数据集硬限时'),
+    toolResultReserveMs: z.number().int().min(1_000).max(300_000)
+      .describe('模型收束预留：工作期限前这段时间不再执行工具'),
+    finalizeReserveMs: z.number().int().min(1_000).max(300_000)
       .describe('预算末尾留给轨迹/产物/镜像/结果块的时间，预算不足时不再开新轮'),
     toolCapMs: z.number().int().min(1_000).max(600_000)
       .describe('单次工具调用硬顶：连"工具自声明优先"的豁免也封顶——限时环境里一个长下载能吃光整题预算'),
