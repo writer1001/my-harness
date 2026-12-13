@@ -31,11 +31,16 @@ export const fetchParameters = z.object({
   url: z.string().describe('待抓取的绝对 http(s) URL'),
   method: z.enum(['GET', 'HEAD']).describe('HTTP 方法；默认为 GET').optional(),
   headers: z.record(z.string(), z.string()).describe('额外的请求头，如 {"Accept": "text/html"}').optional(),
-  /** 最大读取字符数，超出截断并标注；0 表示不截断。默认 5 万。 */
-  max_chars: z.number().int().min(0).max(200_000).default(50_000).optional(),
+  /** 最大读取字符数，超出截断并标注；0 表示不截断。默认 8 千。 */
+  max_chars: z.number().int().min(0).max(200_000).default(8_000).optional()
+    .describe('返回正文的最大字符数（默认 8000，0=不截断）；缓存里是全量，加大或翻页都不重发网络'),
   /** 读取窗口起点：跳过提取后正文的前 N 字符（翻页用）。只影响返回，不影响缓存内容（存全量）。 */
   offset: z.number().int().min(0).default(0).optional()
-    .describe('从正文第 N 个字符开始返回（0=从头）；配合 max_chars 分段读长页，不影响本地缓存'),
+    .describe('从正文第 N 个字符开始（0=从头）；与 find 合用表示"从第 N 字符起找"，不影响本地缓存'),
+  /** 定位窗口：在正文里找这段文字，返回命中处附近的窗口并标注位置（空白与大小写宽容）。 */
+  find: z.string().min(1).max(200).optional()
+    .describe('要找的原话或关键词（词间允许标点与换行，不分大小写），直接返回命中处附近的正文'
+      + '与命中位置（第几字符、共几处）。在长页里定位一条事实用它，不要用 offset 一点点挪着重取'),
   /** 可重试的 HTTP 状态码列表；空数组显式关闭状态码重试。 */
   retry_on: z.array(z.number().int().min(100).max(599)).max(10).optional()
     .describe('可重试的状态码列表（默认对 429/503 退避一次，空数组不重试），常见值 [429,502,503,504]'),
@@ -62,12 +67,16 @@ export interface FetchToolOptions {
 const MAX_CRAWL_DELAY_WAIT_MS = 20_000;
 /** 链外杂项余量：缓存磁盘读写、正文闸门复读、预热的 discardBody。 */
 const CHAIN_MARGIN_MS = 15_000;
+/** 命中数只报到这个上限：定位用不着知道一处还是三百处，逐处数反而白扫全文。 */
+const MATCH_REPORT_CAP = 20;
 
 export class FetchTool implements Tool {
   readonly name = 'web-fetch';
   // 纯只读：同轮相邻调用可并行执行（AgentLoop 按本声明分组，结果按调用序写回）。
   readonly concurrency = 'parallel' as const;
-  readonly description = '抓取单个网页或 API 端点；网页自动提取正文，其余按纯文本返回，以控制 token 消耗。整站/多页用 web-crawl。';
+  readonly description = '抓取单个网页或 API 端点；网页自动提取正文，其余按纯文本返回，以控制 token 消耗。'
+    + '默认只回前 8000 字符：在长页里找一条事实请传 find，读后文传 offset（全量已进本地缓存，重取零网络）。'
+    + '整站或多页用 web-crawl（云端）/ site-crawl（本地）。';
 
   readonly parameters: JSONSchema = zodSchemaToToolParameters(fetchParameters);
 
@@ -112,7 +121,9 @@ export class FetchTool implements Tool {
     const parsed = parseToolArgs(fetchParameters, args);
     if (!parsed.ok) {return parsed;}
 
-    const { url, method = 'GET', headers, max_chars = 50_000, offset = 0, retry_on, use_cache = true } = parsed.data;
+    const { url, method = 'GET', headers, max_chars = 8_000, offset = 0, find, retry_on, use_cache = true } = parsed.data;
+    // 全空白的 find 会被编成"处处命中"的正则，把开头当成命中位置——宁可拒了让模型改写。
+    if (find !== undefined && find.trim() === '') {return { ok: false, error: 'Invalid arguments: find 不能只含空白' };}
 
     // URL 校验（绝对性/协议/公网/重定向逐跳）集中在 safeFetch，不在此重复。
     // robots 检查先于一切网络动作（含缓存再验证）：礼貌开关由用户配置决定，模型不可翻转；
@@ -150,7 +161,7 @@ export class FetchTool implements Tool {
       : undefined;
     const stale = cache !== undefined && cacheKey !== undefined ? await cache.entry(cacheKey) : undefined;
     if (stale !== undefined && stale.fresh) {
-      return { ok: true, data: annotateHit(stale.body, max_chars, offset, '本地缓存命中') };
+      return { ok: true, data: annotateHit(stale.body, max_chars, offset, find, '本地缓存命中') };
     }
     const conditional: Record<string, string> = {};
     if (stale?.etag !== undefined) {conditional['If-None-Match'] = stale.etag;}
@@ -185,7 +196,7 @@ export class FetchTool implements Tool {
         // 304：服务器确认内容未变——只花一个空头，刷新时间窗后复用旧副本。
         if (response.status === 304 && cache !== undefined && cacheKey !== undefined && stale !== undefined) {
           await cache.touch(cacheKey);
-          return { ok: true, data: annotateHit(stale.body, max_chars, offset, '缓存再验证命中(304)') };
+          return { ok: true, data: annotateHit(stale.body, max_chars, offset, find, '缓存再验证命中(304)') };
         }
 
         // 非 2xx：不读体也要把连接还回池里，否则失败的页面会占着连接不放。
@@ -227,7 +238,7 @@ export class FetchTool implements Tool {
           };
         }
 
-        const truncated = windowed(body, max_chars, offset);
+        const truncated = windowed(body, max_chars, offset, find);
 
         // 只存文本类 2xx 正文（存提取后的结果，命中时零解析成本）；顺带记下服务器指纹。
         if (cache !== undefined && cacheKey !== undefined) {
@@ -255,7 +266,7 @@ export class FetchTool implements Tool {
         }
         // 再验证请求失败但本地有旧副本：降级用旧内容（stale 优于无）。
         if (stale !== undefined && cacheKey !== undefined) {
-          return { ok: true, data: annotateHit(stale.body, max_chars, offset, '再验证失败，返回本地旧副本') };
+          return { ok: true, data: annotateHit(stale.body, max_chars, offset, find, '再验证失败，返回本地旧副本') };
         }
         const hint = proxyHint(error);
         const reason = error instanceof Error ? error.message : String(error);
@@ -320,19 +331,50 @@ function stableHeaders(headers: Record<string, string> | undefined): string {
     .join('&');
 }
 
-/** 命中回喂时标明来源与上限内截断，让模型知道这是旧快照。 */
-function annotateHit(body: string, maxChars: number, offset: number, label: string): string {
-  return `[${label}]\n${windowed(body, maxChars, offset)}`;
+/** 命中回喂时标明来源与上限内截断，让模型知道这是旧快照（find 在命中副本上同样有效）。 */
+function annotateHit(body: string, maxChars: number, offset: number, find: string | undefined, label: string): string {
+  return `[${label}]\n${windowed(body, maxChars, offset, find)}`;
 }
 
 /**
- * 取回窗口的唯一写法：从第 offset 个字符起给 maxChars，并如实标注原文总长。
- * 正常路径与三种缓存命中都用它——各写一遍迟早漂移成"命中时标注格式不一样"。
+ * 取回窗口的唯一写法：offset 起点、maxChars 长度、find 定位三者共用同一套正文坐标
+ * （标注里的位置都是原始正文的下标，模型据此可继续 offset）。
+ * 正常路径与三种缓存命中都走它——各写一遍迟早漂移成"命中时标注格式不一样"。
  */
-function windowed(body: string, maxChars: number, offset: number): string {
-  const slice = offset > 0 ? body.slice(offset) : body;
-  const head = offset > 0 ? `[偏移 ${offset}]（总长 ${body.length}）\n` : '';
-  return head + truncateText(slice, maxChars);
+function windowed(body: string, maxChars: number, offset: number, find?: string): string {
+  if (find === undefined) {
+    const slice = offset > 0 ? body.slice(offset) : body;
+    const head = offset > 0 ? `[偏移 ${offset}]（总长 ${body.length}）\n` : '';
+    return head + truncateText(slice, maxChars);
+  }
+  const search = body.slice(offset);
+  const hits = [...search.matchAll(findPattern(find))];
+  if (hits.length === 0) {
+    const where = offset > 0 ? `从第 ${offset} 字符起` : '全文';
+    const next = offset > 0
+      ? '可把 offset 归零从头找、换更短的关键词，或按 offset 分段读。'
+      : '可换更短的关键词，或按 offset 分段读确认这段正文是否存在。';
+    return `[未命中] ${where}没找到「${find.trim()}」（正文总长 ${body.length}）。${next}`;
+  }
+  const at = offset + (hits[0]?.index ?? 0);
+  // 命中点摆在窗口前 1/3：前面留一点上下文，后面留更多正文（结论句通常跟在命中之后）。
+  const start = Math.max(0, at - Math.floor(maxChars / 3));
+  const total = hits.length >= MATCH_REPORT_CAP ? `${MATCH_REPORT_CAP}+` : String(hits.length);
+  return `[命中第 1/${total} 处（第 ${at} 字符，正文总长 ${body.length}）]\n`
+    + truncateText(body.slice(start), maxChars);
+}
+
+/**
+ * 把模型的查找串编成"逐词宽容"的正则：词与词之间允许出现至多 FIND_GAP 个空白或标点，
+ * 因为提取后的正文里同一句话常被换行、括号、引号拆开——实测 "recall (3% of tokens)" 用
+ * 严格空白匹配就命中不了，模型只能退回反复重取整页，正是本参数要消灭的行为。
+ * 间隔有上限，是为了不在两段无关正文之间制造假命中。所有词内元字符转义：
+ * 这里收的是原话，不是正则语法。
+ */
+function findPattern(needle: string): RegExp {
+  const words = needle.trim().split(/\s+/).filter((word) => word !== '')
+    .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return new RegExp(words.join('[\\s\\W]{0,8}'), 'gi');
 }
 
 /** 判断响应是否应走 HTML 正文提取。 */

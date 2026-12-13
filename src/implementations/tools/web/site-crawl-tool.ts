@@ -41,6 +41,9 @@ export const siteCrawlParameters = z.object({
     .describe('每页正文最多返回字符数（总 token 由页数×此值约束），默认 3000'),
   delay_ms: z.number().int().min(0).max(5_000).default(300).optional()
     .describe('同域请求最小间隔（毫秒），默认 300'),
+  match: z.string().min(1).max(200).optional()
+    .describe('只回传正文中匹配该正则的行（每页给出命中条数）：跨页统计、日期/编号抽取用它，'
+      + '不必把整页正文灌进窗口'),
 });
 
 export type SiteCrawlToolArgs = z.infer<typeof siteCrawlParameters>;
@@ -53,8 +56,15 @@ export interface SiteCrawlToolOptions {
   readonly session?: SiteSession;    // 站点浏览态：同域逐页带 Referer 与游客 cookie
   readonly fetchImpl?: typeof fetch;
   readonly cache?: ResponseCache;    // 逐页正文写入本地缓存（装配层注入）：被窗口折叠后模型可单页重取，零网络
+  readonly maxInjectChars?: number;  // 单次调用回喂的正文总量上限；测试用小值验证压缩
 }
 
+/** 单次调用回喂的正文总量上限：爬取的意义在于覆盖面，覆盖面靠倾倒正文换不来。 */
+const MAX_CRAWL_INJECT = 30_000;
+/** 有 match 时每页最多显示几行：再多就把"筛选"变回"倾倒"。 */
+const MAX_MATCH_LINES = 20;
+/** 每页显示下限：低于此值整页只剩半句话，不如让模型收页数。 */
+const MIN_PAGE_INJECT = 300;
 /** 跟踪参数前缀：与页面内容无关，剥掉让同一页收敛为一个键。 */
 const TRACKING_PARAMS = /^(utm_|spm|scm|_ga$|gs_l|fbclid|gclid)/;
 
@@ -78,7 +88,8 @@ export class SiteCrawlTool implements Tool {
   readonly name = 'site-crawl';
   readonly description =
     '本地整站爬取循环：从起始 URL 起按深度/广度限幅抓页（自动去重、同域限速、可配路径过滤，'
-    + 'respect 时遵守 robots）。结果每页截断返回。付费替代 web-crawl 更快更省，二者选一。';
+    + 'respect 时遵守 robots）。跨页计数/抽取请配 match 只回命中行；不传则每页截断返回正文。'
+    + '各页已写进本地缓存，之后可用 web-fetch 的 find 精确重取单页。';
   readonly parameters: JSONSchema = zodSchemaToToolParameters(siteCrawlParameters);
 
   /** 整轮爬取的时间预算（单次 execute 的挂钟截止 = 本预算 + 收尾余量）。 */
@@ -91,6 +102,7 @@ export class SiteCrawlTool implements Tool {
   private readonly doFetch: typeof fetch;
   private readonly robots: RobotsCache;
   private readonly cache: ResponseCache | undefined;
+  private readonly maxInjectChars: number;
 
   constructor(options: SiteCrawlToolOptions = {}) {
     this.budgetMs = options.timeoutMs ?? 120_000;
@@ -102,13 +114,14 @@ export class SiteCrawlTool implements Tool {
     this.doFetch = options.fetchImpl ?? fetch;
     this.robots = new RobotsCache({ fetchImpl: this.doFetch, allowPrivate: this.allowPrivate, viaProxy: this.viaProxy });
     this.cache = options.cache;
+    this.maxInjectChars = options.maxInjectChars ?? MAX_CRAWL_INJECT;
   }
 
   async execute(args: unknown, context: ToolContext): Promise<ToolResult> {
     const parsed = parseToolArgs(siteCrawlParameters, args);
     if (!parsed.ok) {return parsed;}
     const { url, max_depth = 1, max_breadth = 10, limit = 20, same_origin = true,
-      select_paths, exclude_paths, max_chars = 3_000, delay_ms = 300 } = parsed.data;
+      select_paths, exclude_paths, max_chars = 3_000, delay_ms = 300, match } = parsed.data;
 
     const start = normalizeUrl(url);
     if (start === null) {return { ok: false, error: 'Invalid arguments: url 必须是绝对 http(s) URL' };}
@@ -129,6 +142,12 @@ export class SiteCrawlTool implements Tool {
     if (typeof excluderResult === 'string') {return { ok: false, error: excluderResult };}
     const selectors = selectorResult;
     const excluders = excluderResult;
+    // match 同样是模型写的正则：非法模式当场回喂，不抛穿 execute。
+    let matcher: RegExp | undefined;
+    if (match !== undefined) {
+      try {matcher = new RegExp(match);}
+      catch {return { ok: false, error: `Invalid arguments: match 不是合法正则 "${match.slice(0, 60)}"` };}
+    }
 
     // robots 预检起始页：禁入则整轮不启动（礼貌检查在任何抓取之前）。
     if (this.robotsDefault === 'respect') {
@@ -248,14 +267,29 @@ export class SiteCrawlTool implements Tool {
       }
     }
 
+    // 页数 × 每页字符可以乘出几十万字（limit 60 × max_chars 20000 = 120 万），而"总量由模型自己
+    // 负责"在实践中不成立：它会先按上限要满。这里按页数均摊一个总上限，压不下去就在摘要里说明。
+    const perPage = pages.length > 0
+      ? Math.max(MIN_PAGE_INJECT, Math.floor(this.maxInjectChars / pages.length))
+      : max_chars;
+    const showChars = Math.min(max_chars, perPage);
     const lines = [`本地爬取 "${start}"（depth≤${max_depth}, breadth≤${max_breadth}, limit=${limit}）`
       + `实抓 ${pages.length} 页：`];
+    let matchedPages = 0;
     for (const [index, page] of pages.entries()) {
       lines.push('', `===== [${index + 1}] (d${page.depth}) ${page.url} =====`);
-      lines.push(truncateText(page.body, max_chars, '本页已截断'));
+      if (matcher === undefined) {lines.push(truncateText(page.body, showChars, '本页已截断')); continue;}
+      // 命中行按页给出条数：模型要的是"哪些页有、有几条"，不是整页正文。
+      const hits = page.body.split('\n').filter((line) => line.trim() !== '' && matcher.test(line));
+      if (hits.length === 0) {lines.push('（本页无命中行）'); continue;}
+      matchedPages += 1;
+      lines.push(...hits.slice(0, MAX_MATCH_LINES));
+      if (hits.length > MAX_MATCH_LINES) {lines.push(`（本页另有 ${hits.length - MAX_MATCH_LINES} 条命中未显示）`);}
     }
     const timedOut = Date.now() >= deadline && frontier.length > 0;
     lines.push('', `—— 摘要：去重/重复 ${skipped}，robots 禁入 ${refused}，失败 ${failed}，`
+      + (matcher !== undefined ? `命中页 ${matchedPages}/${pages.length}（每页最多显示 ${MAX_MATCH_LINES} 行），` : '')
+      + (showChars < max_chars ? `每页显示已压到 ${showChars} 字（受单次注入总量 ${this.maxInjectChars} 约束），` : '')
       + `队列剩余 ${frontier.length}${timedOut ? (capLimited ? '（受本轮时限截停，已抓页面照实返回）' : '（超时截停）') : pacingStop ? '（站点要求的间隔长于剩余预算，先收轮）' : ''}。`
       + (frontier.length > 0 && !timedOut && !pacingStop ? '已达页数上限。' : ''));
     return { ok: true, data: lines.join('\n') };

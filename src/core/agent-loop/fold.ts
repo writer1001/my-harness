@@ -60,7 +60,7 @@ const LEVEL_MULTIPLIER: Record<RetentionLevel, number> = {
  * 顺带给父代理把结论消化进回答的时间。
  */
 export const RETENTION: Readonly<Record<string, Retention>> = {
-  'web-fetch':  { level: 'cached',  hint: '重发同一 web-fetch 走本地缓存（0 网络）；读中段传 offset' },
+  'web-fetch':  { level: 'cached',  hint: '重发同一 web-fetch 走本地缓存（0 网络）；找事实传 find，读后文传 offset' },
   'web-search': { level: 'cached',  hint: '重发同查询走本地缓存' },
   'site-crawl': { level: 'cached',  hint: '各页已入本地缓存：用 web-fetch 按 URL 单页重取' },
   'file-download':  { level: 'on-disk', hint: '产物已落盘（见调用参数/回报路径）：用 file-info / file-read 检视' },

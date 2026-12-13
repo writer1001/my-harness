@@ -175,7 +175,7 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
   });
 
   it('首轮请求只声明评测角色保留的工具，仍能读文档和写产物', () => {
-    expect(wireTools).toEqual(['web-search', 'web-fetch', 'web-render', 'file-read', 'file-write', 'file-info', 'document-read', 'shell']);
+    expect(wireTools).toEqual(['web-search', 'web-fetch', 'web-render', 'site-crawl', 'file-read', 'file-write', 'file-info', 'document-read', 'shell']);
   });
 
   it('三字段齐备且形状合法：answer 含 42、outputs 有 answer.txt、trace 为绝对 .jsonl', () => {
@@ -268,17 +268,36 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
     }
   });
 
-  it('坏代理默认拒绝：不访问模型，仍交唯一结果块和可读轨迹', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'myharness-proxy-fail-'));
+  // 缺省取向就是这个用例：坏代理不阻断作答，只警告。反面实测过——缺省 fail 时
+  // 代理软件没开的那场跑分 5 题全在 3 秒内交"没运行"，0 token、0 分。
+  it('坏代理时缺省降级直连：显式警告后照常作答', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'myharness-proxy-direct-'));
     try {
-      const calls = seen.hits.length;
       const fixture = JSON.parse(await readFile(join(workdir, 'bench-config.json'), 'utf8')) as Record<string, unknown>;
-      // HTTP mock 不能完成 TLS 握手，因此是可重复的坏代理，不赌端口是否空闲。
+      // HTTPS 打到 HTTP mock：TLS 握手必然失败，是可重复的坏代理，不赌端口是否空闲。
       fixture.network = { proxy: `https://127.0.0.1:${port}` };
       fixture.bench = { persist: false };
       await writeFile(join(dir, 'config.json'), JSON.stringify(fixture));
+      const direct = await execFileAsync(DSH, ['--baseurl', `http://127.0.0.1:${port}/v1`, '--key', SENTINEL, 'prompt', PROMPT],
+        { cwd: dir, timeout: 15_000 });
+      expect(direct.stderr).toContain('已绕过代理直连');
+      expect(direct.stderr).toContain('真实 IP');
+      expect(direct.stdout).toContain(RESULT_OPEN);
+      expect(await readFile(join(dir, 'answer.txt'), 'utf8')).toBe('42');
+    } finally {await rm(dir, { recursive: true, force: true });}
+  }, 20_000);
+
+  it('坏代理显式设 fail：不发目标请求，交失败说明并留下本地镜像', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'myharness-proxy-fail-'));
+    const mirror = join(REPO, 'bench-runs-e2e-blocked');
+    try {
+      const calls = seen.hits.length;
+      const fixture = JSON.parse(await readFile(join(workdir, 'bench-config.json'), 'utf8')) as Record<string, unknown>;
+      fixture.network = { proxy: `https://127.0.0.1:${port}`, proxyOnUnavailable: 'fail' };
+      fixture.bench = { persist: true, persistDir: 'bench-runs-e2e-blocked' };
+      await writeFile(join(dir, 'config.json'), JSON.stringify(fixture));
       const failed = await execFileAsync(DSH, ['--baseurl', `http://127.0.0.1:${port}/v1`, '--key', SENTINEL, 'prompt', '测试代理'],
-        { cwd: dir, timeout: 12_000 });
+        { cwd: dir, timeout: 15_000 });
       const block = JSON.parse(failed.stdout.split(RESULT_OPEN)[1]?.split(RESULT_CLOSE)[0] ?? '') as { answer: string; outputs: unknown[]; trace: string };
       expect(failed.stdout.split(RESULT_OPEN)).toHaveLength(2);
       expect(block.answer).toContain('PROXY_UNAVAILABLE');
@@ -286,24 +305,15 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
       expect(await readFile(block.trace, 'utf8')).toContain('测试代理');
       expect(seen.hits).toHaveLength(calls);
       expect(failed.stderr).not.toContain(SENTINEL);
-    } finally {await rm(dir, { recursive: true, force: true });}
-  }, 15_000);
-
-  it('坏代理显式允许直连：发出警告后正常作答', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'myharness-proxy-direct-'));
-    try {
-      const fixture = JSON.parse(await readFile(join(workdir, 'bench-config.json'), 'utf8')) as Record<string, unknown>;
-      fixture.network = { proxy: `https://127.0.0.1:${port}`, proxyOnUnavailable: 'direct' };
-      fixture.bench = { persist: false };
-      await writeFile(join(dir, 'config.json'), JSON.stringify(fixture));
-      const direct = await execFileAsync(DSH, ['--baseurl', `http://127.0.0.1:${port}/v1`, '--key', SENTINEL, 'prompt', PROMPT],
-        { cwd: dir, timeout: 12_000 });
-      expect(direct.stderr).toContain('改走直连');
-      expect(direct.stderr).toContain('真实 IP');
-      expect(direct.stdout).toContain(RESULT_OPEN);
-      expect(await readFile(join(dir, 'answer.txt'), 'utf8')).toBe('42');
-    } finally {await rm(dir, { recursive: true, force: true });}
-  }, 15_000);
+      // 失败也必须可见：此前这条短路路径一行镜像都不写，只能靠平台数字倒推发生了什么。
+      const row = JSON.parse((await readFile(join(mirror, 'index.jsonl'), 'utf8')).trim()) as Record<string, unknown>;
+      expect(row.egress).toBe('blocked');
+      expect(row.finishReason).toBe('proxy-unavailable');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+      await rm(mirror, { recursive: true, force: true });
+    }
+  }, 20_000);
 
   it('内部状态落在工作目录（跨题隔离）：traces/ 与 hb-trace.jsonl 都在题内', async () => {
     const entries = await readdir(workdir);

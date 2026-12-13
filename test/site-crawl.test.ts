@@ -218,6 +218,41 @@ describe('SiteCrawlTool（本地爬取循环）', () => {
     }
   }, 30_000);
 
+  it('match 只回命中行并报命中页：跨页统计不必回显整页正文', async () => {
+    hits.clear();
+    const r = await tool().execute({ url: `${origin}/`, max_depth: 1, delay_ms: 0, match: 'PAGE-A' }, ctx);
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      // root 与 /b 的正文里没有 PAGE-A：它们必须显示"无命中行"而不是被静默跳过——
+      // 覆盖率本身就是统计题要的东西。
+      expect(r.data).toContain('实抓 3 页');
+      expect(r.data).toContain('命中页 1/3');
+      expect(r.data).toContain('PAGE-A 的正文内容');
+      expect(r.data).toContain('（本页无命中行）');
+      expect(r.data).not.toContain('用于验证提取。/a');  // 未命中页没有整页倒出来
+    }
+  }, 30_000);
+
+  it('match 非法正则回喂 ok:false 并点名参数（抛穿会被循环记成 bug）', async () => {
+    const bad = await tool().execute({ url: `${origin}/`, match: '[a-', delay_ms: 0 }, ctx);
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {expect(bad.error).toContain('match');}
+  });
+
+  it('页数一多就压低每页显示：limit × max_chars 不再等于注入量', async () => {
+    const capped = new SiteCrawlTool({
+      allowPrivate: true, robotsDefault: 'respect', timeoutMs: 30_000, maxInjectChars: 1_200,
+    });
+    const r = await capped.execute({ url: `${origin}/`, max_depth: 1, delay_ms: 0, max_chars: 20_000 }, ctx);
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.data).toContain('实抓 3 页');
+      expect(r.data).toContain('每页显示已压到 400 字');  // floor(1200 / 3)
+      expect(r.data).toContain('受单次注入总量 1200 约束');
+      expect(r.data).not.toContain('本页已截断，超出 19');  // 不是按 20000 截的
+    }
+  }, 30_000);
+
   it('坏参数：非 http 起始被拒', async () => {
     expect((await tool().execute({ url: 'file:///etc/passwd' }, ctx)).ok).toBe(false);
   });

@@ -39,7 +39,7 @@ function probe(proxy: URL, signal: AbortSignal): Promise<void> {
   });
 }
 
-export type BenchEgress = 'proxy' | 'direct' | 'none';
+export type BenchEgress = 'proxy' | 'direct' | 'none' | 'blocked';
 
 /** 一题只选一次出口；在运行时装配前同步 Node、浏览器/下载器配置与子进程环境。 */
 export async function selectBenchProxy(
@@ -66,7 +66,8 @@ export async function selectBenchProxy(
     }
     for (const key of PROXY_KEYS) {delete process.env[key];}
     delete process.env.NODE_USE_ENV_PROXY;
-    diag('bench', `${error.code}：出站代理预检失败，按配置改走直连；出口为真实 IP。`);
+    diag('bench', `${error.code}：出站代理预检失败，已绕过代理直连；本次出口为真实 IP。`
+      + '（若更要保住代理这一出口身份，设 network.proxyOnUnavailable="fail"，届时本题直接交失败说明）');
     return { egress: 'direct' };
   }
   const bypass = [process.env.no_proxy || process.env.NO_PROXY, 'localhost', '127.0.0.1', '::1', ...hosts].filter(Boolean).join(',');

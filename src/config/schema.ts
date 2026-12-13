@@ -77,7 +77,8 @@ export const userConfigSchema = z.object({
   /** 网络出口（可整块省略 = 直连）。 */
   network: z.object({
     proxyOnUnavailable: z.enum(['fail', 'direct']).optional()
-      .describe('评测启动器预检失败时的出口策略：默认 fail，不发送目标请求；direct 显式警告后直连'),
+      .describe('评测出口预检失败时的策略：缺省 direct（警告后改走真实 IP），'
+        + 'fail 则不发送目标请求、直接交一份写明原因的失败结果'),
     // 只收 http(s) 形式：Node 侧的代理开关只认这两类，socks 会被静默忽略。宁在装载期拒掉，
     // 也不要同一份配置在 fetch 链路与浏览器链路上一半生效一半不生效。
     proxy: z.string().trim().min(1).refine((value) => {

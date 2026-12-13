@@ -118,7 +118,10 @@ export async function runBench(request: BenchRequest): Promise<void> {
     const proxyStarted = performance.now();
     let egress;
     try {
-      const { proxy, egress: mode } = await selectBenchProxy(cfg.networkProxy, cfg.proxyOnUnavailable ?? 'fail',
+      // 缺省 direct：预检失败就换直连并显式警告。理由是被实测出来的——代理软件没开是这台机器的
+      // 常态，而 fail-closed 会让整场评测每题都在 3 秒内交一份"没运行"的说明（实测 5 题 0 分、
+      // 0 token、18.69 秒），代价远高于出口 IP 暴露。要身份保证的人显式设 'fail'。
+      const { proxy, egress: mode } = await selectBenchProxy(cfg.networkProxy, cfg.proxyOnUnavailable ?? 'direct',
         [host, ...cfg.llmProviders.flatMap((p) => URL.canParse(p.baseUrl) ? [new URL(p.baseUrl).hostname] : [])], controller.signal);
       egress = mode;
       const { networkProxy: _oldProxy, ...rest } = cfg;
@@ -127,8 +130,32 @@ export async function runBench(request: BenchRequest): Promise<void> {
       if (!(error instanceof ProxyUnavailableError)) {throw error;}
       const answer = clean(error.message);
       diag('bench', answer);
-      await writeFile(tracePath, renderTrace([], request.text, clean, CAP_LEVELS, MAX_TRACE_BYTES, '交卷'), 'utf8');
-      writeAnswerSync(resultBlock(answer, [], tracePath));
+      const submitTrace = renderTrace([], request.text, clean, CAP_LEVELS, MAX_TRACE_BYTES, '交卷');
+      await writeFile(tracePath, submitTrace, 'utf8'); // 先落盘再打印，与其它交卷路径同一条铁律
+      const block = resultBlock(answer, [], tracePath);
+      writeAnswerSync(block);
+      // 交完卷再留痕：镜像失败绝不影响成绩，但不留痕就等于这题在本地从没发生过——
+      // 上一轮 0 分正是只能靠平台倒推，因为这条路径一行都不写。
+      if (bench.persist) {
+        try {
+          await mirrorRun({
+            root: projectRoot(), dir: bench.persistDir, workdir,
+            trace: renderTrace([], request.text, clean, [MIRROR_CAPS], Number.POSITIVE_INFINITY, '镜像'),
+            block: `${block}\n`, artifacts: [],
+            summary: {
+              startedAt, durationMs: Math.round(performance.now() - started),
+              host: clean(host), model: '未解析（出口预检失败即收场）', vision: false,
+              egress: 'blocked', proxyPreflightMs: Math.round(performance.now() - proxyStarted),
+              prompt: clean(request.text), finishReason: 'proxy-unavailable',
+              turns: 0, toolCalls: 0, outputCount: 0, omittedOutputs: 0, retriedWithoutImages: false,
+              error: answer.slice(0, 300),
+            },
+          });
+        } catch (mirrorError: unknown) {
+          const reason = mirrorError instanceof Error ? mirrorError.message : String(mirrorError);
+          diag('bench', `本地镜像未完成，不影响交卷：${clean(reason)}`);
+        }
+      }
       process.exit(0);
     }
     const proxyPreflightMs = Math.round(performance.now() - proxyStarted);

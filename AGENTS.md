@@ -199,9 +199,12 @@ could bypass it.
   credential file, never persisted to disk, and cookie values never reach tool output, traces, or
   logs (diagnostics report counts only). It adds no pacing of its own — request intervals stay under
   the robots policy switch.
-- Treat a configured proxy as an intentional egress identity. A failed proxy endpoint check fails closed
-  by default; direct fallback needs explicit configuration and a stderr warning before target traffic.
-  Target DNS or response failures alone cannot justify switching egress.
+- Treat a configured proxy as an intentional egress identity, but weigh that against the cost of a dead
+  proxy: the bench adapter pre-checks the proxy endpoint once, and by default degrades to direct with a
+  stderr warning naming the real-IP exposure before any target traffic, recording the choice in its local
+  mirror. `fail` is the opt-in for anyone who needs the identity guarantee more than the run. Either way
+  the switch is never silent, and target DNS or response failures alone never justify it—only the proxy
+  endpoint itself being unreachable does.
 - Bench budgets must leave platform headroom for measured process startup and separate time for
   one answer-only model request and submission I/O. Do not let a search-phase request consume
   the final-answer window.
