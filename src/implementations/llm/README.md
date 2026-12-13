@@ -32,8 +32,24 @@
   后端故障**：signal 已起效或调用中收到中止，立即上抛而不轮换——对所有后端换着试一遍
   只会白烧日志与时间，把"调用方停手"伪装成"每家都坏了"。流式模式一旦已吐出增量就不再切换，防重复输出；
   实例跨用途共用，分流只是路由器换子序列。
+- **失败冷却**：某后端失败后记一个短窗口（缺省 30 秒，`LLMProviderRouterOptions.cooldownMs=0` 关闭），
+  窗口内后续调用把仍在冷却的后端排到末尾——否则首选后端持续故障时每轮都要先白烧一次必然失败的
+  请求。冷却中的后端并未出局，仍参与本轮兜底，所以"全失败抛最后一个错误"不变；窗口过期自然回原位，
+  另一个后端成功也不替它清冷却（没被证明恢复）。这是纯内部调度状态，不触碰发给模型的任何内容，
+  也不击穿前缀缓存；全部后端都在冷却时退回原序，保持顺序确定。
 - 流式解析各家分帧不同（单行 data、双行 event+data、整对象增量），都归一成同一族
   chunk（文本增量/调用增量/用量/收尾），循环只消费这一族。
+- **用量与缓存遥测**：`TokenUsage.cachedTokens` 是命中提示缓存的输入 token 数（promptTokens
+  的子集），三家方言各自解析厂商字段——OpenAI/DeepSeek `prompt_tokens_details.cached_tokens`
+  或 `prompt_cache_hit_tokens`、Anthropic `cache_read_input_tokens`、Gemini
+  `cachedContentTokenCount`。厂商不报就缺席，不伪造 0；"缺席"和"0% 命中"是两种诊断信号。
+  `utils/format` 的 `cacheHitText` 是三个呈现面共用的口径。另有 `cacheCreationTokens`（仅显式断点
+  方言上报）与 `cacheWriteText`：写入缓存要付溢价，只有把命中量与写入量并列看，才能判断 D2 的
+  断点划不划算——命中率长期偏低时写入是净亏。两者都遵守"厂商不报就缺席"。
+- **显式缓存断点**：OpenAI/DeepSeek/Gemini 自动缓存，Anthropic 必须显式打 `cache_control`。
+  配置的 `llmProviders[].cacheControl` 仅对 anthropic 方言生效：在 system（角色提示）与最后一个
+  工具定义上打 ephemeral 断点，这段前缀会话内字节不变、跨轮命中。缺省关闭，收益以 cachedTokens
+  遥测验证——断点位置变动会击穿缓存，别在运行时改。
 
 易错点：在这一层之外翻译报文；把厂商名当 type 新增（type 是方言）；给不支持视觉的
 模型发图片数组；把条件请求式的"这行解析不了"当错误抛出（流式坏行跳过是宽容策略，

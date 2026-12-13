@@ -37,6 +37,7 @@ export interface ResolvedLLMProvider {
   readonly apiKey: string;    // 空串 = 未配，fail-at-use
   readonly supportsVision: boolean;  // 缺省 false（当作文本模型）
   readonly supportsTools: boolean;   // 缺省 true；false 时工厂套文本协议兜底
+  readonly cacheControl: boolean;    // 缺省 false；仅 Anthropic 方言据此打显式缓存断点
 }
 
 /** 按用途分流的后端序列（llmProviders 下标）；缺项 = 回退全序列。 */
@@ -53,6 +54,7 @@ export interface ResolvedDefaults {
   readonly maxTokens: number;
   readonly toolFreshTurns: number;   // 折叠投影：保留全文的最近工具轮数（0=关闭）
   readonly toolTimeoutMs: number;    // 单次工具调用挂钟截止（0=不限），工具自带值优先
+  readonly maxParallelTools: number; // 同轮并发工具调用上限（分批执行）
 }
 
 /** 评测适配层的运行参数（缺省在此定死，schema 只做形状把关）。 */
@@ -115,6 +117,7 @@ export async function loadConfig(
     apiKey: provider.apiKey ?? '',
     supportsVision: provider.supportsVision ?? false,
     supportsTools: provider.supportsTools ?? true,
+    cacheControl: provider.cacheControl ?? false,
   }));
 
   const routing = resolveRouting(fromFile.routing, llmProviders.length);
@@ -138,6 +141,7 @@ export async function loadConfig(
       maxTokens: fromFile.defaults.maxTokens,
       toolFreshTurns: fromFile.defaults.toolFreshTurns,
       toolTimeoutMs: fromFile.defaults.toolTimeoutMs,
+      maxParallelTools: fromFile.defaults.maxParallelTools,
     },
     profile: overrides.profile ?? fromFile.profile,
     searchApiKey: fromFile.search.apiKey,

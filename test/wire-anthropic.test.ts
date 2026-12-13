@@ -83,6 +83,40 @@ describe('AnthropicProvider.chat（阻塞）', () => {
     expect(out[0]?.body['tools']).toEqual([{ name: 't1', description: 'd', input_schema: { type: 'object' } }]);
   });
 
+  it('cacheControl 开启：system 转块并打 ephemeral 断点、最后一个工具也打断点', async () => {
+    const out: Outbound[] = [];
+    const p = new AnthropicProvider({
+      apiKey: 'k', model: 'm', baseUrl: 'https://api.anthropic.com', cacheControl: true,
+      fetchImpl: async (url, init) => {
+        out.push({ url: String(url), headers: {}, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+        return json({ content: [], stop_reason: 'end_turn' });
+      },
+    });
+    await p.chat(history, {
+      tools: [
+        { name: 't1', description: 'd1', parameters: { type: 'object' }, execute: async () => ({ ok: true, data: '' }) },
+        { name: 't2', description: 'd2', parameters: { type: 'object' }, execute: async () => ({ ok: true, data: '' }) },
+      ],
+    });
+    expect(out[0]?.body['system']).toEqual([
+      { type: 'text', text: '你是助手', cache_control: { type: 'ephemeral' } },
+    ]);
+    const tools = out[0]?.body['tools'] as Array<Record<string, unknown>>;
+    expect(tools[0]).not.toHaveProperty('cache_control');
+    expect(tools[1]).toHaveProperty('cache_control', { type: 'ephemeral' });
+  });
+
+  it('cacheControl 关闭（缺省）：system 仍是纯字符串、工具无断点', async () => {
+    const out: Outbound[] = [];
+    const p = providerReturning(json({ content: [], stop_reason: 'end_turn' }), out);
+    await p.chat(history, {
+      tools: [{ name: 't1', description: 'd', parameters: { type: 'object' }, execute: async () => ({ ok: true, data: '' }) }],
+    });
+    expect(out[0]?.body['system']).toBe('你是助手');
+    const tools = out[0]?.body['tools'] as Array<Record<string, unknown>>;
+    expect(tools[0]).not.toHaveProperty('cache_control');
+  });
+
   it('入站：文本+调用混合、stop_reason 映射、usage 求和', async () => {
     const p = providerReturning(json({
       content: [

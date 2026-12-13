@@ -139,7 +139,12 @@ export class SiteCrawlTool implements Tool {
       }
     }
 
-    const deadline = Date.now() + this.budgetMs;
+    // 内部预算与运行级截止取更早者。被编排层 race 放弃等于丢掉已抓到的每一页，
+    // 而在截止前 1 秒自行收轮能把部分结果交回去——"部分交付优于全丢"要靠这一步才成立。
+    const internalEnd = Date.now() + this.budgetMs;
+    const capEnd = context.deadlineAtMs === undefined ? Number.POSITIVE_INFINITY : context.deadlineAtMs - 250;
+    const deadline = Math.min(internalEnd, capEnd);
+    const capLimited = capEnd < internalEnd;
     const frontier: QueueItem[] = [{ url: start, depth: 0 }];
     const visited = new Set<string>([start]);
     const lastHitAt = new Map<string, number>();
@@ -185,7 +190,9 @@ export class SiteCrawlTool implements Tool {
         response = await safeFetch(item.url, {
           method: 'GET',
           headers: { 'User-Agent': AGENT_UA, Accept: 'text/html' },
-          signal: deadlineSignal(Math.min(30_000, Math.max(1_000, deadline - Date.now())), context.signal),
+          // 单跳下限与收轮余量同源：留 1 秒下限会让最后一跳正好跨过运行级截止，
+        // 工具刚要把部分结果交回去就被编排层放弃，等于白爬。
+        signal: deadlineSignal(Math.min(30_000, Math.max(250, deadline - Date.now())), context.signal),
         }, {
           fetchImpl: this.doFetch, allowPrivate: this.allowPrivate, viaProxy: this.viaProxy, session: this.session,
         });
@@ -249,7 +256,7 @@ export class SiteCrawlTool implements Tool {
     }
     const timedOut = Date.now() >= deadline && frontier.length > 0;
     lines.push('', `—— 摘要：去重/重复 ${skipped}，robots 禁入 ${refused}，失败 ${failed}，`
-      + `队列剩余 ${frontier.length}${timedOut ? '（超时截停）' : pacingStop ? '（站点要求的间隔长于剩余预算，先收轮）' : ''}。`
+      + `队列剩余 ${frontier.length}${timedOut ? (capLimited ? '（受本轮时限截停，已抓页面照实返回）' : '（超时截停）') : pacingStop ? '（站点要求的间隔长于剩余预算，先收轮）' : ''}。`
       + (frontier.length > 0 && !timedOut && !pacingStop ? '已达页数上限。' : ''));
     return { ok: true, data: lines.join('\n') };
   }

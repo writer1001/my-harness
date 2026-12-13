@@ -2,6 +2,19 @@ import { describe, expect, it, vi } from 'vitest';
 import { isPrivateHost, isPrivateTarget } from '../src/implementations/tools/support/private-ip.js';
 import { proxyActiveFromEnv } from '../src/utils/net-error.js';
 
+describe('非常规 IPv4 写法由 URL 解析归一（配代理跳过 DNS 也不放松字面量）', () => {
+  it('URL 解析把这些写法统一成点分四段，因此本层只需认标准形式', async () => {
+    for (const [raw, want] of [['http://2130706433/', '127.0.0.1'], ['http://127.1/', '127.0.0.1'],
+      ['http://0x7f000001/', '127.0.0.1'], ['http://0177.0.0.1/', '127.0.0.1'],
+      ['http://[::ffff:127.0.0.1]/', '[::ffff:7f00:1]']] as const) {
+      const host = new URL(raw).hostname;
+      expect(host, raw).toBe(want);
+      // 走代理时跳过域名解析，但归一后的字面量照样被拦——这正是"只跳 DNS 不跳判定"的含义。
+      expect(await isPrivateTarget(host, { viaProxy: true }), `${raw} → ${host}`).toBe(true);
+    }
+  });
+});
+
 describe('isPrivateHost', () => {
   it('拦截 loopback', () => {
     expect(isPrivateHost('127.0.0.1')).toBe(true);

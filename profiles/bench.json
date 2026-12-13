@@ -31,6 +31,8 @@
   "context": {
     "enabled": true,
     "maxMessages": 36,
+
+    "maxChars": 120000,
     "keepRecent": 6,
     "summarizePrompt": "把以下对话压缩成简要摘要：保留已确认的事实与来源 URL、已写出的文件与路径、未完成的步骤与题目原始要求，用题目语言。"
   }

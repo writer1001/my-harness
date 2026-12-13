@@ -67,6 +67,23 @@ describe('compactSession（上下文压缩）', () => {
     expect(session.getHistory()[0]?.role).toBe('system');
   });
 
+  it('字符预算触发：消息条数少但正文巨大时也压缩（fold 折叠不到的场景）', async () => {
+    const session = new Session();
+    session.append(createMessage({ role: 'user', content: '长文'.repeat(500) })); // 条数远低于阈值
+    session.append(createMessage({ role: 'user', content: '另一段' }));
+    const llm = new ScriptedLLMProvider('mock', [buildAssistantMessage('摘要')]);
+    const result = await compactSession(session, llm, { enabled: true, maxMessages: 100, maxChars: 500, keepRecent: 1 });
+    expect(result.changed).toBe(true);
+  });
+
+  it('字符阈值省略时只看条数（旧行为）', async () => {
+    const session = new Session();
+    session.append(createMessage({ role: 'user', content: '长文'.repeat(500) }));
+    const llm = new ScriptedLLMProvider('mock', [buildAssistantMessage('摘要')]);
+    const result = await compactSession(session, llm, { enabled: true, maxMessages: 100, keepRecent: 1 });
+    expect(result.changed).toBe(false);
+  });
+
   it('未超阈值时不压缩', async () => {
     const session = new Session();
     session.append(createMessage({ role: 'user', content: '你好' }));

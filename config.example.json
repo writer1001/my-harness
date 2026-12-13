@@ -7,11 +7,17 @@
       "apiKey": "在这里填你的 Key",
       "supportsVision": false,
       "supportsTools": true
+      // 可选：显式提示缓存断点（当前仅 anthropic 方言生效；缺省 false）。
+      // 开启后在稳定的 system + 工具定义前缀上打 ephemeral 断点，用运行播报里的
+      // "缓存命中 N%" 验证是否真的省钱；OpenAI/DeepSeek/Gemini 自动缓存，无需开启。
+      // "cacheControl": true
     }
   ],
   // 可选：按用途分流后端（下标指 llmProviders）；省略 = 三用途共用同一序列
   // "routing": { "title": [0], "summarize": [0] },
-  "defaults": { "maxTurns": 10, "temperature": 0.7, "topP": 1, "maxTokens": 4096, "toolFreshTurns": 1 },
+  // maxParallelTools：同轮并发工具调用上限（缺省 8，按此值分批执行）。站点限流是接口级的，
+  // 一轮发太多抓取会同时打过去；调小更保守，1 = 退化成逐个执行。
+  "defaults": { "maxTurns": 10, "temperature": 0.7, "topP": 1, "maxTokens": 4096, "toolFreshTurns": 1, "maxParallelTools": 8 },
   "search": { "apiKey": "在这里填你的 Tavily Key" },
   "crawl": { "robots": "respect", "cookiesPath": "input/cookies.txt", "session": true },
   // 可省略：站点浏览态（缺省开）。维持游客 cookie、Referer 链，并在撞上访客墙（432/401/403/跳登录）

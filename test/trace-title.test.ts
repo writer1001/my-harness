@@ -51,6 +51,27 @@ describe('TraceRecorder：默认序列名分配', () => {
   });
 });
 
+describe('listTraces withRecords（面板首屏复用同一次解析）', () => {
+  it('缺省不带 records；开启后与 readTraceFile 逐条一致，且不改其它字段', async () => {
+    const dir = await tempDir();
+    const rec = new TraceRecorder({ outputDir: dir });
+    await rec.appendMeta('s1', '标题', 'auto');
+    await rec.recordRun({ ...runRecord, sessionId: 's1' });
+    await rec.recordCompaction('s1', '摘要', 2);
+
+    const bare = await listTraces(dir);
+    expect(bare).toHaveLength(1);
+    expect(bare[0]?.records).toBeUndefined();
+
+    const withRec = await listTraces(dir, { withRecords: true });
+    expect(withRec[0]?.records).toEqual(await readTraceFile(join(dir, 's1.jsonl')));
+    expect(withRec[0]?.records?.map((r) => r.type)).toEqual(['meta', 'run', 'compact']);
+    // 复用解析不影响列表本身的语义
+    expect(withRec[0]?.title).toBe(bare[0]?.title);
+    expect(withRec[0]?.userMessages).toBe(bare[0]?.userMessages);
+  });
+});
+
 describe('会话标题：meta 驱动的 list 与定位', () => {
   it('listTraces 标题取最后一条 meta；无 meta 回退 sessionId；仅 meta 无 run 也列出', async () => {
     const dir = await tempDir();

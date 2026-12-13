@@ -47,6 +47,9 @@ const FORBIDDEN: Readonly<Record<string, readonly string[]>> = {
   trace: ['config', 'core', 'preset', 'app', 'cli', 'panel'],
   implementations: ['config', 'trace', 'core', 'preset', 'app', 'cli', 'panel'],
   preset: ['app', 'cli', 'panel'],
+  // 离线指标层只认 types/utils/trace，不碰配置、内核、实现与三个呈现面；
+  // 它由 cli/panel 单向消费，反向依赖会把纯计算层拖进装配细节。
+  observability: ['config', 'core', 'preset', 'app', 'cli', 'panel', 'implementations', 'bench'],
   app: ['panel'],
   cli: ['panel'],
 };

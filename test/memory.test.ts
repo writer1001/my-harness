@@ -235,8 +235,8 @@ describe('索引读取的成本与准确性', () => {
 describe('装配层注入：记忆索引进系统提示末尾', () => {
   async function config(dir: string, presetDir: string): Promise<ResolvedConfig> {
     return {
-      llmProviders: [{ type: 'openai-chat', baseUrl: 'https://x.test', model: 'm', apiKey: '', supportsVision: false, supportsTools: true }],
-      defaults: { maxTurns: 4, temperature: 0, topP: 1, maxTokens: 64, toolFreshTurns: 1, toolTimeoutMs: 600_000 },
+      llmProviders: [{ type: 'openai-chat', baseUrl: 'https://x.test', model: 'm', apiKey: '', supportsVision: false, supportsTools: true, cacheControl: false }],
+      defaults: { maxTurns: 4, temperature: 0, topP: 1, maxTokens: 64, toolFreshTurns: 1, toolTimeoutMs: 600_000, maxParallelTools: 8 },
       profile: 'mem', searchApiKey: 'k', traceDir: join(dir, 'traces'),
       crawlRobots: 'ignore', crawlSession: true, traceAutoTitle: false, pluginDirs: [],
       memoryDir: 'memory', memoryIndexMaxChars: 3000,

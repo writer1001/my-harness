@@ -154,7 +154,11 @@ export async function runBench(request: BenchRequest): Promise<void> {
       return { runtime, result, usedImages: typeof content !== 'string', prompt: request.text, attempt: retried ? 'text-after-image-rejection' : 'first' };
     };
 
-    let run = await attempt(true, false);
+    // 视觉开关真接线：省略时继承所选 provider 的声明，都不给就不发图。
+    // 此前这里写死 true，配置写 false 也照样发——"必须开"的注释其实不管事，
+    // 而且发给不支持图片的端点要靠一次 400 才发现，白烧一轮。
+    const vision = cfg.bench.supportsVision ?? template.supportsVision ?? false;
+    let run = await attempt(vision, false);
     // 视觉兼容面在真实网关上是赌注：不少兼容端点只收内联字节，见 URL 就 400。
     // 首发带图且第一 call 就被拒、预算还够 → 纯文本重试一次：答得差胜过整题零分。
     if (run.usedImages && run.result.finishReason === 'error' && looksLikeImageRejection(run.result.error)
@@ -175,7 +179,7 @@ export async function runBench(request: BenchRequest): Promise<void> {
     writeAnswerSync(block);
     if (bench.persist && performance.now() < runDeadline) {
       const mirrorTrace = renderTrace(history, request.text, clean, [MIRROR_CAPS], Number.POSITIVE_INFINITY, '镜像');
-      await mirrorOrFail({ cfg, startedAt, started, run, host, model, clean, workdir, outputs, omitted, trace: mirrorTrace, block, runDeadline, egress, proxyPreflightMs });
+      await mirrorOrFail({ cfg, startedAt, started, run, host, model, vision, clean, workdir, outputs, omitted, trace: mirrorTrace, block, runDeadline, egress, proxyPreflightMs });
     }
     process.exit(0);
   } finally {
@@ -195,9 +199,10 @@ async function mirrorOrFail(args: {
   readonly host: string; readonly model: string; readonly clean: (text: string) => string;
   readonly workdir: string; readonly outputs: readonly { readonly path: string }[]; readonly omitted: number;
   readonly egress: import('./proxy.js').BenchEgress; readonly proxyPreflightMs: number;
+  readonly vision: boolean;
   readonly trace: string; readonly block: string; readonly runDeadline: number;
 }): Promise<void> {
-  const { cfg, startedAt, started, run, host, model, clean, workdir, outputs, omitted, trace, block, runDeadline, egress, proxyPreflightMs } = args;
+  const { cfg, startedAt, started, run, host, model, vision, clean, workdir, outputs, omitted, trace, block, runDeadline, egress, proxyPreflightMs } = args;
   const wait = Math.min(5_000, Math.max(0, runDeadline - performance.now()));
   if (wait === 0) {diag('bench', '收尾预算已用尽，跳过本地镜像'); return;}
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -212,7 +217,7 @@ async function mirrorOrFail(args: {
           durationMs: Math.round(performance.now() - started),
           host: clean(host),
           model: clean(model),
-          vision: cfg.bench.supportsVision ?? cfg.llmProviders[cfg.bench.providerIndex]?.supportsVision ?? false,
+          vision,
           prompt: clean(run.prompt),
           finishReason: run.result.finishReason,
           turns: run.result.turns,

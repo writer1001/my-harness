@@ -1,0 +1,138 @@
+/**
+ * context-review.ts —— 上下文构成的离线体检
+ *
+ * 从 append-only 的 trace 记录反推"钱和窗口花在哪"，是缓存遥测（cachedTokens）落地后
+ * 自然长出来的那一层：终端 `dsh trace review` 与面板时间线页共用这里的一把尺，避免
+ * 同一份日志在三处出现三种算法。
+ *
+ * 口径（有意固定，改动前先看这里）：
+ * - 一切长度都是**字符数**（string.length，UTF-16 码元），不是字节；图片引用不计。
+ * - chars 覆盖 run.messages 的全部片段（含 tool_calls 参数序列化长度），因为那正是
+ *   发给模型的体积；toolChars 是其中 role==='tool' 的消息，占比据此算。
+ * - 重复占比只统计完全相同的 text / tool_result 内容串：同串出现 n 次，重复量记
+ *   (n-1) × 长度。tool_calls 参数不参与（几乎不重复，且序列化开销大），故该占比偏保守。
+ * - folds 是各 run 末次投影折叠的 toolCallId 数之和（水位口径），不是折叠事件总数。
+ * - compact 的 usage 计入总用量（摘要调用也要花钱），但摘要正文不重复计入 chars
+ *   ——它属于重放时生成的窗口，不在 run.messages 里。
+ * - records 是续跑时 readTraceFile 必须逐行解析的记录条数：D8 的 O(n) 读放大仪表，
+ *   先测再建，不在没有证据时引入快照层。
+ */
+import type { MessagePart, TokenUsage } from '../types/index.js';
+import type { TraceRecord } from '../trace/recorder.js';
+import { mergeUsage } from '../utils/usage.js';
+import { cacheHitText, formatCount, formatTokens } from '../utils/format.js';
+
+export interface ContextReview {
+  readonly records: number;         // trace 记录总条数（含 meta）
+  readonly runs: number;
+  readonly compactions: number;
+  readonly folds: number;           // 各 run 末次投影折叠水位之和
+  readonly messages: number;
+  readonly chars: number;
+  readonly toolChars: number;
+  readonly toolShare: number;       // 0..1
+  readonly duplicateChars: number;
+  readonly duplicateShare: number;  // 0..1
+  readonly largestMessageChars: number;
+  readonly usage?: TokenUsage;      // run + compact 用量合并
+  readonly hitRate?: number;        // cachedTokens / promptTokens，缺席≠0
+}
+
+/** 单个片段的字符数：图片引用不进文本口径，工具调用按参数序列化长度计。 */
+function partChars(part: MessagePart): number {
+  if (part.type === 'text') {return part.text.length;}
+  if (part.type === 'tool_result') {return part.content.length;}
+  if (part.type === 'tool_calls') {return JSON.stringify(part.toolCalls).length;}
+  return 0;
+}
+
+function share(part: number, whole: number): number {
+  return whole > 0 ? Math.min(1, part / whole) : 0;
+}
+
+/** 纯函数：一份日志进，一份指标出。不读盘、不写盘、不依赖时钟。 */
+export function reviewContext(records: readonly TraceRecord[]): ContextReview {
+  let runs = 0;
+  let compactions = 0;
+  let folds = 0;
+  let messages = 0;
+  let chars = 0;
+  let toolChars = 0;
+  let largestMessageChars = 0;
+  let usage: TokenUsage | undefined;
+  const seen = new Map<string, number>();
+
+  for (const record of records) {
+    if (record.type === 'meta') {continue;}
+    if (record.type === 'compact') {
+      compactions += 1;
+      usage = mergeUsage(usage, record.usage);
+      continue;
+    }
+    runs += 1;
+    folds += record.folded?.length ?? 0;
+    usage = mergeUsage(usage, record.usage);
+    for (const message of record.messages) {
+      messages += 1;
+      let messageChars = 0;
+      for (const part of message.content) {
+        messageChars += partChars(part);
+        if (part.type === 'text' || part.type === 'tool_result') {
+          const s = part.type === 'text' ? part.text : part.content;
+          if (s !== '') {seen.set(s, (seen.get(s) ?? 0) + 1);}
+        }
+      }
+      chars += messageChars;
+      if (message.role === 'tool') {toolChars += messageChars;}
+      if (messageChars > largestMessageChars) {largestMessageChars = messageChars;}
+    }
+  }
+
+  let duplicateChars = 0;
+  for (const [text, count] of seen) {
+    if (count > 1) {duplicateChars += (count - 1) * text.length;}
+  }
+  const hitRate = usage?.cachedTokens !== undefined && usage !== undefined && usage.promptTokens > 0
+    ? usage.cachedTokens / usage.promptTokens
+    : undefined;
+
+  return {
+    records: records.length,
+    runs, compactions, folds, messages, chars, toolChars,
+    toolShare: share(toolChars, chars),
+    duplicateChars,
+    duplicateShare: share(duplicateChars, chars),
+    largestMessageChars,
+    ...(usage !== undefined ? { usage } : {}),
+    ...(hitRate !== undefined ? { hitRate } : {}),
+  };
+}
+
+function pct(ratio: number): string {
+  return `${Math.round(ratio * 100)}%`;
+}
+
+/**
+ * 呈现用的标签/值对：CLI 与面板共用，新增指标只需改这里。
+ * 缓存命中行沿用 cacheHitText 的口径，缺席时整行不出现（不显示"0%"这种伪造值）。
+ */
+export function contextReviewRows(review: ContextReview): readonly (readonly [string, string])[] {
+  const hit = cacheHitText(review.usage);
+  const rows: Array<[string, string]> = [
+    ['运行 / 压缩', `${formatCount(review.runs)} / ${formatCount(review.compactions)}`],
+    ['消息 / 字符', `${formatCount(review.messages)} 条 / ${formatCount(review.chars)} 字符`],
+    ['工具结果占比', `${pct(review.toolShare)} (${formatCount(review.toolChars)} 字符)`],
+    ['重复内容占比', `${pct(review.duplicateShare)} (${formatCount(review.duplicateChars)} 字符)`],
+    ['最大单条消息', `${formatCount(review.largestMessageChars)} 字符`],
+    ['投影折叠水位', `${formatCount(review.folds)} 个调用`],
+    ['提示 / 生成 token', review.usage !== undefined
+      ? `↑${formatTokens(review.usage.promptTokens)} ↓${formatTokens(review.usage.completionTokens)}`
+      : '无'],
+  ];
+  if (hit !== undefined) {rows.push(['前缀缓存', hit]);}
+  // 体检表用"标签/值"结构，值与终端共用 formatTokens 和同一字段，不另立算法。
+  const created = review.usage?.cacheCreationTokens;
+  if (created !== undefined && created > 0) {rows.push(['缓存写入', `${formatTokens(created)} token`]);}
+  rows.push(['续跑重放', `${formatCount(review.records)} 条记录需逐行解析`]);
+  return rows;
+}

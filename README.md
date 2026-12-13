@@ -27,7 +27,10 @@ pnpm exec playwright install chromium   # 动态页渲染需要；root 下另需
       "baseUrl": "https://api.deepseek.com",
       "model": "deepseek-chat",
       "apiKey": "sk-你的Key",
-      "supportsVision": false  // 该模型能否看图；文本模型收到图片会降级成一句文字占位
+      "supportsVision": false, // 该模型能否看图；文本模型收到图片会降级成一句文字占位
+      // 可选：显式提示缓存断点（仅 anthropic 方言生效，缺省 false）。OpenAI/DeepSeek/Gemini
+      // 自动缓存无需开启；Anthropic 需显式打断点才命中，开启后用播报里的"缓存命中 N%"验证收益
+      // "cacheControl": true
     }
   ],
 
@@ -82,6 +85,7 @@ pnpm dsh continue <会话ID>          # 从历史记录恢复某会话接着聊
 pnpm dsh panel                     # 本地工作面板，默认 http://127.0.0.1:10101
 pnpm dsh trace                     # 列出历史会话
 pnpm dsh trace <标题|ID|文件>       # 查看某个会话
+pnpm dsh trace review <标题|ID|文件> # 上下文体检：token、工具结果占比、重复占比、缓存命中
 pnpm dsh trace rename <目标> <新标题>  # 手改名，含空格请加引号
 pnpm dsh trace remove <目标> ...    # 删记录与任务清单，不碰产物
 pnpm dsh cache stat                # 缓存条目数与体积
@@ -133,6 +137,7 @@ main.ts                         瘦入口：解析 → 配置 → 派发
  │    ├─► core/agent-loop/     编排 + 压缩 + 发送期投影
  │    │    └─► implementations/session/   窗口与消息工厂
  │    └─► trace/               历史写入与读取
+ │         └─► observability/  离线上下文体检（cli 与面板共用的指标口径）
  ├─ panel/                     工作面板，main 直接派发
  ├─ implementations/           窗口 / 模型后端 / 工具 / 缓存
  └─ types/                     全部契约
@@ -174,6 +179,7 @@ main.ts                         瘦入口：解析 → 配置 → 派发
 | panel | 本地网页工作面板 |
 | bench | 评测外壳：无人值守一题一进程，按平台契约交卷 |
 | trace | 历史落盘、查阅、重放 |
+| observability | 从 trace 记录离线算上下文指标，终端与面板共用一把尺 |
 
 ## 7. 质量命令
 
@@ -181,4 +187,3 @@ main.ts                         瘦入口：解析 → 配置 → 派发
 pnpm typecheck     # 只检查 src
 pnpm typecheck:all # src 与 test 同受严格类型门禁
 pnpm test          # 跑全部测试
-```

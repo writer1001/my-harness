@@ -53,8 +53,8 @@ async function fixture(): Promise<{ ctx: PanelContext; base: string; root: strin
     root,
     cache: cacheCfg,
     config: {
-      llmProviders: [{ type: 'openai-chat', baseUrl: 'https://x.test', model: 'm', apiKey: '', supportsVision: false, supportsTools: true }],
-      defaults: { maxTurns: 2, temperature: 0, topP: 1, maxTokens: 64, toolFreshTurns: 1, toolTimeoutMs: 600_000 },
+      llmProviders: [{ type: 'openai-chat', baseUrl: 'https://x.test', model: 'm', apiKey: '', supportsVision: false, supportsTools: true, cacheControl: false }],
+      defaults: { maxTurns: 2, temperature: 0, topP: 1, maxTokens: 64, toolFreshTurns: 1, toolTimeoutMs: 600_000, maxParallelTools: 8 },
       profile: 'spider', searchApiKey: 'k', traceDir,
       crawlRobots: 'ignore', crawlSession: true, traceAutoTitle: false, pluginDirs: [],
       memoryDir: 'memory', memoryIndexMaxChars: 3000, cache: cacheCfg,

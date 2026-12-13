@@ -200,6 +200,7 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
       freshTurns: preset.toolFreshTurns ?? config.defaults.toolFreshTurns,
       ...(preset.toolProjection !== undefined ? { toolProjection: preset.toolProjection } : {}),
       toolTimeoutMs: config.defaults.toolTimeoutMs,
+      maxParallelTools: config.defaults.maxParallelTools,
       ...(options.remainingWorkMs !== undefined ? { remainingWorkMs: options.remainingWorkMs } : {}),
       ...(options.toolResultReserveMs !== undefined ? { toolResultReserveMs: options.toolResultReserveMs } : {}),
       ...(options.toolTimeoutCapMs !== undefined ? { toolTimeoutCapMs: options.toolTimeoutCapMs } : {}),

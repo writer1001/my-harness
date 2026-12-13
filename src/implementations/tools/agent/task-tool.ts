@@ -75,6 +75,9 @@ export interface TaskToolOptions {
 
 export class TaskTool implements Tool {
   readonly name = 'task';
+  // 每个 task 调用 spawn 一个独立子运行时（各自窗口、各自 trace、共享后端实例）；
+  // 账本累加在 spawn 内同步完成（JS run-to-completion），故同轮多个委托可安全并行。
+  readonly concurrency = 'parallel' as const;
   readonly description =
     '把一件**自包含**的活委托给子代理：它在自己的干净窗口里多轮查资料，只有最终结论回到你这里，'
     + '中间那几十轮页面全文不会占你的上下文。适合：多个站点/多篇文档并行精读后各自汇报、'

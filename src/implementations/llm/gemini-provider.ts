@@ -42,6 +42,7 @@ const responseSchema = z.object({
     promptTokenCount: z.number().optional(),
     candidatesTokenCount: z.number().optional(),
     totalTokenCount: z.number().optional(),
+    cachedContentTokenCount: z.number().optional(),
   }).optional(),
 });
 
@@ -286,7 +287,12 @@ function fromGeminiResponse(data: z.infer<typeof responseSchema>): ChatResponse 
 function toUsage(meta: z.infer<typeof responseSchema>['usageMetadata']): TokenUsage {
   const prompt = meta?.promptTokenCount ?? 0;
   const completion = meta?.candidatesTokenCount ?? 0;
-  return { promptTokens: prompt, completionTokens: completion, totalTokens: meta?.totalTokenCount ?? prompt + completion };
+  return {
+    promptTokens: prompt,
+    completionTokens: completion,
+    totalTokens: meta?.totalTokenCount ?? prompt + completion,
+    ...(meta?.cachedContentTokenCount !== undefined ? { cachedTokens: meta.cachedContentTokenCount } : {}),
+  };
 }
 
 function mapFinishReason(reason: string): string {

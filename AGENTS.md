@@ -51,6 +51,8 @@ src/bench/                      evaluation adapter (Harness Bench): headless run
                                 export, output inventory, result-block emission
 src/app/                        runtime assembly, session naming, turn recording
 src/trace/                      append-only history writer and reader
+src/observability/              offline context review: metrics over trace records, shared by
+                                `dsh trace review` and the panel timeline
 src/main.ts                     thin entry: parse, load config, dispatch
 plugins/                        external plugins (opt-in via `pluginDirs`); each subdirectory is one
                                 plugin, and it may import only from `src/plugin/sdk.js`
@@ -67,7 +69,12 @@ could bypass it.
   `types`, and the window contract with its message factory comes from `implementations/session`.
   It must never import a concrete provider, a tool implementation, or the cache. It reports facts
   through `onEvent` and writes no stream itself.
-- Only `implementations/llm` may reference HTTP, credentials, or vendor payload shape. Model-list
+- `src/observability` reads recorded history and nothing else: no loop, no provider, no tool, no clock.
+  Every presentation surface takes its labels and numbers from this one module instead of recomputing a
+  percentage, because three readings of one log are three stories.
+- Only `implementations/llm` may reference HTTP, credentials, or vendor payload shape. Failover may
+  remember a failed backend for a short cooldown so the next turn does not burn a doomed request first;
+  that state stays inside the router and never enters the bytes sent to a model. Model-list
   discovery is exposed as `probeModels`, which reports failure as a value instead of throwing;
   adapters pick the fallback order and never parse the wire themselves. Endpoint URLs are composed
   structurally, so a configured base URL may carry a query string (gateways route on it) while the
@@ -151,7 +158,15 @@ could bypass it.
   finite horizon supplies `remainingWorkMs`: a tool deadline never exceeds the time left, and a call
   cut short by that horizon is reported as cancellation rather than as an ordinary tool failure.
   Whichever race is won, the facts stay true — a call that returned keeps its real result, and the
-  horizon stops the *next* turn, so call/result pairing and byte-identical replay still hold.
+  horizon stops the *next* turn, so call/result pairing and byte-identical replay still hold. The loop
+  also hands each call its absolute deadline (`ToolContext.deadlineAtMs`): a tool able to return partial
+  work must wrap up before that instant, because being abandoned throws away what it already fetched
+  instead of delivering it.
+- Whether several calls in one assistant message may run at the same time is declared by the tool
+  (`Tool.concurrency`) and never inferred by the loop; serial is the default and only read-only calls
+  with no per-call state qualify. A parallel group runs in capped batches, and its results are appended
+  — its events emitted — strictly in call order, so replay stays byte-identical. A result that was
+  produced is never rewritten as cancelled.
 - Ask "did cancellation happen" through `utils/abort.js`, never by reading `signal.aborted` inline: the
   checker narrows that to permanently-false past an await, which is exactly how a cancel check
   becomes dead code; this repo hit it three times before the single helper existed.
@@ -261,6 +276,9 @@ follow, because a document that reads like a diff of annotations is not a docume
 ## Extension point: adding a tool plugin
 
 A plugin is a module exporting the plugin contract, registered through the registry, which returns
-a disposer so that mounting and unmounting stay symmetric. Loading plugins from outside the
-repository is deliberately unimplemented; keep the plugin, registry and disposer signatures stable
-so that activation later costs nothing.
+a disposer so that mounting and unmounting stay symmetric. Plugins outside the repository are loaded
+from the directories named in `config.pluginDirs` (empty means none are loaded: that list is the
+trust switch, since plugins run with the framework's full permissions and are not sandboxed). Each
+first-level subdirectory is one plugin; a plugin may import only the declared plugin entry point,
+never framework internals. Keep the plugin, registry and disposer signatures stable so internal
+refactors do not silently break third-party plugins.

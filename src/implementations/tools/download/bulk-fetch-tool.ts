@@ -89,7 +89,10 @@ export class BulkFetchTool implements Tool {
     const done: string[] = [];
     const reused: string[] = [];
     const failures: Array<{ url: string; error: string }> = [];
-    const deadline = Date.now() + this.budgetMs;
+    // 同 site-crawl：运行级截止更早到时按它收轮，已下完的条目照实汇报。
+    const internalEnd = Date.now() + this.budgetMs;
+    const capEnd = context.deadlineAtMs === undefined ? Number.POSITIVE_INFINITY : context.deadlineAtMs - 250;
+    const deadline = Math.min(internalEnd, capEnd);
     let processed = 0;
     let stoppedByBudget = false;
     for (const url of batch) {

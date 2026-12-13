@@ -29,6 +29,8 @@ export interface ListDirToolOptions {
 
 export class ListDirTool implements Tool {
   readonly name = 'list-dir';
+  // 纯只读：同轮相邻调用可并行执行（AgentLoop 按本声明分组，结果按调用序写回）。
+  readonly concurrency = 'parallel' as const;
   readonly description = '列出目录内容，区分子目录与文件。用于了解项目结构、定位文件。';
   readonly parameters: JSONSchema = zodSchemaToToolParameters(listDirParameters);
 

@@ -25,6 +25,7 @@ import { TraceRecorder, type TraceRunRecord } from '../trace/recorder.js';
 import { cleanTitle, TITLE_MAX_WIDTH } from '../app/title.js';
 import { extractText } from '../core/agent-loop/index.js';
 import { mergeUsage } from '../utils/usage.js';
+import { reviewContext, type ContextReview } from '../observability/context-review.js';
 import { displayWidth } from '../utils/display.js';
 import { renderMarkdown } from './sanitize.js';
 import type { CacheConfig, LLMProvider, Message, TokenUsage } from '../types/index.js';
@@ -79,12 +80,14 @@ function paginate<T>(all: readonly T[], query: PageQuery, size: number): Paged<T
 export async function querySessions(
   ctx: PanelContext, query: PageQuery & { status?: string | undefined; profile?: string | undefined },
 ): Promise<Paged<SessionSummary>> {
-  const entries = await listTraces(ctx.traceDir);
+  // withRecords：listTraces 已经逐行解析过每个文件，这里直接复用，首屏不再二次全量读。
+  // 仍是"每次请求全量重读、不建索引不做进程内缓存"的既定规模取向，只是不重复劳动。
+  const entries = await listTraces(ctx.traceDir, { withRecords: true });
   const needle = query.q?.trim().toLowerCase() ?? '';
   const all: SessionSummary[] = [];
   const matched: SessionSummary[] = [];
   for (const entry of entries) {
-    const records = await readTraceFile(entry.filePath);
+    const records = entry.records ?? await readTraceFile(entry.filePath);
     const runs = records.filter((r): r is TraceRunRecord => r.type === 'run');
     let usage: TokenUsage | undefined;
     let turns = 0;
@@ -154,6 +157,8 @@ export interface Timeline {
   readonly sessionId: string;
   readonly title: string;
   readonly items: readonly TimelineItem[];
+  /** 离线上下文体检：与 `dsh trace review` 共用 observability 的口径，不在面板另算一遍。 */
+  readonly review: ContextReview;
 }
 
 /** 会话时间线：文件不存在返回 null。assistant 的调用与其 tool 结果合成"药丸"挂在调用下。 */
@@ -213,7 +218,7 @@ export async function timeline(ctx: PanelContext, sessionId: string): Promise<Ti
       }
     }
   }
-  return { sessionId, title, items };
+  return { sessionId, title, items, review: reviewContext(records) };
 }
 
 async function readTraceFileSafe(ctx: PanelContext, sessionId: string) {

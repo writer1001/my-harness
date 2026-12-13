@@ -33,6 +33,8 @@ export interface FileReadToolOptions {
 
 export class FileReadTool implements Tool {
   readonly name = 'file-read';
+  // 纯只读：同轮相邻调用可并行执行（AgentLoop 按本声明分组，结果按调用序写回）。
+  readonly concurrency = 'parallel' as const;
   readonly description = '读取项目内的文本文件内容（代码、配置、资料等）。按相对路径读取。';
   readonly parameters: JSONSchema = zodSchemaToToolParameters(fileReadParameters);
 

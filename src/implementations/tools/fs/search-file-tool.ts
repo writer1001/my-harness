@@ -39,6 +39,8 @@ export interface SearchFileOptions {
 
 export class SearchFileTool implements Tool {
   readonly name = 'search-file';
+  // 纯只读：同轮相邻调用可并行执行（AgentLoop 按本声明分组，结果按调用序写回）。
+  readonly concurrency = 'parallel' as const;
   readonly description =
     '按文件名搜索文件（忽略大小写，跳过 node_modules/.git/dist 等目录），返回相对项目根的路径。'
     + '命中数与遍历量都有上限，没找到就换更独特的片段或指定 path 缩小范围。';

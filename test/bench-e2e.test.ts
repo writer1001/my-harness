@@ -65,6 +65,7 @@ function makeMock(): Server {
         if (wireTools.length === 0) {wireTools = body.tools?.map((tool) => tool.function.name) ?? [];}
         seen.chatModels.push(body.model);
         wireUser = body.messages.find((m) => m.role === 'user')?.content;
+        wireUsers.push(wireUser);
         const didTool = body.messages.some((m) => m.role === 'tool');
         const message = didTool
           ? { role: 'assistant', content: '19 与 23 的和是 42。已把结果写入 answer.txt。' }
@@ -110,6 +111,7 @@ let beforeMemory: string[] = [];
 let beforeOutput: string[] = [];
 let beforeMirror: string[] = [];
 let wireUser: unknown;
+const wireUsers: unknown[] = [];
 let wireTools: string[] = [];
 
 describe('bench 整机链路（mock 网关 + 真进程）', () => {
@@ -233,6 +235,20 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
     expect(seen.chatModels.length).toBeGreaterThanOrEqual(2);
     expect([...new Set(seen.chatModels)]).toEqual(['mock-eval-model']);
   });
+
+  it('bench.supportsVision=false 时题面按纯文本发出（开关真接线，不只是复盘字段）', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'myharness-novision-'));
+    try {
+      const fixture = JSON.parse(await readFile(join(workdir, 'bench-config.json'), 'utf8')) as Record<string, unknown>;
+      fixture.bench = { supportsVision: false, persist: false };
+      await writeFile(join(dir, 'config.json'), JSON.stringify(fixture));
+      const before = wireUsers.length;
+      await execFileAsync(DSH, ['--baseurl', `http://127.0.0.1:${port}/v1?api-version=2026-12`, '--key', SENTINEL,
+        'prompt', PROMPT], { cwd: dir, timeout: 20_000 });
+      expect(wireUsers.length).toBeGreaterThan(before);
+      expect(wireUsers.at(-1)).toBe(PROMPT); // 图片不再注入：题面原样作为字符串发出
+    } finally {await rm(dir, { recursive: true, force: true });}
+  }, 25_000);
 
   it('工作目录之外零污染：评测会写的每条路径前后一致', async () => {
     expect(await namesUnder(join(REPO, 'traces'))).toEqual(beforeTraces);   // 内部 trace 钉在题内

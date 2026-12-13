@@ -52,6 +52,8 @@ export interface DocumentReadToolOptions {
 
 export class DocumentReadTool implements Tool {
   readonly name = 'document-read';
+  // 纯只读：同轮相邻调用可并行执行（AgentLoop 按本声明分组，结果按调用序写回）。
+  readonly concurrency = 'parallel' as const;
   readonly description =
     '提取 PDF / DOCX 的正文文本（PDF 保留页界标记），供回答文档内容的问题。'
     + '长文档用 page_from/page_to（PDF）或 offset/max_chars 分段读，别一次全拿。'

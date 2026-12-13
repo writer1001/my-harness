@@ -23,6 +23,8 @@ export const presetConfigSchema = z.object({
   context: z.object({
     enabled: z.boolean().optional(),
     maxMessages: z.number().int().positive(),
+    maxChars: z.number().int().positive().optional()
+      .describe('字符数阈值：与 maxMessages 构成"任一超限即压缩"，覆盖 fold 折叠不到的超长 assistant/user 正文'),
     keepRecent: z.number().int().nonnegative(),
     summarizePrompt: z.string().min(1).optional(),
   }).optional(),

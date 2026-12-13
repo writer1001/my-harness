@@ -20,7 +20,7 @@ export type {
   ToolResultPart,
 } from './message.js';
 
-export type { JSONSchema, Tool, ToolContext, ToolResult } from './tool.js';
+export type { JSONSchema, Tool, ToolContext, ToolResult, ToolConcurrency } from './tool.js';
 
 export type { ChatOptions, ChatResponse, LLMProvider, StreamChunk } from './llm.js';
 

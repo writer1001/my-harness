@@ -24,4 +24,5 @@ export { probeModels } from './models.js';
 export type { ModelProbeOptions, ModelProbeResult } from './models.js';
 
 export { LLMProviderRouter } from './router.js';
+export type { LLMProviderRouterOptions } from './router.js';
 export { buildAssistantMessage, buildToolCall, ScriptedLLMProvider } from './scripted-provider.js';

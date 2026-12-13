@@ -42,10 +42,28 @@ export interface JSONSchema {
   readonly $defs?: Readonly<Record<string, JSONSchema>>;
 }
 
+/**
+ * 并发安全声明：决定同一条 assistant 消息里的多个工具调用能否并行执行。
+ *
+ * - `parallel`：只读、无副作用、实例不持有单次调用状态的工具。循环会把连续的同声明
+ *   调用放进一个 Promise.all；结果仍按调用在消息里的原始顺序写回窗口，因此重放字节一致。
+ * - `serial`（缺省）：有副作用或依赖顺序的工具，逐个 await。缺省 serial 保证既有工具
+ *   在新机制下行为不变，只有显式声明只读的工具才获得并行提速。
+ *
+ * 判据：execute 期间不写状态文件、不改动会话、不起有副作用子进程、不依赖另一调用的产物。
+ * 网络类高频工具（抓取/搜索/读文件）是典型候选。
+ */
+export type ToolConcurrency = 'parallel' | 'serial';
+
 /** 与参数一起传递给工具调用的上下文。 */
 export interface ToolContext {
   /** 本次调用所属会话的标识符：工具据此把自己的产物关联回对话。 */
   readonly sessionId: string;
+  /**
+   * 本次调用的绝对挂钟截止（Date.now() 口径）：编排层把"工具自声明、全局缺省、运行级硬顶、
+   * 剩余额度"取最小之后算出。省略 = 无外部时限。能交回部分结果的长循环工具应在它之前自行收尾。
+   */
+  readonly deadlineAtMs?: number;
   /**
    * 本次调用的取消信号，由编排层组合而成：运行级取消源（Ctrl+C、面板断连、
    * 将来父任务取消子任务）叠加单次调用的挂钟截止。工具不读它也能被循环兜底
@@ -97,6 +115,12 @@ export interface Tool<TData extends string = string> {
    * 限时场景（评测一题一进程）下，声明豁免反而会成为吃光整轮预算的那一个。
    */
   readonly timeoutMs?: number;
+  /**
+   * 并发安全声明（缺省 'serial'）：见 {@link ToolConcurrency}。
+   * 只读、无副作用、无跨调用可变状态的工具有资格声明 'parallel'，同轮相邻调用将被并行执行；
+   * 结果按调用原始顺序写回，故不破坏重放字节一致。拿不准就保持 serial。
+   */
+  readonly concurrency?: ToolConcurrency;
   /** 使用模型提供的、原始的、不可信的参数执行工具。 */
   execute(args: unknown, context: ToolContext): Promise<ToolResult<TData>>;
 }

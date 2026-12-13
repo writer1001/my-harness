@@ -47,9 +47,11 @@ export async function selectBenchProxy(
 ): Promise<{ readonly proxy?: string; readonly egress: BenchEgress }> {
   const selected = configured ?? PROXY_KEYS.map((key) => process.env[key]?.trim()).find(Boolean);
   if (selected === undefined) {return { egress: 'none' };}
-  const install = http.setGlobalProxyFromEnv;
-  if (typeof install !== 'function') {throw new ProxyUnavailableError('当前 Node 不支持运行时代理配置，请升级 Node');}
+  // API 缺失本身也是一种"预检不可用"：放进 try 才有机会走 policy='direct' 的兜底。
+  // 否则先在 try 外抛错，等于无视"显式允许直连"的配置，在旧 Node 上误伤 fail-closed。
+  const install = typeof http.setGlobalProxyFromEnv === 'function' ? http.setGlobalProxyFromEnv : undefined;
   try {
+    if (install === undefined) {throw new ProxyUnavailableError('当前 Node 不支持运行时代理配置，请升级 Node');}
     if (!URL.canParse(selected)) {throw new ProxyUnavailableError('代理地址无效');}
     const url = new URL(selected);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {throw new ProxyUnavailableError('代理协议不是 HTTP(S)');}
@@ -57,8 +59,11 @@ export async function selectBenchProxy(
   } catch (error: unknown) {
     if (policy !== 'direct' || !(error instanceof ProxyUnavailableError) || aborted(signal)) {throw error;}
     // 显式替换 dispatcher，防止 NODE_OPTIONS 等在启动时已安装了旧的全局代理。
-    const unused = 'http://127.0.0.1:9'; // NO_PROXY=*，此地址只用于安装一个全直连 dispatcher。
-    install({ HTTP_PROXY: unused, HTTPS_PROXY: unused, NO_PROXY: '*' });
+    // 旧 Node 没有该 API，也就从未装上旧 dispatcher：删掉代理环境变量即等价于直连。
+    if (install !== undefined) {
+      const unused = 'http://127.0.0.1:9'; // NO_PROXY=*，此地址只用于安装一个全直连 dispatcher。
+      install({ HTTP_PROXY: unused, HTTPS_PROXY: unused, NO_PROXY: '*' });
+    }
     for (const key of PROXY_KEYS) {delete process.env[key];}
     delete process.env.NODE_USE_ENV_PROXY;
     diag('bench', `${error.code}：出站代理预检失败，按配置改走直连；出口为真实 IP。`);
@@ -69,6 +74,6 @@ export async function selectBenchProxy(
   process.env.NO_PROXY = bypass;
   process.env.no_proxy = bypass;
   process.env.NODE_USE_ENV_PROXY = '1';
-  install(process.env);
+  install?.(process.env); // 走到这里 install 必已可用（否则 try 内已按 policy 降级或抛错）
   return { proxy: selected, egress: 'proxy' };
 }

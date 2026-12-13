@@ -13,6 +13,7 @@ export type CliParseResult =
       readonly configPath?: string; readonly profile?: string }
   | { readonly type: 'trace'; readonly action: 'list'; readonly outputDir?: string }
   | { readonly type: 'trace'; readonly action: 'show'; readonly target: string; readonly outputDir?: string }
+  | { readonly type: 'trace'; readonly action: 'review'; readonly target: string; readonly outputDir?: string }
   | { readonly type: 'trace'; readonly action: 'rename'; readonly target: string; readonly newTitle: string; readonly outputDir?: string }
   | { readonly type: 'trace'; readonly action: 'remove'; readonly targets: readonly string[]; readonly outputDir?: string }
   | { readonly type: 'cache'; readonly action: 'stat' | 'clear'; readonly configPath?: string }
@@ -170,13 +171,24 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
     return { type: 'error', message: 'preview 只认一个可选参数：block（缺省=流式节奏）' };
   }
 
-  // 子命令 trace：list / show / rename / remove。
-  // rename/remove 为保留词：标题恰为它们时用 ID/文件路径定位（开发阶段接受此取舍，换取无歧义解析）。
+  // 子命令 trace：list / show / review / rename / remove。
+  // rename/remove/review 为保留词：标题恰为它们时用 ID/文件路径定位（开发阶段接受此取舍，换取无歧义解析）。
   // list 同例显式接住：不接则被当成会话目标，报出"未找到会话：list"这种让人怀疑人生的错。
   if (command === 'trace') {
     const withDir = <T extends object>(rest: T): T & { outputDir?: string } => outputDir !== undefined ? { ...rest, outputDir } : rest;
     const second = positionals[1];
     if (second === undefined || second === 'list') {return withDir({ type: 'trace', action: 'list' } as const);}
+
+    if (second === 'review') {
+      const target = positionals[2];
+      if (target === undefined) {
+        return { type: 'error', message: 'trace review 需要 <标题|ID|文件> 目标' };
+      }
+      if (positionals.length > 3) {
+        return { type: 'error', message: 'trace review 只接受一个目标参数' };
+      }
+      return withDir({ type: 'trace', action: 'review', target } as const);
+    }
 
     if (second === 'rename') {
       const target = positionals[2];
@@ -232,7 +244,6 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
       ...(outputDir !== undefined ? { outputDir } : {}),
     };
   }
-
 
   // 都不是 → 不认识的命令。不猜意图（按长度或空格判"像不像任务"对中文天然失效：
   // 一句中文任务往往不到 16 字又不含空格），而是无条件给出两条出路：漏写了 prompt 子命令，

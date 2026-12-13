@@ -14,6 +14,16 @@ export interface TraceListEntry {
   readonly modifiedAt: string;
   /** 子代理会话的父 id（非子会话为 undefined）：列表据此标记，并提醒删除不影响父会话。 */
   readonly parentSession?: string;
+  /**
+   * 仅 `listTraces(..., { withRecords: true })` 时带着本文件的已解析记录。
+   * 让需要 run 元数据的消费者（面板首屏）复用同一次读与解析，不必再 `readTraceFile` 一遍；
+   * 不是缓存、不是索引——条目只活在这一次调用的返回值里，下个请求照旧全量重读。
+   */
+  readonly records?: readonly TraceRecord[];
+}
+
+export interface ListTracesOptions {
+  readonly withRecords?: boolean;
 }
 
 /** 读 trace 文件；每行经 Zod 收窄成 meta/run/compact（坏行跳过，形状不符即弃）。 */
@@ -28,7 +38,7 @@ export async function readTraceFile(path: string): Promise<readonly TraceRecord[
   return records;
 }
 
-export async function listTraces(outputDir = 'traces'): Promise<readonly TraceListEntry[]> {
+export async function listTraces(outputDir = 'traces', options: ListTracesOptions = {}): Promise<readonly TraceListEntry[]> {
   const dir = resolve(outputDir);
   let names: string[];
   try {names = await readdir(dir);}
@@ -55,6 +65,7 @@ export async function listTraces(outputDir = 'traces'): Promise<readonly TraceLi
         userMessages,
         modifiedAt: info.mtime.toISOString(),
         ...(parent !== undefined ? { parentSession: parent } : {}),
+        ...(options.withRecords ? { records } : {}),
       });
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : String(error);

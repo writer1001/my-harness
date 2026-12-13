@@ -80,6 +80,11 @@ class SteppingProvider implements LLMProvider {
 const USE = { promptTokens: 1, completionTokens: 1, totalTokens: 2 };
 
 describe('TaskTool（委托与回报形状）', () => {
+  it('声明并发安全：同轮多个委托可并行（账本在 spawn 内同步累加）', () => {
+    const tool = new TaskTool({ spawner: fakeSpawner({ sessionId: 'c' }).spawner });
+    expect(tool.concurrency).toBe('parallel');
+  });
+
   it('成功委托：结论正文 + 统计行回喂，模型自报的预算透传下去', async () => {
     const { spawner, calls } = fakeSpawner({ sessionId: 'child-abc' });
     const tool = new TaskTool({ spawner, defaultProfile: 'spider' });
@@ -172,8 +177,8 @@ async function configFixture(): Promise<{ config: ResolvedConfig; traceDir: stri
     toolFreshTurns: 1,
   }), 'utf8');
   const config: ResolvedConfig = {
-    llmProviders: [{ type: 'openai-chat', baseUrl: 'https://x.test', model: 'm', apiKey: '', supportsVision: false, supportsTools: true }],
-    defaults: { maxTurns: 8, temperature: 0, topP: 1, maxTokens: 64, toolFreshTurns: 1, toolTimeoutMs: 600_000 },
+    llmProviders: [{ type: 'openai-chat', baseUrl: 'https://x.test', model: 'm', apiKey: '', supportsVision: false, supportsTools: true, cacheControl: false }],
+    defaults: { maxTurns: 8, temperature: 0, topP: 1, maxTokens: 64, toolFreshTurns: 1, toolTimeoutMs: 600_000, maxParallelTools: 8 },
     profile: 'boss', searchApiKey: 'k', traceDir,
     crawlRobots: 'ignore', crawlSession: true, traceAutoTitle: false, pluginDirs: [],
     memoryDir: 'memory', memoryIndexMaxChars: 3000,

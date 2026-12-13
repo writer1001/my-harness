@@ -77,6 +77,9 @@ export async function loadPreset<TCtx>(
     : {
         enabled: parsed.data.context.enabled ?? true,
         maxMessages: parsed.data.context.maxMessages,
+        ...(parsed.data.context.maxChars !== undefined
+          ? { maxChars: parsed.data.context.maxChars }
+          : {}),
         keepRecent: parsed.data.context.keepRecent,
         ...(parsed.data.context.summarizePrompt !== undefined
           ? { summarizePrompt: parsed.data.context.summarizePrompt }

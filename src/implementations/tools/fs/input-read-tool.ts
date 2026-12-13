@@ -32,6 +32,8 @@ export interface InputReadToolOptions {
 
 export class InputReadTool implements Tool {
   readonly name = 'input-read';
+  // 纯只读：同轮相邻调用可并行执行（AgentLoop 按本声明分组，结果按调用序写回）。
+  readonly concurrency = 'parallel' as const;
   readonly description =
     '读取 input/ 目录下的文本文件内容（用户导入的素材）。用于查看用户预先放入的参考资料。';
   readonly parameters: JSONSchema = zodSchemaToToolParameters(inputReadParameters);

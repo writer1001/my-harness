@@ -18,12 +18,14 @@ import { FetchTool } from '../src/implementations/tools/web/fetch-tool.js';
 import { SiteCrawlTool } from '../src/implementations/tools/web/site-crawl-tool.js';
 import { FileDownloadTool } from '../src/implementations/tools/download/file-download-tool.js';
 import { discardBody, readCappedText } from '../src/implementations/tools/support/safe-body.js';
+import { safeFetch } from '../src/implementations/tools/support/safe-fetch.js';
 
 const ctx = { sessionId: 'test' };
 
 interface FakeInit {
   readonly status: number;
   readonly contentType: string;
+  readonly location?: string;
   readonly declared?: number;
   readonly chunks?: readonly string[];
   /** 服务端是否已发完。断言"被 cancel"的用例必须传 false，见文件头。默认 true。 */
@@ -59,6 +61,7 @@ function fakeResponse(init: FakeInit): { response: Response; released: () => boo
 
   const headers = new Headers({ 'content-type': init.contentType });
   if (init.declared !== undefined) {headers.append('content-length', String(init.declared));}
+  if (init.location !== undefined) {headers.append('location', init.location);}
   const response = {
     ok: init.status >= 200 && init.status < 300,
     status: init.status, statusText: 'Status', url: 'https://files.example.test/x', headers, body,
@@ -79,6 +82,29 @@ function queue(...responses: readonly Response[]): { fetch: typeof fetch; calls:
   }) as unknown as typeof fetch;
   return { fetch: fetchImpl, calls: () => at };
 }
+
+describe('safeFetch 的重定向链', () => {
+  it('每一跳都被处理掉（回归：跟跳的中间响应此前既不读也不 cancel）', async () => {
+    const h1 = fakeResponse({ status: 302, contentType: 'text/html', location: 'https://files.example.test/2', ended: false });
+    const h2 = fakeResponse({ status: 301, contentType: 'text/html', location: 'https://files.example.test/x', ended: false });
+    const last = fakeResponse({ status: 200, contentType: 'text/html', chunks: ['终点正文'] });
+    const spy = queue(h1.response, h2.response, last.response);
+    const r = await safeFetch('https://files.example.test/1', { method: 'GET' },
+      { fetchImpl: spy.fetch, allowPrivate: true });
+    expect(r.status).toBe(200);
+    expect(spy.calls()).toBe(3);
+    expect(h1.released()).toBe(true);
+    expect(h2.released()).toBe(true);
+  });
+
+  it('跳数超限抛出前也先释放最后一条', async () => {
+    const hop = fakeResponse({ status: 302, contentType: 'text/html', location: 'https://files.example.test/again', ended: false });
+    const spy = queue(hop.response, hop.response, hop.response);
+    await expect(safeFetch('https://files.example.test/1', { method: 'GET' },
+      { fetchImpl: spy.fetch, allowPrivate: true, maxRedirects: 2 })).rejects.toThrow('redirect chain');
+    expect(hop.released()).toBe(true);
+  });
+});
 
 describe('discardBody 与体积闸门', () => {
   it('discardBody 取消响应体；body 为 null 时静默不抛', async () => {

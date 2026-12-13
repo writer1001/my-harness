@@ -9,10 +9,18 @@ import type { TokenUsage } from '../types/index.js';
 /** 累积两段用量：a 可为空（首段），b 始终计入。 */
 export function addUsage(a: TokenUsage | undefined, b: TokenUsage): TokenUsage {
   if (a === undefined) {return b;}
+  const cachedTokens = a.cachedTokens !== undefined || b.cachedTokens !== undefined
+    ? (a.cachedTokens ?? 0) + (b.cachedTokens ?? 0)
+    : undefined;
+  const cacheCreationTokens = a.cacheCreationTokens !== undefined || b.cacheCreationTokens !== undefined
+    ? (a.cacheCreationTokens ?? 0) + (b.cacheCreationTokens ?? 0)
+    : undefined;
   return {
     promptTokens: a.promptTokens + b.promptTokens,
     completionTokens: a.completionTokens + b.completionTokens,
     totalTokens: a.totalTokens + b.totalTokens,
+    ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+    ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
   };
 }
 

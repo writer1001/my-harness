@@ -30,6 +30,8 @@
   "context": {
     "enabled": true,
     "maxMessages": 14,
+
+    "maxChars": 80000,
     "keepRecent": 4,
     "summarizePrompt": "把以下对话压缩成简要摘要：保留已确定的相关论文（含 arxiv 标识）、每篇的关键结论、已下载产物路径、未完成的阅读任务与用户目标，用中文。"
   }

@@ -63,6 +63,12 @@ export interface AgentLoopOptions {
   /** 全局单次工具调用截止（毫秒）；工具自带 timeoutMs 优先。0/省略 = 不限。 */
   readonly toolTimeoutMs?: number;
   /**
+   * 同轮并发工具调用上限（缺省 8，最小 1）。并行组按此值切块逐块执行，结果仍按调用
+   * 索引写回。没有上限时模型一轮发几十个抓取会同时打出去：站点限流是接口级的
+   * （见 docs/measurements.md 的 B 站实例），本地 fd/内存也会一起吃紧。
+   */
+  readonly maxParallelTools?: number;
+  /**
    * 运行级硬顶（毫秒）：存在时把"有效截止"封顶到 min(声明值, 本值)——连工具自声明的
    * 豁免也管。有界场景（评测单题预算）必需：长任务工具声明的十几分钟豁免在无限预算
    * 下是特性，在十分钟一题的预算下就是吞金兽。0/省略 = 不设顶。
@@ -87,13 +93,26 @@ export interface AgentRunResult {
   readonly folded?: readonly string[];
 }
 
-/** 工具调用的四档结局：正常返回 / 抛异常（视为 bug 但仍回喂）/ 挂钟截止 / 外部取消。后三档文案是常量拼名，确定性同 stub。 */
-type CallOutcome =
+/** 单次工具调用冲刺的四档结局：正常返回 / 抛异常（视为 bug 但仍回喂）/ 挂钟截止 / 外部取消。后三档文案是常量拼名，确定性同 stub。 */
+type RaceOutcome =
   | { readonly kind: 'done'; readonly result: Awaited<ReturnType<Tool['execute']>> }
   | { readonly kind: 'thrown'; readonly reason: string }
   | { readonly kind: 'timeout'; readonly timeoutMs: number }
   | { readonly kind: 'tool-window-closed' }
   | { readonly kind: 'cancelled' };
+
+/**
+ * 一次工具调用的完整产物：写回窗口的消息、是否取消、以及按序发射的事件。
+ *
+ * 执行与呈现分离：executeToolCall 只"算"不"发"，把事件随结果返回，由调用方决定发射时机。
+ * 这样并行组可以先并发取回全部结果，再按调用在消息里的原始顺序发射事件与写回消息——
+ * 窗口顺序与事件顺序都与调用索引一致，重放字节一致，呈现层的单槽配对也成立。
+ */
+interface CallResult {
+  readonly message: Message;
+  readonly cancelled: boolean;
+  readonly events: readonly AgentEvent[];
+}
 
 export class AgentLoop {
   private readonly llm: LLMProvider;
@@ -104,6 +123,7 @@ export class AgentLoop {
   private readonly freshTurns: number;
   private readonly toolProjection: ToolProjectionOptions | undefined;
   private readonly toolTimeoutMs: number;
+  private readonly maxParallelTools: number;
   private readonly toolTimeoutCapMs: number;
   private readonly toolResultReserveMs: number;
   private readonly remainingWorkMs: (() => number) | undefined;
@@ -117,6 +137,7 @@ export class AgentLoop {
     this.freshTurns = options.freshTurns ?? 0;
     this.toolProjection = options.toolProjection;
     this.toolTimeoutMs = options.toolTimeoutMs ?? 0;
+    this.maxParallelTools = Math.max(1, Math.floor(options.maxParallelTools ?? 8));
     this.toolTimeoutCapMs = options.toolTimeoutCapMs ?? 0;
     this.remainingWorkMs = options.remainingWorkMs;
     this.toolResultReserveMs = options.toolResultReserveMs ?? 0;
@@ -188,23 +209,10 @@ export class AgentLoop {
         };
       }
 
-      for (let i = 0; i < toolCalls.length; i += 1) {
-        const call = toolCalls[i];
-        if (call === undefined) {continue;}
-        const outcome = finalizing ? this.finishToolWindow(call, turn, Date.now(), onEvent)
-          : await this.executeToolCall(call, turn, onEvent, signal);
-        this.session.append(outcome.message);
-        toolCallsCount += 1;
-        // 取消打断了这批调用：剩余调用不补结果会破坏"调用-结果配对"的 wire 合法性，
-        // 逐个补同一段取消文案后再收场。
-        if (outcome.cancelled) {
-          for (const rest of toolCalls.slice(i + 1)) {
-            this.session.append(this.finishCancelledCall(rest, turn, Date.now(), onEvent).message);
-            toolCallsCount += 1;
-          }
-          return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
-        }
-      }
+      const batch = await this.runToolCalls(toolCalls, turn, finalizing, onEvent, signal);
+      toolCallsCount += batch.count;
+      // cancel 已由 runToolCalls 给剩余调用补好回执，配对完整后收场。
+      if (batch.cancelled) {return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);}
       if (finalizing) {return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);}
     }
     return {
@@ -307,21 +315,9 @@ export class AgentLoop {
           ...(lastFoldedIds.length > 0 ? { folded: lastFoldedIds } : {}),
         };
       }
-      for (let i = 0; i < toolCalls.length; i += 1) {
-        const call = toolCalls[i];
-        if (call === undefined) {continue;}
-        const outcome = finalizing ? this.finishToolWindow(call, turn, Date.now(), onEvent)
-          : await this.executeToolCall(call, turn, onEvent, signal);
-        this.session.append(outcome.message);
-        toolCallsCount += 1;
-        if (outcome.cancelled) {
-          for (const rest of toolCalls.slice(i + 1)) {
-            this.session.append(this.finishCancelledCall(rest, turn, Date.now(), onEvent).message);
-            toolCallsCount += 1;
-          }
-          return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
-        }
-      }
+      const batch = await this.runToolCalls(toolCalls, turn, finalizing, onEvent, signal);
+      toolCallsCount += batch.count;
+      if (batch.cancelled) {return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);}
       if (finalizing) {return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);}
     }
     return {
@@ -360,23 +356,29 @@ export class AgentLoop {
    * 执行一次工具调用并把结局编成 tool 消息（返回值带 cancelled 供循环收场）。
    * 三道出口共用一个 race：执行完成、挂钟截止、外部取消——后两者不依赖工具自觉，
    * 循环的掌控力由此兜底；配合档见 types/tool.ts 的 ToolContext 说明。
+   *
+   * 执行与呈现分离：不直接发射事件，而是把事件随结果返回（事件里的 ms 已在此测好）。
+   * 调用方据此按调用顺序发射与写回窗口，使并行执行也能保持确定性顺序。
    */
   private async executeToolCall(
-    call: ToolCall, turn: number, onEvent: AgentEventHandler | undefined, signal?: AbortSignal,
-  ): Promise<{ message: Message; cancelled: boolean }> {
+    call: ToolCall, turn: number, signal?: AbortSignal,
+  ): Promise<CallResult> {
     const start = Date.now();
-    onEvent?.({ type: 'tool-start', turn, name: call.name, args: call.arguments });
+    const events: AgentEvent[] = [{ type: 'tool-start', turn, name: call.name, args: call.arguments }];
+    const resultEvent = (ok: boolean, bytes: number, error?: string): void => {
+      events.push({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok, bytes, ...(error !== undefined ? { error } : {}) });
+    };
 
     const remaining = this.remainingWorkMs?.() ?? Infinity;
-    if (aborted(signal) || remaining <= 0) {return this.finishCancelledCall(call, turn, start, onEvent);}
+    if (aborted(signal) || remaining <= 0) {return this.finishCancelledCall(call, turn);}
     const toolRemaining = remaining - this.toolResultReserveMs;
-    if (toolRemaining <= 0) {return this.finishToolWindow(call, turn, start, onEvent);}
+    if (toolRemaining <= 0) {return this.finishToolWindow(call, turn);}
     const tool = this.tools.find((candidate) => candidate.name === call.name);
     if (tool === undefined) {
       // 回喂里提示模型改用可用工具，减少固执重试。
       const note = `Unknown tool "${call.name}". Available tools:${this.toolNames()}。请改用可用工具。`;
-      onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: false, bytes: note.length, error: '未知工具' });
-      return { message: createToolMessage(call.id, note, true), cancelled: false };
+      resultEvent(false, note.length, '未知工具');
+      return { message: createToolMessage(call.id, note, true), cancelled: false, events };
     }
 
     const declared = tool.timeoutMs ?? this.toolTimeoutMs;
@@ -391,40 +393,45 @@ export class AgentLoop {
       ? AbortSignal.any([signal, deadline])
       : signal ?? deadline;
 
-    const execution = tool.execute(call.arguments, { sessionId: this.session.id, ...(inner !== undefined ? { signal: inner } : {}) });
+    // deadlineAtMs：本次调用的绝对截止。长循环工具（整站爬取、批量下载）据此在被 race 放弃
+    // **之前**自行收轮、交回已得的部分结果；不读它的工具行为一字不变。
+    const deadlineAtMs = deadline !== undefined ? Date.now() + Math.floor(deadlineMs) : undefined;
+    const execution = tool.execute(call.arguments, {
+      sessionId: this.session.id,
+      ...(inner !== undefined ? { signal: inner } : {}),
+      ...(deadlineAtMs !== undefined ? { deadlineAtMs } : {}),
+    });
     // 统一收敛成 settled：done/thrown 两态——契约上工具不该抛（预期内失败走 ok:false），
     // 抛了视作 bug 但仍回喂不断循环。被放弃的迟到结果无处安放：settled 已把 rejection
     // 收敛成正常 resolve，不会 unhandled；其副作用已发生的就是发生了（留痕档代价）。
-    const settled: Promise<CallOutcome> = execution
-      .then((result): CallOutcome => ({ kind: 'done', result }))
-      .catch((error: unknown): CallOutcome => ({ kind: 'thrown', reason: error instanceof Error ? error.message : String(error) }));
+    const settled: Promise<RaceOutcome> = execution
+      .then((result): RaceOutcome => ({ kind: 'done', result }))
+      .catch((error: unknown): RaceOutcome => ({ kind: 'thrown', reason: error instanceof Error ? error.message : String(error) }));
 
-    const aborters: Array<Promise<CallOutcome>> = [];
+    const aborters: Array<Promise<RaceOutcome>> = [];
     if (deadline !== undefined) {
-      aborters.push(onAbortSignal(deadline).then((): CallOutcome => {
+      aborters.push(onAbortSignal(deadline).then((): RaceOutcome => {
         if (!budgetLimited) {return { kind: 'timeout', timeoutMs };}
         return { kind: this.toolResultReserveMs > 0 ? 'tool-window-closed' : 'cancelled' };
       }));
     }
-    if (signal !== undefined) {aborters.push(onAbortSignal(signal).then(() => ({ kind: 'cancelled' }) as CallOutcome));}
+    if (signal !== undefined) {aborters.push(onAbortSignal(signal).then(() => ({ kind: 'cancelled' }) as RaceOutcome));}
 
-    const outcome: CallOutcome = aborters.length === 0
+    const outcome: RaceOutcome = aborters.length === 0
       ? await settled
       : await Promise.race([settled, ...aborters]);
 
-    if (outcome.kind === 'tool-window-closed') {return this.finishToolWindow(call, turn, start, onEvent);}
-    if (outcome.kind === 'cancelled') {
-      return this.finishCancelledCall(call, turn, start, onEvent);
-    }
+    if (outcome.kind === 'tool-window-closed') {return this.finishToolWindow(call, turn);}
+    if (outcome.kind === 'cancelled') {return this.finishCancelledCall(call, turn);}
     if (outcome.kind === 'timeout') {
       const note = `Tool "${call.name}" timed out after ${outcome.timeoutMs}ms and was abandoned；若该动作有副作用，重试前先核对现状，勿盲目重发。`;
-      onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: false, bytes: note.length, error: '超时' });
-      return { message: createToolMessage(call.id, note, true), cancelled: false };
+      resultEvent(false, note.length, '超时');
+      return { message: createToolMessage(call.id, note, true), cancelled: false, events };
     }
     if (outcome.kind === 'thrown') {
       const note = `Tool "${call.name}" threw:${outcome.reason}。请改用其他方法或直接告知用户。`;
-      onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: false, bytes: outcome.reason.length, error: outcome.reason });
-      return { message: createToolMessage(call.id, note, true), cancelled: false };
+      resultEvent(false, outcome.reason.length, outcome.reason);
+      return { message: createToolMessage(call.id, note, true), cancelled: false, events };
     }
 
     // 三道出口共用一个 race：执行完成、挂钟截止、外部取消——后两者不依赖工具自觉。
@@ -433,27 +440,98 @@ export class AgentLoop {
     // 下一轮轮首的 remainingWorkMs 拦住，既不破配对也不冒充史实。
     const result = outcome.result;
     if (result.ok) {
-      onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: true, bytes: result.data.length });
-      return { message: createToolMessage(call.id, result.data, false), cancelled: false };
+      resultEvent(true, result.data.length);
+      return { message: createToolMessage(call.id, result.data, false), cancelled: false, events };
     }
     const note = `Tool "${call.name}" failed:${result.error}。若反复失败，请改用其他方法或直接告知用户。`;
-    onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: false, bytes: result.error.length, error: result.error });
-    return { message: createToolMessage(call.id, note, true), cancelled: false };
+    resultEvent(false, result.error.length, result.error);
+    return { message: createToolMessage(call.id, note, true), cancelled: false, events };
   }
 
-  private finishToolWindow(call: ToolCall, turn: number, start: number, onEvent?: AgentEventHandler): { message: Message; cancelled: false } {
+  private finishToolWindow(call: ToolCall, turn: number): CallResult {
     const note = `Tool "${call.name}" 未交回结果：工具工作窗口结束。请立即用已核实的信息作答，不再调用工具；如有未完成项请说明。`;
-    onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: false, bytes: note.length, error: '工具窗口结束' });
-    return { message: createToolMessage(call.id, note, true), cancelled: false };
+    return {
+      message: createToolMessage(call.id, note, true), cancelled: false,
+      events: [{ type: 'tool-result', turn, name: call.name, ms: 0, ok: false, bytes: note.length, error: '工具窗口结束' }],
+    };
   }
 
   /** 取消档的统一文案：只含工具名，零时钟零随机——与 stub 同守确定性纪律。 */
-  private finishCancelledCall(
-    call: ToolCall, turn: number, start: number, onEvent?: AgentEventHandler,
-  ): { message: Message; cancelled: true } {
+  private finishCancelledCall(call: ToolCall, turn: number): CallResult {
     const note = `Tool "${call.name}" was cancelled by the user; no result was produced.`;
-    onEvent?.({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok: false, bytes: note.length, error: '已取消' });
-    return { message: createToolMessage(call.id, note, true), cancelled: true };
+    return {
+      message: createToolMessage(call.id, note, true), cancelled: true,
+      events: [{ type: 'tool-start', turn, name: call.name, args: {} }, { type: 'tool-result', turn, name: call.name, ms: 0, ok: false, bytes: note.length, error: '已取消' }],
+    };
+  }
+
+  /**
+   * 执行并写回一条 assistant 消息里的全部工具调用。
+   *
+   * 把相邻且都声明 'parallel' 的调用分成一组，按 maxParallelTools 切块并发执行；其余逐个执行。所有结果收齐后，
+   * 严格按调用在消息里的原始索引：发射事件、写回消息、计数。这保证：
+   * - 窗口消息顺序 = 调用顺序 → 跨进程重放字节一致；
+   * - 事件按序成对发射 → 呈现层单槽配对成立；
+   * - 任一调用取消后，其后的调用一律补取消回执（不再采用它们的真实结果），保住配对。
+   * 并行组内部若取消信号到来，多个调用会同时返回 cancelled；按序处理时第一个即触发善后。
+   */
+  private async runToolCalls(
+    toolCalls: readonly ToolCall[], turn: number, finalizing: boolean,
+    onEvent: AgentEventHandler | undefined, signal?: AbortSignal,
+  ): Promise<{ count: number; cancelled: boolean }> {
+    const results: CallResult[] = new Array(toolCalls.length);
+    let i = 0;
+    while (i < toolCalls.length) {
+      const call = toolCalls[i];
+      if (call === undefined) {i += 1; continue;}
+      const tool = finalizing ? undefined : this.tools.find((candidate) => candidate.name === call.name);
+      if (tool?.concurrency === 'parallel') {
+        // 收集相邻的同声明调用，整组并发。只收已定义项，配对索引一起带走。
+        const group: Array<{ index: number; call: ToolCall }> = [];
+        let j = i;
+        while (j < toolCalls.length) {
+          const next = toolCalls[j];
+          if (next === undefined) {j += 1; continue;}
+          const nextTool = this.tools.find((candidate) => candidate.name === next.name);
+          if (nextTool?.concurrency !== 'parallel') {break;}
+          group.push({ index: j, call: next });
+          j += 1;
+        }
+        // 按上限切块：块内并发、块间顺序。结果一律按调用索引落进稀疏数组，
+        // 写回阶段仍严格按索引——分批不改变重放字节一致与事件配对。
+        for (let start = 0; start < group.length; start += this.maxParallelTools) {
+          const chunk = group.slice(start, start + this.maxParallelTools);
+          const settled = await Promise.all(chunk.map((entry) => this.executeToolCall(entry.call, turn, signal)));
+          chunk.forEach((entry, k) => {
+            const result = settled[k];
+            if (result !== undefined) {results[entry.index] = result;}
+          });
+        }
+        i = j;
+      } else {
+        results[i] = finalizing
+          ? this.finishToolWindow(call, turn)
+          : await this.executeToolCall(call, turn, signal);
+        i += 1;
+      }
+    }
+
+    // 按索引顺序发射事件并写回窗口。已取回的结果一律照实写回：并行组一起起跑，索引靠后的调用
+    // 很可能已经完成，把它的真实产出改写成"未产出结果"会让记录与事实不符（副作用确实发生了）。
+    // 只有从未执行的调用才补取消回执——配对完整与事实为真因此同时成立。
+    let count = 0;
+    let cancelled = false;
+    for (let index = 0; index < toolCalls.length; index += 1) {
+      const call = toolCalls[index];
+      if (call === undefined) {continue;}
+      const result = results[index] ?? (cancelled ? this.finishCancelledCall(call, turn) : undefined);
+      if (result === undefined) {continue;}
+      for (const event of result.events) {onEvent?.(event);}
+      this.session.append(result.message);
+      if (result.cancelled) {cancelled = true;}
+      count += 1;
+    }
+    return { count, cancelled };
   }
 
   private finishCancelled(

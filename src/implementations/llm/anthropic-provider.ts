@@ -38,6 +38,8 @@ const messagesResponseSchema = z.object({
   usage: z.object({
     input_tokens: z.number().optional(),
     output_tokens: z.number().optional(),
+    cache_read_input_tokens: z.number().optional(),
+    cache_creation_input_tokens: z.number().optional(),
   }).optional(),
 });
 
@@ -59,6 +61,8 @@ const streamEventSchema = z.object({
   usage: z.object({
     input_tokens: z.number().optional(),
     output_tokens: z.number().optional(),
+    cache_read_input_tokens: z.number().optional(),
+    cache_creation_input_tokens: z.number().optional(),
   }).optional(),
   error: z.object({ message: z.string().optional() }).optional(),
 });
@@ -86,6 +90,14 @@ export interface AnthropicProviderOptions {
   readonly model: string;
   readonly baseUrl: string;
   readonly supportsVision?: boolean;
+  /**
+   * 是否在稳定前缀上插入显式提示缓存断点。
+   * Anthropic 不像 OpenAI/DeepSeek 那样自动缓存，必须显式打 cache_control 才命中；
+   * 断点只落在 system（角色提示+工具声明之前的最稳定块）上，会话内字节不变，
+   * 后续每轮复用。收益需以 TokenUsage.cachedTokens 遥测验证（见 config.cacheControl）。
+   * 缺省 false：不改写报文形状，保持既有调用兼容。
+   */
+  readonly cacheControl?: boolean;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -95,6 +107,7 @@ export class AnthropicProvider implements LLMProvider {
   private readonly apiKey: string;
   private readonly baseUrl: string;
   private readonly supportsVision: boolean;
+  private readonly cacheControl: boolean;
   private readonly doFetch: typeof fetch;
 
   constructor(options: AnthropicProviderOptions) {
@@ -104,6 +117,7 @@ export class AnthropicProvider implements LLMProvider {
     // 兼容两种写法：配置填站点根或填到 /v1 皆可，统一剥掉尾斜杠与版本段再拼。
     this.baseUrl = options.baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '');
     this.supportsVision = options.supportsVision ?? false;
+    this.cacheControl = options.cacheControl ?? false;
     this.doFetch = options.fetchImpl ?? fetch;
   }
 
@@ -154,6 +168,8 @@ export class AnthropicProvider implements LLMProvider {
     let nextSlot = 0;
     let finishReason: string | undefined;
     let promptTokens = 0;
+    let cachedTokens: number | undefined;
+    let cacheCreationTokens: number | undefined;
     let usageEmitted = false;
 
     const reader = response.body.getReader();
@@ -207,10 +223,18 @@ export class AnthropicProvider implements LLMProvider {
             }
             if (data.usage?.output_tokens !== undefined && !usageEmitted) {
               usageEmitted = true;
-              yield { type: 'usage', usage: { promptTokens, completionTokens: data.usage.output_tokens, totalTokens: promptTokens + data.usage.output_tokens } };
+              yield { type: 'usage', usage: {
+                promptTokens,
+                completionTokens: data.usage.output_tokens,
+                totalTokens: promptTokens + data.usage.output_tokens,
+                ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+                ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
+              } };
             }
           } else if (data.type === 'message_start') {
             if (data.usage?.input_tokens !== undefined) {promptTokens = data.usage.input_tokens;}
+            if (data.usage?.cache_read_input_tokens !== undefined) {cachedTokens = data.usage.cache_read_input_tokens;}
+            if (data.usage?.cache_creation_input_tokens !== undefined) {cacheCreationTokens = data.usage.cache_creation_input_tokens;}
           } else if (data.type === 'error') {
             throw new Error(`${this.name} 流式错误: ${data.error?.message ?? '未知'}`);
           }
@@ -232,17 +256,32 @@ export class AnthropicProvider implements LLMProvider {
 
   private requestBody(history: readonly Message[], options: ChatOptions, stream: boolean): Record<string, unknown> {
     const { system, messages } = toAnthropicMessages(history, this.supportsVision);
+    // system 是整段提示里最稳定的部分，缓存断点只打在这里：会话内字节不变，
+    // 后续每轮前缀命中。关闭时仍发纯字符串，报文形状与从前一致。
+    const systemWire = this.cacheControl && system !== ''
+      ? [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }]
+      : system;
+    const tools = options.tools !== undefined && options.tools.length > 0
+      ? options.tools.map(toAnthropicTool)
+      : undefined;
+    // 工具定义同样稳定且在 system 之后；在最后一个工具块上再打一个断点，
+    // 让"system + tools"整段前缀都进入缓存。Anthropic 以块级 cache_control 计。
+    if (this.cacheControl && tools !== undefined && tools.length > 0) {
+      const lastIndex = tools.length - 1;
+      const last = tools[lastIndex];
+      if (last !== undefined) {
+        tools[lastIndex] = { name: last.name, description: last.description, input_schema: last.input_schema, cache_control: { type: 'ephemeral' } };
+      }
+    }
     return {
       model: this.model,
       messages,
       max_tokens: options.maxTokens ?? DEFAULT_MAX_TOKENS,
       stream,
-      ...(system !== '' ? { system } : {}),
+      ...(system !== '' ? { system: systemWire } : {}),
       ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
       ...(options.topP !== undefined ? { top_p: options.topP } : {}),
-      ...(options.tools !== undefined && options.tools.length > 0
-        ? { tools: options.tools.map(toAnthropicTool) }
-        : {}),
+      ...(tools !== undefined ? { tools } : {}),
     };
   }
 }
@@ -302,7 +341,15 @@ function blocksOf(message: Message, supportsVision: boolean): AnthropicWireBlock
   return blocks;
 }
 
-function toAnthropicTool(tool: Tool): { name: string; description: string; input_schema: unknown } {
+interface AnthropicToolWire {
+  readonly name: string;
+  readonly description: string;
+  readonly input_schema: unknown;
+  /** 显式缓存断点（cacheControl 开启时打在最后一个工具块上）。 */
+  readonly cache_control?: { readonly type: 'ephemeral' };
+}
+
+function toAnthropicTool(tool: Tool): AnthropicToolWire {
   return { name: tool.name, description: tool.description, input_schema: tool.parameters };
 }
 
@@ -331,10 +378,21 @@ function fromAnthropicResponse(data: z.infer<typeof messagesResponseSchema>): Ch
   };
 }
 
-function toUsage(usage: { readonly input_tokens?: number | undefined; readonly output_tokens?: number | undefined }): TokenUsage {
+function toUsage(usage: {
+  readonly input_tokens?: number | undefined;
+  readonly output_tokens?: number | undefined;
+  readonly cache_read_input_tokens?: number | undefined;
+  readonly cache_creation_input_tokens?: number | undefined;
+}): TokenUsage {
   const prompt = usage.input_tokens ?? 0;
   const completion = usage.output_tokens ?? 0;
-  return { promptTokens: prompt, completionTokens: completion, totalTokens: prompt + completion };
+  return {
+    promptTokens: prompt,
+    completionTokens: completion,
+    totalTokens: prompt + completion,
+    ...(usage.cache_read_input_tokens !== undefined ? { cachedTokens: usage.cache_read_input_tokens } : {}),
+    ...(usage.cache_creation_input_tokens !== undefined ? { cacheCreationTokens: usage.cache_creation_input_tokens } : {}),
+  };
 }
 
 /** 语义表：Anthropic 的停止原因映射到框架统一的 end 语义。 */

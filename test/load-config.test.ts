@@ -93,6 +93,16 @@ describe('loadConfig', () => {
     expect(off.llmProviders[0]?.supportsTools).toBe(false);
   });
 
+  it('cacheControl：缺省 false；显式 true 透传', async () => {
+    const bare = await loadConfig(await writeConfig(FULL));
+    expect(bare.llmProviders[0]?.cacheControl).toBe(false);
+
+    const on = await loadConfig(await writeConfig({
+      ...FULL, llmProviders: [{ ...FULL.llmProviders[0], type: 'anthropic', cacheControl: true }],
+    }));
+    expect(on.llmProviders[0]?.cacheControl).toBe(true);
+  });
+
   it('routing：省略无键；合法下标透传；越界装载期报错', async () => {
     const bare = await loadConfig(await writeConfig(FULL));
     expect('routing' in bare).toBe(false);
@@ -152,6 +162,21 @@ describe('loadConfig', () => {
       ...FULL, defaults: { ...FULL.defaults, toolTimeoutMs: 0 },
     }));
     expect(off.defaults.toolTimeoutMs).toBe(0);
+  });
+
+  it('defaults.maxParallelTools：省略=8；显式可配；越界装载期拒绝', async () => {
+    const bare = await loadConfig(await writeConfig(FULL));
+    expect(bare.defaults.maxParallelTools).toBe(8);
+    const custom = await loadConfig(await writeConfig({
+      ...FULL, defaults: { ...FULL.defaults, maxParallelTools: 3 },
+    }));
+    expect(custom.defaults.maxParallelTools).toBe(3);
+    await expect(loadConfig(await writeConfig({
+      ...FULL, defaults: { ...FULL.defaults, maxParallelTools: 0 },
+    }))).rejects.toThrow('不符合 schema');
+    await expect(loadConfig(await writeConfig({
+      ...FULL, defaults: { ...FULL.defaults, maxParallelTools: 65 },
+    }))).rejects.toThrow('不符合 schema');
   });
 
   it('cache 块：省略=开启且取默认；enabled=false 则关', async () => {

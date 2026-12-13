@@ -51,6 +51,22 @@ index.ts   出口，只导出工具类与它们的参数类型；护栏必须按
 | `support/tool-args.ts` | — | 参数校验失败的统一文案 |
 | `support/read-cap.ts` | — | 整读前的体积闸门 |
 
+## 并发安全声明
+
+`Tool.concurrency`（缺省 `serial`）决定同一条 assistant 消息里的多个调用能否并行。只读、无副作用、
+不持有单次调用可变状态的工具有资格声明 `parallel`：web-fetch / web-search / web-render /
+file-read / input-read / document-read / file-info / list-dir / search-file / search-content / task。
+编排层把相邻的 parallel 调用并发执行，结果仍按调用索引顺序写回窗口，故重放字节一致；
+一批同时有几个在跑由 `defaults.maxParallelTools` 限住（缺省 8），块内并发、块间顺序。
+
+两种整站爬取（web-crawl / site-crawl）保持 serial：它们内部有礼貌节流节拍，这类跨调用性能状态在并发下
+会退化。文件写入、shell、记忆/清单写入等有副作用的工具同理保持 serial。新工具拿不准就别声明，
+保持 serial；声明 parallel 前确认 execute 不写状态文件、不起副作用进程、不依赖另一调用的产物。
+实例级的节流表、DNS 缓存、站点游客态属于契约允许的性能状态，并发访问只会让它们效率略降，不破坏正确性。
+
+bilibili 是**反例**：实测投稿列表接口在同轮连发时第二次即被拒，并发只会把"一次能成"变成"两次都废"，
+所以它刻意保持 serial。判据不是"这个工具只读"，而是"这个接口受不受同轮连发的惩罚"。
+
 ## 安全护栏
 
 **路径。** 相对文件名的校验拒绝绝对路径、盘符、上级目录段与空字节，解析之后还要再核对一次结果
@@ -169,6 +185,10 @@ lost，那等于告诉模型丢了别再想；也不要归成 cached，重发并
 不是拿单跳时长乘个大概。礼貌等待本身有顶且可被取消提前唤醒，超顶就如实拒绝或收轮——
 绝不睡穿挂钟顶，也绝不跳过间隔抢抓。取消判定一律走 `utils/abort.js`，
 就地读 `signal.aborted` 会被类型检查收窄成恒 false，这个坑已在三处踩过。
+
+工具还会收到 `ToolContext.deadlineAtMs`：编排层把自声明、全局缺省、运行级硬顶与剩余额度取最小之后
+算出的绝对时刻。能交回部分结果的长循环工具（site-crawl、bulk-fetch）应在此之前自行收轮并如实说明截停
+原因——被 race 放弃不等于工作作废，但**不主动收尾就等于把已抓到的东西扔掉**。不读它的工具行为不变。
 
 ## 其它约定
 

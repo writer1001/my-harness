@@ -78,6 +78,8 @@ export interface RenderToolOptions {
  */
 export class RenderTool implements Tool {
   readonly name = 'web-render';
+  // 纯只读：同轮相邻调用可并行执行（AgentLoop 按本声明分组，结果按调用序写回）。
+  readonly concurrency = 'parallel' as const;
   readonly description =
     '用无头浏览器渲染动态页（SPA/内容靠 JS 加载的页面）后取正文/源码/截图。'
     + '普通页面请优先 web-fetch（更快）；web-fetch 拿到空壳时再用本工具。';

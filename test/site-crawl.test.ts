@@ -32,6 +32,7 @@ const ROUTES: Record<string, string> = {
   '/deep': page('PAGE-DEEP', ['/a']),
   '/admin/secret': page('ADMIN', []),
   '/wide': page('WIDE', ['/w1', '/w2', '/w3', '/w4', '/w5']),
+  '/capped': page('CAPPED', ['/d1', '/d2', '/d3', '/d4', '/d5', '/d6']),
   '/moved/index.html': page('MOVED', ['sub']), // 相对链：基准正确时解析到 /moved/sub
 };
 
@@ -45,6 +46,11 @@ beforeAll(async () => {
       return;
     }
     // 重定向测试源：301 到 /moved/index.html（验证相对链接按终点解析）。
+    // 每跳固定 200ms：六跳必然超过给定的时限，"截止先到"因此可判定而不是碰运气。
+    if (/^\/d\d$/.test(path)) {
+      setTimeout(() => { res.setHeader('content-type', 'text/html'); res.end(page(path.slice(1).toUpperCase(), [])); }, 200);
+      return;
+    }
     if (path === '/old') {
       res.statusCode = 301;
       res.setHeader('location', `${origin}/moved/index.html`);
@@ -196,6 +202,21 @@ describe('SiteCrawlTool（本地爬取循环）', () => {
       expect(hits.get('/sub')).toBeUndefined(); // 错误基准（/old）会请求这里
     }
   });
+
+  it('运行级截止早于内部预算：自行收轮，已抓页面照实交回', async () => {
+    hits.clear();
+    const capped = new SiteCrawlTool({ allowPrivate: true, robotsDefault: 'respect', timeoutMs: 30_000 });
+    const r = await capped.execute({ url: `${origin}/capped`, max_depth: 1, limit: 20, delay_ms: 0 },
+      { sessionId: 'test', deadlineAtMs: Date.now() + 900 });
+    // 关键不是抓了几页，而是没有空手而归：工具在编排层放弃它之前把结果交了回来。
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.data).toContain('CAPPED');
+      expect(r.data).toContain('受本轮时限截停');
+      expect(r.data).toContain('队列剩余');
+      expect(r.data).not.toContain('已达页数上限');
+    }
+  }, 30_000);
 
   it('坏参数：非 http 起始被拒', async () => {
     expect((await tool().execute({ url: 'file:///etc/passwd' }, ctx)).ok).toBe(false);

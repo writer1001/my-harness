@@ -49,6 +49,8 @@ const MAGIC_SIGNATURES: ReadonlyArray<[number[], string, string]> = [
 
 export class FileInfoTool implements Tool {
   readonly name = 'file-info';
+  // 纯只读：同轮相邻调用可并行执行（AgentLoop 按本声明分组，结果按调用序写回）。
+  readonly concurrency = 'parallel' as const;
   readonly description =
     '查看项目内文件体检报告：大小、真实类型（按文件头判定）、图片宽高、音视频时长与编码（ffprobe）。'
     + '用于下载后确认产物是否可用，不必读文件内容。';

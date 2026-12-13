@@ -84,6 +84,21 @@ export interface TokenUsage {
   readonly promptTokens: number;
   readonly completionTokens: number;
   readonly totalTokens: number;
+  /**
+   * 命中提示缓存的输入 token 数，是 promptTokens 的子集而非额外计费。
+   * 用于衡量前缀缓存是否奏效；厂商不报告该值时缺席，绝不伪造 0。
+   * 各家口径：OpenAI/DeepSeek 是 prompt_tokens_details.cached_tokens 或
+   * prompt_cache_hit_tokens，Anthropic 是 cache_read_input_tokens，Gemini 是
+   * cachedContentTokenCount；缓存写入（Anthropic cache_creation）不计入这里。
+   */
+  readonly cachedTokens?: number;
+  /**
+   * 写入提示缓存的输入 token 数（Anthropic `cache_creation_input_tokens`）。
+   * 显式缓存断点要付写入溢价，它不是命中数的子集、也不是免费的一次性动作；
+   * 与 cachedTokens 一起才能判断"开断点到底划不划算"（命中率低时写溢价会反噬）。
+   * 只有需要显式断点的方言上报，其余厂商不报就缺席，绝不伪造 0。
+   */
+  readonly cacheCreationTokens?: number;
 }
 
 /**

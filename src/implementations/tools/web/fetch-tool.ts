@@ -65,6 +65,8 @@ const CHAIN_MARGIN_MS = 15_000;
 
 export class FetchTool implements Tool {
   readonly name = 'web-fetch';
+  // 纯只读：同轮相邻调用可并行执行（AgentLoop 按本声明分组，结果按调用序写回）。
+  readonly concurrency = 'parallel' as const;
   readonly description = '抓取单个网页或 API 端点；网页自动提取正文，其余按纯文本返回，以控制 token 消耗。整站/多页用 web-crawl。';
 
   readonly parameters: JSONSchema = zodSchemaToToolParameters(fetchParameters);

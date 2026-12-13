@@ -9,6 +9,7 @@
  * 另一个主机，旧域的 cookie 与 referer 跟着过去就是跨站泄露。逐跳重算使"只带该主机应得的头"
  * 成为结构性保证，而不是调用方的自觉。
  */
+import { discardBody } from './safe-body.js';
 import { isPrivateTarget } from './private-ip.js';
 import type { SiteSession } from './site-session.js';
 
@@ -74,7 +75,13 @@ export async function safeFetch(
 
     const location = response.headers.get('location');
     if (location === null) {return response;}
-    if (hop >= maxRedirects) {throw new FetchPolicyError(`Invalid arguments: redirect chain exceeds ${maxRedirects} hops`);}
+    if (hop >= maxRedirects) {
+      await discardBody(response); // 抛错不等于可以丢连接：这条响应同样是池里的占位
+      throw new FetchPolicyError(`Invalid arguments: redirect chain exceeds ${maxRedirects} hops`);
+    }
+    // 要跟下一跳，这一跳的响应就不再需要了。逐跳跟随的重定向链在这里最多叠 5 条，
+    // 不释放就是"本层立的纪律本层违反"——body 是被 stream 占住的连接。
+    await discardBody(response);
     next = new URL(location, next);
   }
 }

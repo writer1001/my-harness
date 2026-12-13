@@ -39,6 +39,8 @@
   "context": {
     "enabled": true,
     "maxMessages": 16,
+
+    "maxChars": 90000,
     "keepRecent": 4,
     "summarizePrompt": "把以下对话压缩成简要摘要，保留关键事实、用户目标与未完成事项，用中文。多轮调用时，最晚到第16轮必须给出回复。"
   }

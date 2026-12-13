@@ -30,10 +30,14 @@ export async function compactSession(
   llm: LLMProvider,
   config: ContextConfig,
 ): Promise<CompactResult> {
-  if (!config.enabled || session.size <= config.maxMessages) {
-    return { changed: false };
-  }
+  if (!config.enabled) {return { changed: false };}
   const history = session.getHistory();
+  // 条数阈值或字符阈值任一超限即压缩。字符阈值覆盖 fold 折叠不到的正文膨胀：
+  // 超长 assistant 回答、大量 user 消息——它们的体积不会因 tool_result 折叠而下降。
+  const byMessages = session.size > config.maxMessages;
+  const byChars = config.maxChars !== undefined && historyChars(history) > config.maxChars;
+  if (!byMessages && !byChars) {return { changed: false };}
+
   const conversation = history.filter((message) => !isOriginalSystem(message));
   const older = conversation.slice(0, conversation.length - config.keepRecent);
 
@@ -62,6 +66,18 @@ async function summarize(
     summary: extractText(response.message),
     ...(response.usage !== undefined ? { usage: response.usage } : {}),
   };
+}
+
+/** 历史正文的字符总量：只计文本与工具结果正文，不计调用参数与元信息——它们体积小且稳定。 */
+function historyChars(history: readonly Message[]): number {
+  let total = 0;
+  for (const message of history) {
+    for (const part of message.content) {
+      if (part.type === 'text') {total += part.text.length;}
+      else if (part.type === 'tool_result') {total += part.content.length;}
+    }
+  }
+  return total;
 }
 
 function renderForSummary(message: Message): string {

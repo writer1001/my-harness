@@ -20,6 +20,21 @@ import type {
   TokenUsage,
 } from '../../types/index.js';
 
+/**
+ * usage 的公共字段：三家 OpenAI 风格方言都给 prompt/completion/total；
+ * 缓存命中字段各家不一，统一在这里宽容收集，转成领域 TokenUsage.cachedTokens。
+ * - OpenAI / DeepSeek 新版：prompt_tokens_details.cached_tokens
+ * - DeepSeek 经典：prompt_cache_hit_tokens（命中）与 prompt_cache_miss_tokens（未命中）
+ * 两者皆无即缺席，不伪造 0。
+ */
+const openAiUsageSchema = z.object({
+  prompt_tokens: z.number(),
+  completion_tokens: z.number(),
+  total_tokens: z.number(),
+  prompt_tokens_details: z.object({ cached_tokens: z.number().optional() }).optional(),
+  prompt_cache_hit_tokens: z.number().optional(),
+});
+
 /** 阻塞式响应的 Zod schema（一次拿全结果）。 */
 const completionsResponseSchema = z.object({
   choices: z.array(
@@ -36,9 +51,7 @@ const completionsResponseSchema = z.object({
       finish_reason: z.string().nullable().optional(),
     }),
   ),
-  usage: z
-    .object({ prompt_tokens: z.number(), completion_tokens: z.number(), total_tokens: z.number() })
-    .optional(),
+  usage: openAiUsageSchema.optional(),
 });
 
 /**
@@ -64,10 +77,7 @@ const streamChunkSchema = z.object({
       finish_reason: z.string().nullable().optional(),
     }),
   ),
-  usage: z
-    .object({ prompt_tokens: z.number(), completion_tokens: z.number(), total_tokens: z.number() })
-    .nullable()
-    .optional(),
+  usage: openAiUsageSchema.nullable().optional(),
 });
 
 export interface OpenAICompatibleOptions {
@@ -342,8 +352,14 @@ function fromWireMessage(wire: z.infer<typeof completionsResponseSchema>['choice
   };
 }
 
-function toUsage(wire: { prompt_tokens: number; completion_tokens: number; total_tokens: number }): TokenUsage {
-  return { promptTokens: wire.prompt_tokens, completionTokens: wire.completion_tokens, totalTokens: wire.total_tokens };
+function toUsage(wire: z.infer<typeof openAiUsageSchema>): TokenUsage {
+  const cachedTokens = wire.prompt_tokens_details?.cached_tokens ?? wire.prompt_cache_hit_tokens;
+  return {
+    promptTokens: wire.prompt_tokens,
+    completionTokens: wire.completion_tokens,
+    totalTokens: wire.total_tokens,
+    ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+  };
 }
 
 function chunksFromSseData(parsed: unknown): StreamChunk[] {

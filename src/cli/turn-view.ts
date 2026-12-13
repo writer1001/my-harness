@@ -9,7 +9,7 @@
  * 调色板处，本文件与其它呈现面（panel/views）都按那份语义表取色，不各自另立约定。
  */
 import type { AgentEvent, AgentRunResult } from '../core/agent-loop/index.js';
-import { formatBytes, formatTokens } from '../utils/format.js';
+import { cacheHitText, cacheWriteText, formatBytes, formatTokens } from '../utils/format.js';
 import { stderrStyle, writeLine } from '../utils/logger.js';
 import type { ToolCallArguments } from '../types/index.js';
 
@@ -36,8 +36,12 @@ export function createTurnViewer(preBreak: () => void = () => {}): TurnViewer {
   return {
     onEvent(event: AgentEvent): void {
       if (event.type === 'llm-done') {
+        const hit = cacheHitText(event.usage);
+        const written = cacheWriteText(event.usage);
         const tokens = event.usage !== undefined
           ? ` ${stderrStyle.slate(`↑${formatTokens(event.usage.promptTokens)} ↓${formatTokens(event.usage.completionTokens)}`)}`
+            + (hit !== undefined ? ` ${stderrStyle.teal(hit)}` : '')
+            + (written !== undefined ? ` ${stderrStyle.slate(written)}` : '')
           : '';
         const outcome = event.toolCallCount > 0
           ? stderrStyle.sky(`${event.toolCallCount} 个工具调用`)

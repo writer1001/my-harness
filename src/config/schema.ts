@@ -32,6 +32,8 @@ const llmProviderSchema = z.object({
     .describe('该模型能否看图（如 Qwen-VL）；缺省 false——文本模型收到图片会被降级成占位文字而非报错'),
   supportsTools: z.boolean().optional()
     .describe('该端点是否支持原生函数调用；缺省 true——false 时框架套文本协议兜底，纯文本端点也能用工具'),
+  cacheControl: z.boolean().optional()
+    .describe('是否插入显式提示缓存断点（当前仅 Anthropic 方言生效）；缺省 false。开启后按稳定前缀打 ephemeral 断点，用 cachedTokens 遥测验证收益'),
 });
 
 export const userConfigSchema = z.object({
@@ -58,6 +60,8 @@ export const userConfigSchema = z.object({
     // 工具自带 timeoutMs 优先于本值，长任务工具（批量/外部下载器）靠那层声明豁免。
     toolTimeoutMs: z.number().int().min(0).default(600_000)
       .describe('缺省 10 分钟；0=不限（不推荐：一个卡死的外部动作会拖住整轮）'),
+    maxParallelTools: z.number().int().min(1).max(64).default(8)
+      .describe('同轮并发工具调用上限；缺省 8，按此值分批执行，防止一轮打爆接口级限流与本地句柄'),
   }),
   search: z.object({
     apiKey: z.string().min(1).describe('检索 API Key（Tavily；免费额度见 tavily.com）'),

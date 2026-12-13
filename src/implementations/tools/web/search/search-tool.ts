@@ -30,6 +30,8 @@ export interface SearchToolOptions {
 
 export class SearchTool implements Tool {
   readonly name = 'web-search';
+  // 纯只读：同轮相邻调用可并行执行（AgentLoop 按本声明分组，结果按调用序写回）。
+  readonly concurrency = 'parallel' as const;
   readonly description = '在互联网上搜索相关信息，返回标题、链接和摘要。适用于查找最新资讯、官方文档、技术问题等。';
   // 将运行时类型校验器，变成发给模型的参数说明书
   readonly parameters: JSONSchema = zodSchemaToToolParameters(searchParameters);

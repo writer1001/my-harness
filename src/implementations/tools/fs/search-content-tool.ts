@@ -59,6 +59,8 @@ interface ScanState {
 
 export class SearchContentTool implements Tool {
   readonly name = 'search-content';
+  // 纯只读：同轮相邻调用可并行执行（AgentLoop 按本声明分组，结果按调用序写回）。
+  readonly concurrency = 'parallel' as const;
   readonly description =
     '按内容搜索项目内的文本文件，返回 "路径:行号: 命中行" 列表。问"哪段代码/哪个文件提到过 X"用它；'
     + '按文件名找用 search-file。自动跳过依赖与构建目录、二进制、超大文件与含凭据的文件'

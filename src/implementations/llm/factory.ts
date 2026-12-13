@@ -21,6 +21,7 @@ export interface LLMProviderConfig {
   readonly apiKey: string;
   readonly supportsVision?: boolean; // 缺省 false：不声明就当只能处理文字
   readonly supportsTools?: boolean;  // 缺省 true；false 时套文本协议兜底
+  readonly cacheControl?: boolean;   // 缺省 false；仅 Anthropic 方言据此打显式缓存断点
   readonly fetchImpl?: typeof fetch; // 测试注入
 }
 
@@ -44,7 +45,10 @@ export function createLLMProvider(config: LLMProviderConfig): LLMProvider {
       break;
     }
     case 'anthropic': {
-      provider = new AnthropicProvider({ ...shared, name: config.type });
+      provider = new AnthropicProvider({
+        ...shared, name: config.type,
+        ...(config.cacheControl !== undefined ? { cacheControl: config.cacheControl } : {}),
+      });
       break;
     }
     case 'gemini': {

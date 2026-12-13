@@ -8,7 +8,8 @@
  * amber/rose 只留给警告与失败）；主题定死深色，不做浅色适配、不跟随系统外观。
  * 版式对齐 DeepSeek：用户右气泡、工具药丸、右缘圆点导航。
  */
-import { formatBytes, formatTokens } from '../utils/format.js';
+import { cacheHitText, cacheWriteText, formatBytes, formatTokens } from '../utils/format.js';
+import { contextReviewRows } from '../observability/context-review.js';
 import { safeHref } from './sanitize.js';
 import type { CacheRow, ConfigView, FileRow, InputFileRow, Paged, SessionSummary, Timeline, TimelineItem, ToolPill } from './api.js';
 
@@ -225,15 +226,27 @@ export function timelinePage(t: Timeline): string {
 <input type="hidden" name="sessionId" value="${esc(t.sessionId)}">
 <textarea name="text" rows="2" placeholder="下一轮任务——本页续跑（等价 dsh continue 后提问）。" required></textarea>
 <button>运行</button></form>`;
-  return layout(t.title, 'sessions', `<div class="tl"><div>${toolbar}${bodies.join('')}${runForm}</div>${rail}</div>${SCRIPT}`);
+  return layout(t.title, 'sessions', `<div class="tl"><div>${toolbar}${contextReviewBox(t.review)}${bodies.join('')}${runForm}</div>${rail}</div>${SCRIPT}`);
+}
+
+/** 上下文体检折叠块：标签与值直接取 observability 的 rows，与 `dsh trace review` 一字不差。 */
+function contextReviewBox(review: Timeline['review']): string {
+  const rows = contextReviewRows(review).map(([label, value]) =>
+    `<tr><th>${esc(label)}</th><td class="mut small">${esc(value)}</td></tr>`).join('');
+  return `<details class="compactbox"><summary class="mut">上下文体检 · 离线指标</summary>`
+    + `<div class="scrollx"><table><tbody>${rows}</tbody></table></div></details>`;
 }
 
 function renderItem(sid: string, item: TimelineItem, rail: string[]): string {
   switch (item.kind) {
     case 'run-head': {
       const u = item.usage;
+      const hit = cacheHitText(u);
+      const written = cacheWriteText(u);
       return `<div class="runhead">${fmtTime(item.startedAt)} · ${item.turns} 轮 · 工具 ${item.toolCalls} 次`
         + (u !== undefined ? ` · ↑${formatTokens(u.promptTokens)} ↓${formatTokens(u.completionTokens)}` : '')
+        + (hit !== undefined ? ` · ${esc(hit)}` : '')
+        + (written !== undefined ? ` · ${esc(written)}` : '')
         + ` · <span class="status s-${esc(item.finishReason)}"></span>${esc(item.finishReason)}</div>`;
     }
     case 'user': {
