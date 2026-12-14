@@ -21,6 +21,7 @@
  */
 import type { MessagePart, TokenUsage } from '../types/index.js';
 import type { TraceRecord } from '../trace/recorder.js';
+import { COMPACT_EVENT } from '../trace/recorder.js';
 import { mergeUsage } from '../utils/usage.js';
 import { cacheHitText, formatCount, formatTokens } from '../utils/format.js';
 
@@ -78,7 +79,7 @@ export function reviewContext(records: readonly TraceRecord[], options: ReviewOp
 
   for (const record of records) {
     if (record.type === 'meta') {continue;}
-    if (record.type === 'compact') {
+    if (record.type === COMPACT_EVENT) {
       compactions += 1;
       usage = mergeUsage(usage, record.usage);
       continue;

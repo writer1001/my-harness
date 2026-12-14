@@ -1,6 +1,6 @@
 import { appendFile, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import type { Message, TokenUsage } from '../types/index.js';
+import type { CompactionEvent, Message, TokenUsage } from '../types/index.js';
 import type { TodoItem } from '../implementations/tools/agent/todo-write-tool.js';
 import { diag } from '../utils/logger.js';
 
@@ -22,9 +22,16 @@ export interface TraceRunRecord {
   readonly messages: readonly Message[];
 }
 
+/**
+ * compact 事件的判别值：写侧只在这里声明一次，读侧（重放、体检、面板时间线）共用。
+ * 历史里的"一次压缩"与窗口里的"一条摘要消息"是同件事的两面，取值并置在契约层，
+ * 因此这里不是随手写个字符串：改它就得同时改会话层，编译当场拦住。
+ */
+export const COMPACT_EVENT: CompactionEvent = 'compact';
+
 /** compact 事件：一次压缩（把窗口旧消息替换成摘要）；usage 让摘要调用的 token 可单独归属。 */
 export interface TraceCompactRecord {
-  readonly type: 'compact';
+  readonly type: CompactionEvent;
   readonly summary: string;
   readonly keepRecent: number;
   readonly usage?: TokenUsage;
@@ -72,7 +79,7 @@ export class TraceRecorder {
 
   /** 追加一条 compact 事件。 */
   async recordCompaction(sessionId: string, summary: string, keepRecent: number, usage?: TokenUsage): Promise<void> {
-    await this.append(sessionId, { type: 'compact', summary, keepRecent, ...(usage !== undefined ? { usage } : {}) });
+    await this.append(sessionId, { type: COMPACT_EVENT, summary, keepRecent, ...(usage !== undefined ? { usage } : {}) });
   }
 
   /** 追加一条 meta（标题声明）；default 名在新会话首轮开写时落定，sub 名额外带父 id。 */

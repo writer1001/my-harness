@@ -6,7 +6,7 @@
  * ——把不变式做进构造函数，比在文档里提醒可靠。
  */
 import { randomUUID } from 'node:crypto';
-import type { Message, MessageContent, MessagePart, MessageRole, ToolCall } from '../../types/index.js';
+import type { Message, MessageContent, MessagePart, MessageRole, SummaryKind, ToolCall } from '../../types/index.js';
 
 /** createMessage 接受的入参。 */
 export interface CreateMessageInput {
@@ -42,12 +42,21 @@ export function createSystemMessage(content: string): Message {
   return createMessage({ role: 'system', content });
 }
 
-/** 压缩摘要的标记值：靠它把最初的系统指令与压缩后补进去的摘要区分开。 */
-export const SUMMARY_KIND = 'summary' as const;
+/**
+ * 压缩摘要的标记值：靠它把最初的系统指令与压缩后补进去的摘要区分开。
+ * 取值由契约层的 `SummaryKind` 钉住（与历史侧的压缩事件判别值并置声明），
+ * 本常量是窗口侧唯一写它的地方；改成别的字面量会当场编译失败。
+ */
+export const SUMMARY_KIND: SummaryKind = 'summary';
+
+/** 是否是压缩补进去的摘要消息（面板与循环想识别摘要只问这一句，不重写字面量）。 */
+export function isSummaryMessage(message: Message): boolean {
+  return message.role === 'system' && message.metadata?.kind === SUMMARY_KIND;
+}
 
 /** 是否是原始 system 且不是压缩摘要。 */
 export function isOriginalSystem(message: Message): boolean {
-  return message.role === 'system' && message.metadata?.kind !== SUMMARY_KIND;
+  return message.role === 'system' && !isSummaryMessage(message);
 }
 
 /** 造一条压缩摘要消息（system 角色，带 kind 标记）。 */

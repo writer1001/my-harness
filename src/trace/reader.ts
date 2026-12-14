@@ -3,6 +3,7 @@ import { basename, resolve } from 'node:path';
 import type { Message } from '../types/index.js';
 import type { TodoItem } from '../implementations/tools/agent/todo-write-tool.js';
 import type { TraceCompactRecord, TraceMetaRecord, TraceRecord, TraceRunRecord } from './recorder.js';
+import { COMPACT_EVENT } from './recorder.js';
 import { diag } from '../utils/logger.js';
 import { createSummaryMessage } from '../implementations/session/index.js';
 
@@ -166,7 +167,7 @@ export function replayHistory(records: readonly TraceRecord[]): Message[] {
   for (const record of records) {
     if (record.type === 'run') {
       history.push(...record.messages);
-    } else if (record.type === 'compact') {
+    } else if (record.type === COMPACT_EVENT) {
       const recent = history.slice(-record.keepRecent);
       history.splice(0);
       history.push(createSummaryMessage(record.summary), ...recent);
@@ -243,7 +244,7 @@ function parseTraceLine(line: string): LineParse {
       return shape(typeof record['title'] === 'string' && typeof record['sessionId'] === 'string', record as unknown as TraceRecord);
     case 'run':
       return shape(Array.isArray(record['messages']) && typeof record['sessionId'] === 'string', record as unknown as TraceRecord);
-    case 'compact':
+    case COMPACT_EVENT:
       return shape(typeof record['summary'] === 'string' && typeof record['keepRecent'] === 'number', record as unknown as TraceRecord);
     default:
       return { kind: 'invalid' };

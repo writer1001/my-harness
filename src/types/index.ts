@@ -29,3 +29,5 @@ export type { ContextConfig } from './context.js';
 export type { RobotsPolicyMode } from './crawl.js';
 
 export type { CacheConfig } from './cache.js';
+
+export type { CompactionEvent, SummaryKind } from './compaction.js';

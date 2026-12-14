@@ -21,7 +21,7 @@ import { DocumentReadTool } from '../implementations/tools/fs/document-read-tool
 import { withinRoot } from '../implementations/tools/support/path-safety.js';
 import { readManifest, type ManifestEntry } from '../implementations/tools/support/manifest.js';
 import { latestTitle, listTraces, readTraceFile, readTraceRecords, readTodos, resolveTracePath, type TraceReadResult } from '../trace/reader.js';
-import { TraceRecorder, type TraceRunRecord } from '../trace/recorder.js';
+import { COMPACT_EVENT, TraceRecorder, type TraceRunRecord } from '../trace/recorder.js';
 import { cleanTitle, TITLE_MAX_WIDTH } from '../app/title.js';
 import { extractText } from '../core/agent-loop/index.js';
 import { mergeUsage } from '../utils/usage.js';
@@ -187,7 +187,7 @@ export async function timeline(ctx: PanelContext, sessionId: string): Promise<Ti
   let foldedSet = new Set<string>();
   for (const record of records) {
     if (record.type === 'meta') {continue;}
-    if (record.type === 'compact') {items.push({ kind: 'compact', summary: record.summary, keepRecent: record.keepRecent}); continue;}
+    if (record.type === COMPACT_EVENT) {items.push({ kind: 'compact', summary: record.summary, keepRecent: record.keepRecent}); continue;}
     foldedSet = new Set(record.folded ?? []);
     items.push({
       kind: 'run-head', startedAt: record.startedAt, input: record.input,

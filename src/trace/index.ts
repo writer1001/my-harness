@@ -1,4 +1,4 @@
-export { DEFAULT_TITLE_RE, TraceRecorder } from './recorder.js';
+export { COMPACT_EVENT, DEFAULT_TITLE_RE, TraceRecorder } from './recorder.js';
 export type { TraceCompactRecord, TraceMetaRecord, TraceRecorderOptions, TraceRecord, TraceRunRecord, TraceTitleOrigin } from './recorder.js';
 
 export {
@@ -9,6 +9,7 @@ export {
   listTraces,
   readTodos,
   readTraceFile,
+  readTraceRecords,
   replayHistory,
   resolveTracePath,
   resolveTraceTarget,
