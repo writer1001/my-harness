@@ -41,6 +41,20 @@ function probe(proxy: URL, signal: AbortSignal): Promise<void> {
 
 export type BenchEgress = 'proxy' | 'direct' | 'none' | 'blocked';
 
+/**
+ * 只判定"代理端点通不通"，不改动本进程任何环境。
+ *
+ * 从 selectBenchProxy 里抽出来是为了复用而不是重写：`dsh doctor` 要回答"我的代理到底在不在"，
+ * 而它不该顺带把全局 dispatcher 装了——诊断命令必须是只读的。探测口径（只看端点、
+ * 2 秒上限、不给目标站定罪）因此两处完全相同。
+ */
+export async function probeProxyEndpoint(raw: string, signal: AbortSignal): Promise<void> {
+  if (!URL.canParse(raw)) {throw new ProxyUnavailableError('代理地址无效');}
+  const url = new URL(raw);
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {throw new ProxyUnavailableError('代理协议不是 HTTP(S)');}
+  await probe(url, signal);
+}
+
 /** 一题只选一次出口；在运行时装配前同步 Node、浏览器/下载器配置与子进程环境。 */
 export async function selectBenchProxy(
   configured: string | undefined, policy: 'fail' | 'direct', hosts: readonly string[], signal: AbortSignal,
@@ -52,10 +66,7 @@ export async function selectBenchProxy(
   const install = typeof http.setGlobalProxyFromEnv === 'function' ? http.setGlobalProxyFromEnv : undefined;
   try {
     if (install === undefined) {throw new ProxyUnavailableError('当前 Node 不支持运行时代理配置，请升级 Node');}
-    if (!URL.canParse(selected)) {throw new ProxyUnavailableError('代理地址无效');}
-    const url = new URL(selected);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') {throw new ProxyUnavailableError('代理协议不是 HTTP(S)');}
-    await probe(url, signal);
+    await probeProxyEndpoint(selected, signal);
   } catch (error: unknown) {
     if (policy !== 'direct' || !(error instanceof ProxyUnavailableError) || aborted(signal)) {throw error;}
     // 显式替换 dispatcher，防止 NODE_OPTIONS 等在启动时已安装了旧的全局代理。

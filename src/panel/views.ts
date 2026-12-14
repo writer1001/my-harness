@@ -636,6 +636,7 @@ export function helpPage(): string {
     ['dsh trace rename / remove', '改名 / 删除', '时间线按钮、列表批量删除'],
     ['dsh cache stat / clear', '缓存统计 / 清空', '缓存页概览卡与清空按钮'],
     ['dsh prune [--apply] [--orphans]', '历史与产物治理', '治理页预览与执行'],
+    ['dsh doctor', '适配器自检（只读，不烧额度）', '—（命令行专属）'],
     ['dsh preview', '渲染管线目检', '命令行专属（零网络零模型）'],
     ['dsh panel', '打开本面板', '—'],
   ];

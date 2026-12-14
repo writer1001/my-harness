@@ -123,6 +123,15 @@ describe('parseArgs', () => {
     expect(parseArgs(['prompt', 'hi', '--orphans'])).toEqual({ type: 'error', message: expect.stringContaining('只对 prune') });
   });
 
+  it('doctor 子命令：只接 --config，多余位置参数与误用旗标都报错', () => {
+    expect(parseArgs(['doctor'])).toEqual({ type: 'doctor' });
+    expect(parseArgs(['doctor', '--config', 'c.json'])).toEqual({ type: 'doctor', configPath: 'c.json' });
+    expect(parseArgs(['doctor', '--config=c.json'])).toEqual({ type: 'doctor', configPath: 'c.json' });
+    expect(parseArgs(['--config', 'c.json', 'doctor'])).toEqual({ type: 'doctor', configPath: 'c.json' });
+    expect(parseArgs(['doctor', 'extra'])).toEqual({ type: 'error', message: expect.stringContaining('doctor 不接受位置参数') });
+    expect(parseArgs(['doctor', '--apply'])).toEqual({ type: 'error', message: expect.stringContaining('只对 prune') });
+  });
+
   it('continue 需要会话 ID', () => {
     expect(parseArgs(['continue'])).toEqual({
       type: 'error',

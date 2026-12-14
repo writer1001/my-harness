@@ -12,6 +12,7 @@ import { runPreview } from './cli/preview.js';
 import { runPrompt, runRepl } from './cli/repl.js';
 import { runCacheCommand } from './cli/cache.js';
 import { runPrune } from './cli/prune.js';
+import { runDoctor } from './cli/doctor.js';
 import { runTraceCommand } from './cli/trace.js';
 import { startPanel } from './panel/server.js';
 import { runBench, reportBenchFailure } from './bench/index.js';
@@ -93,6 +94,12 @@ async function main(): Promise<void> {
       ...(parsed.outputDir !== undefined ? { outputDir: parsed.outputDir } : {}),
       ...(parsed.keepDays !== undefined ? { keepDays: parsed.keepDays } : {}),
     });
+    return;
+  }
+
+  // doctor 同 cache 族：需要配置才能检查后端与缓存，但它自己绝不写盘、绝不改出口。
+  if (parsed.type === 'doctor') {
+    await runDoctor(parsed.configPath !== undefined ? { configPath: parsed.configPath } : {});
     return;
   }
 

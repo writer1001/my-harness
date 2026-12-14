@@ -16,6 +16,7 @@ pnpm install          # first time
 pnpm dsh              # interactive REPL from source, no build
 pnpm dsh prompt "…"   # one-shot task
 pnpm dsh prune        # batch cleanup of stale sessions (preview by default; --apply deletes)
+pnpm dsh doctor       # read-only self-check: egress, backends, deps, ledger (spends no tokens)
 pnpm typecheck        # tsc --noEmit over src; run before claiming done
 pnpm typecheck:all    # same gate over test/
 pnpm build            # tsc emit to dist/

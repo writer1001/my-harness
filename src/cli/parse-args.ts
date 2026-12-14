@@ -21,7 +21,8 @@ export type CliParseResult =
   | { readonly type: 'error'; readonly message: string }
   | { readonly type: 'repl'; readonly configPath?: string; readonly profile?: string; readonly outputDir?: string }
   | { readonly type: 'prompt'; readonly text: string; readonly configPath?: string; readonly profile?: string; readonly outputDir?: string }
-  | { readonly type: 'continue'; readonly sessionId: string; readonly configPath?: string; readonly profile?: string; readonly outputDir?: string };
+  | { readonly type: 'continue'; readonly sessionId: string; readonly configPath?: string; readonly profile?: string; readonly outputDir?: string }
+  | { readonly type: 'doctor'; readonly configPath?: string };
 
 export function parseArgs(argv: readonly string[]): CliParseResult {
   // 评测形态先判：Runner 把题目原文作为 prompt 后那一个 token 整段交下来，题面可能以 --
@@ -163,6 +164,17 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
     };
   }
 
+  // 子命令 doctor：适配器自检（只读：不写盘、不改出口、不烧额度）。
+  if (command === 'doctor') {
+    if (positionals.length > 1) {
+      return { type: 'error', message: 'doctor 不接受位置参数（配置路径请用 --config）' };
+    }
+    return {
+      type: 'doctor',
+      ...(configPath !== undefined ? { configPath } : {}),
+    };
+  }
+
   // 子命令 preview：输出效果目检（合成数据，不需配置；`preview block` 切一次性模式）。
   if (command === 'preview') {
     const sub = positionals[1];
@@ -251,7 +263,7 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
   return {
     type: 'error',
     message: `未知命令 "${command.length > 24 ? `${command.slice(0, 24)}…` : command}"。`
-      + '若这是一段任务，请写成 dsh prompt "…"；子命令：prompt / continue / trace / cache / prune / panel / preview',
+      + '若这是一段任务，请写成 dsh prompt "…"；子命令：prompt / continue / trace / cache / prune / doctor / panel / preview',
   };
 }
 

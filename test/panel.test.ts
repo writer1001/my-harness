@@ -573,12 +573,13 @@ describe('panel 路由', () => {
     expect(page).toContain('单一输出闸门');
   });
 
-  it('帮助页：命令对照覆盖 prune/continue/review 与快捷键', async () => {
+  it('帮助页：命令对照覆盖 prune/continue/review/doctor 与快捷键', async () => {
     const { base } = await fixture();
     const page = await (await fetch(`${base}/help`)).text();
     expect(page).toContain('dsh prune');
     expect(page).toContain('dsh continue');
     expect(page).toContain('dsh trace review');
+    expect(page).toContain('dsh doctor');
     expect(page).toContain('<kbd>/</kbd>');
   });
 

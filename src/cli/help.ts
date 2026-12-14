@@ -44,6 +44,7 @@ export function renderHelp(): void {
       { label: 'dsh preview', description: '离线目检输出效果（合成数据，零网络零模型）' },
       { label: 'dsh panel', description: '打开本地工作面板（工作台/会话/产物/缓存/能力/治理/帮助）' },
       { label: 'dsh prune', description: '批量清理超期会话记录（预览；--apply 执行）' },
+      { label: 'dsh doctor', description: '适配器自检：出口/后端/依赖/账实，只读不烧额度' },
     ]),
     ...renderSection('Commands', [
       { label: 'dsh', description: '进入交互式聊天，连续多轮对话' },
@@ -58,6 +59,7 @@ export function renderHelp(): void {
       { label: 'dsh cache stat', description: '响应缓存条目数/体积/目录（需 config）' },
       { label: 'dsh cache clear', description: '清空响应缓存目录下的全部条目（需 config）' },
       { label: 'dsh prune [--keep-days N] [--apply] [--orphans]', description: '批量治理：清超期会话与无主清单（缺省预览，--apply 才删；永不碰 output/ 产物）；--orphans 改做产物账实核对' },
+      { label: 'dsh doctor', description: '适配器自检：配置、代理是否真在线、模型清单与在用模型名、缓存与账实、外部依赖版本' },
       { label: 'dsh preview [block]', description: '渲染管线目检：缺省模拟流式节奏；block 一次性输出（即 `dsh prompt` 形态）' },
       { label: 'dsh panel [--port N]', description: '本地工作面板（http://127.0.0.1:10101 起，Ctrl+C 停）：工作台/会话时间线/网页跑任务/产物/缓存/能力/治理/帮助/设置（需 config）' },
     ]),
