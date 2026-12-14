@@ -11,14 +11,14 @@ import type { WelcomeInfo } from '../cli/banner.js';
 import type { ResolvedConfig } from '../config/loader.js';
 import { AgentLoop, compactSession, type AgentRunResult } from '../core/agent-loop/index.js';
 import { createLLMProvider, LLMProviderRouter, type LLMProviderConfig } from '../implementations/llm/index.js';
-import { createSystemMessage, Session } from '../implementations/session/index.js';
+import { createMessage, createSystemMessage, Session } from '../implementations/session/index.js';
 import { isTodoStore, type TodoItem, type TodoStore } from '../implementations/tools/agent/todo-write-tool.js';
 import { isMemoryStore, type MemoryUsage } from '../implementations/tools/memory/memory-write-tool.js';
 import { MemoryStore } from '../implementations/memory/store.js';
 import type { SubagentOutcome, SubagentSpawner } from '../implementations/tools/index.js';
 import { loadPreset, mountBuiltinPlugins, ToolRegistry, type MountContext } from '../preset/index.js';
 import { createPluginServices, loadExternalPlugins } from '../plugin/index.js';
-import { lastRunProfile, readTodos, readTraceFile, replayHistory, resolveTracePath, TraceRecorder } from '../trace/index.js';
+import { lastRunProfile, readTodos, readTraceFile, replayHistory, resolveTracePath, TraceRecorder, type TraceContextRecord } from '../trace/index.js';
 import type { ContextConfig, LLMProvider, Message, MessageContent, TokenUsage, Tool } from '../types/index.js';
 import { mergeUsage } from '../utils/usage.js';
 import { diag } from '../utils/logger.js';
@@ -43,6 +43,8 @@ export interface BuiltRuntime {
   readonly newSession: boolean;
   /** config trace.autoTitle：首轮成功后 AI 自动改标题（子运行时恒为 false：命名是装饰，不该为它烧一发调用）。 */
   readonly autoTitle: boolean;
+  /** 先追加人工文本到 trace，再并入窗口；不触发模型调用，写失败则拒绝注入。 */
+  injectContext(text: string, source: TraceContextRecord['source']): Promise<void>;
   /** 子运行时的会话身份声明：首轮据此落一条 origin='sub' 的 meta，而不是 session_N 默认名。 */
   readonly sessionTitle?: { readonly title: string; readonly parent: string };
   /**
@@ -125,7 +127,7 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
       if (records.length === 0) {
         throw new Error(`会话 ${options.restoreSessionId} 无 trace 记录`);
       }
-      // 重放整份日志：run 追加、compact 替换，得到当前窗口（含摘要、不含 system）。
+      // 重放整份日志：run/context 追加、compact 替换，得到当前窗口（含摘要、不含 system）。
       restoreHistory = replayHistory(records);
       restoreTodos = await readTodos(config.traceDir, options.restoreSessionId);
       if (options.profile === undefined) {
@@ -211,6 +213,7 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
       },
     });
 
+    const recorder = new TraceRecorder({ outputDir: config.traceDir });
     return {
       agent, session, llm,
       titleLlm: routers.title,
@@ -218,7 +221,20 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
       ...(todoTool !== undefined ? { todo: todoTool } : {}),
       ...(memoryTool !== undefined ? { memory: memoryTool } : {}),
       ...(preset.context !== undefined ? { context: preset.context } : {}),
-      recorder: new TraceRecorder({ outputDir: config.traceDir }),
+      recorder,
+      injectContext: async (text, source) => {
+        const trimmed = text.trim();
+        if (trimmed === '') {throw new Error('上下文不能为空');}
+        if (options.restoreSessionId?.endsWith('.jsonl') === true) {throw new Error('注入请用会话 ID，而不是 .jsonl 路径');}
+        const message = createMessage({ role: 'user', content: trimmed, metadata: { kind: 'context' } });
+        const record: TraceContextRecord = { type: 'context', sessionId: session.id, at: new Date().toISOString(), source, message };
+        if (options.restoreSessionId === undefined && session.size === 1) {
+          await recordSessionIdentity(recorder, session.id, options.subagent === undefined
+            ? undefined : { title: options.subagent.title, parent: options.subagent.parentSessionId });
+        }
+        await recorder.recordContext(record);
+        session.append(message);
+      },
       newSession: options.restoreSessionId === undefined,
       autoTitle: !isSub && config.traceAutoTitle,
       ...(isSub && options.subagent !== undefined
@@ -333,6 +349,14 @@ function createUsageRouters(
   };
 }
 
+async function recordSessionIdentity(recorder: TraceRecorder, id: string, title: BuiltRuntime['sessionTitle']): Promise<void> {
+  if (title !== undefined) {
+    await recorder.appendMeta(id, title.title, 'sub', title.parent);
+  } else {
+    await recorder.appendMeta(id, await recorder.nextDefaultTitle(), 'default');
+  }
+}
+
 /** 执行一轮任务：压缩 → run/runStream → 落 trace → 同步 todo。viewer 负责 stderr 播报；
  * signal 是运行级取消源（CLI 的 Ctrl+C、面板的请求断开），贯穿模型调用与工具执行。 */
 export async function runAndRecord(
@@ -343,6 +367,12 @@ export async function runAndRecord(
   signal?: AbortSignal,
   userContent: string | MessageContent = input,
 ): Promise<AgentRunResult> {
+  const initial = runtime.session.getHistory();
+  const firstRun = initial.slice(1).every((message) => message.role === 'user' && message.metadata?.kind === 'context');
+  if (runtime.newSession && firstRun && initial.length <= 1) {
+    await recordSessionIdentity(runtime.recorder, runtime.session.id, runtime.sessionTitle);
+  }
+
   // ① 上下文压缩（过程之外）；小调用走 summarize 分流路由；已取消则不再烧摘要调用。
   let compactUsage: TokenUsage | undefined;
   if (runtime.context !== undefined && !aborted(signal)) {
@@ -358,19 +388,6 @@ export async function runAndRecord(
 
   const startedAt = Date.now();
   const startSize = runtime.session.size;
-  // 首轮回数判定：窗口里除了 system 没别的 = 本会话尚未写过任何 run（continue 恢复天然跳过）。
-  const firstRun = startSize <= 1;
-
-  // 新会话首轮：先落默认序列名 session_N（先于 run 事件写入，文件首行即身份）。
-  // 定名必须落盘：读取时现算会因删除而集体前移，按名定位会指错对象。
-  // 子运行时例外：它的身份是"某会话的子任务"，落 origin='sub' 并带父 id（同样先于 run 事件）。
-  if (runtime.newSession && firstRun) {
-    if (runtime.sessionTitle !== undefined) {
-      await runtime.recorder.appendMeta(runtime.session.id, runtime.sessionTitle.title, 'sub', runtime.sessionTitle.parent);
-    } else {
-      await runtime.recorder.appendMeta(runtime.session.id, await runtime.recorder.nextDefaultTitle(), 'default');
-    }
-  }
 
   let result: AgentRunResult;
   try {

@@ -134,7 +134,11 @@ export async function runBench(request: BenchRequest): Promise<void> {
       // 出口选择见 proxy.ts：Runner 注入的环境代理优先，且继承即不改动、不绕开。
       // bypass 名单里**不含平台主机**——它是唯一必须走代理的那次调用，列进去等于亲手关掉平台的核验路径。
       const { proxy, egress: mode, source } = await selectBenchProxy(cfg.networkProxy, cfg.proxyOnUnavailable ?? 'direct',
-        cfg.llmProviders.flatMap((p) => URL.canParse(p.baseUrl) ? [new URL(p.baseUrl).hostname] : []), controller.signal);
+        cfg.llmProviders.flatMap((p) => {
+          if (!URL.canParse(p.baseUrl)) {return [];}
+          const localHost = new URL(p.baseUrl).hostname;
+          return localHost === host ? [] : [localHost];
+        }), controller.signal);
       egress = mode;
       egressSource = source;
       const { networkProxy: _oldProxy, ...rest } = cfg;
@@ -296,9 +300,16 @@ export function benchScopedConfig(config: ResolvedConfig, workdir: string): Reso
 /** 模型清单探测上限：它只决定"用哪个模型名"，不到就回退配置名，不能让辅助信息吃掉题预算。 */
 const MODEL_PROBE_MS = 4_000;
 
+const PREFERRED_BENCH_MODEL = 'deepseek-v4.1-flash';
+
+/** 清单有目标 DeepSeek Flash 时优先选它；不按模糊的版本号猜模型家族。 */
+export function preferPlatformModel(names: readonly string[]): string | undefined {
+  return names.find((name) => name.toLowerCase() === PREFERRED_BENCH_MODEL) ?? names[0];
+}
+
 /**
  * 模型名三级取信（平台参数不含模型名——这是契约里唯一必须现场决策的缺口）：
- * bench.model 显式配置 → GET /models 第一项 → 继承项的模型名。
+ * bench.model 显式配置 → GET /models（目标 Flash 优先）→ 继承项的模型名。
  * 每级都留一行 stderr 依据：成绩出现分歧时，先要能回答"那次跑的到底是哪个模型"。
  */
 async function resolveModel(
@@ -306,14 +317,17 @@ async function resolveModel(
 ): Promise<string> {
   // 限时环境里这一步最贵：缺省 probeModels 给 8 秒，而本地预算只有 52 秒。
   // 清单只是用来定模型名，拿不到就回退配置名，不值得为它花掉八分之一题。
-  if (cfg.bench.model !== undefined) {return cfg.bench.model;}
+  if (cfg.bench.model !== undefined) {
+    diag('bench', `模型名取自 bench.model：${clean(cfg.bench.model)}`);
+    return cfg.bench.model;
+  }
   if (aborted(signal)) {return fallback;}
   const probe = await probeModels({ baseUrl: request.baseUrl, apiKey: request.key, signal, timeoutMs: MODEL_PROBE_MS });
-  const first = probe.names?.[0];
-  if (first !== undefined) {
-    const total = probe.names?.length ?? 0;
-    diag('bench', `模型名取自 /models：${clean(first)}${total > 1 ? `（清单共 ${total} 项，取第一项——如非目标模型请配 bench.model）` : ''}`);
-    return first;
+  const picked = preferPlatformModel(probe.names ?? []);
+  if (picked !== undefined) {
+    const reason = picked.toLowerCase() === PREFERRED_BENCH_MODEL ? '匹配目标 Flash' : '清单未列目标 Flash，取第一项';
+    diag('bench', `模型名取自 /models：${clean(picked)}（${reason}）`);
+    return picked;
   }
   diag('bench', `拿不到模型清单（${clean(probe.error ?? '空结果')}），回退配置默认名 ${clean(fallback)}——跑真实评测前务必确认`);
   return fallback;

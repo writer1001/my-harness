@@ -46,6 +46,7 @@ function makeRuntime({ dir, reply, autoTitle = true, newSession = true }: Runtim
     newSession,
     // 本用例不涉及子代理：留一个空的收尾口以满足 BuiltRuntime 形状。
     settleSubagents: async () => undefined,
+    injectContext: async () => undefined,
     autoTitle,
     info: { model: 'test-model', preset: 'spider', tools: [] },
   };

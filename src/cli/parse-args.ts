@@ -21,7 +21,7 @@ export type CliParseResult =
   | { readonly type: 'error'; readonly message: string }
   | { readonly type: 'repl'; readonly configPath?: string; readonly profile?: string; readonly outputDir?: string }
   | { readonly type: 'prompt'; readonly text: string; readonly configPath?: string; readonly profile?: string; readonly outputDir?: string }
-  | { readonly type: 'continue'; readonly sessionId: string; readonly configPath?: string; readonly profile?: string; readonly outputDir?: string }
+  | { readonly type: 'continue'; readonly sessionId: string; readonly configPath?: string; readonly profile?: string; readonly outputDir?: string; readonly inject?: string }
   | { readonly type: 'doctor'; readonly configPath?: string };
 
 export function parseArgs(argv: readonly string[]): CliParseResult {
@@ -34,6 +34,7 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
   let configPath: string | undefined; // 收集 --config 给的路径
   let profile: string | undefined;    // 收集 --profile 给的角色名
   let outputDir: string | undefined;  // 收集 --outputdir 给的 trace 目录
+  let inject: string | undefined;
   let port: number | undefined;       // 收集 --port 给的面板端口
   let keepDays: number | undefined;   // 收集 --keep-days 给的天数阈值（prune）
   let applyFlag = false;              // --apply：prune 的真删开关，缺省只预览
@@ -51,14 +52,15 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
       return { type: 'help' };
     }
 
-    // ② 带值的选项：--config / --profile / --outputdir / --port / --keep-days，统一取下一个 token 作值。
-    if (token === '--config' || token === '--profile' || token === '--outputdir' || token === '--port' || token === '--keep-days') {
+    // ② 带值的选项：--config / --profile / --outputdir / --port / --keep-days / --inject，统一取下一个 token 作值。
+    if (token === '--config' || token === '--profile' || token === '--outputdir' || token === '--port' || token === '--keep-days' || token === '--inject') {
       const value = argv[index + 1];
       if (value === undefined || value.startsWith('--')) {
         return { type: 'error', message: `${token} 后必须跟一个值` };
       }
       if (token === '--config') {configPath = value;}
       else if (token === '--profile') {profile = value;}
+      else if (token === '--inject') {inject = value;}
       else if (token === '--keep-days') {
         keepDays = Number.parseInt(value, 10);
         if (!Number.isInteger(keepDays) || keepDays < 0 || String(keepDays) !== value.trim()) {
@@ -80,6 +82,7 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
     if (token.startsWith('--config=')) {configPath = token.slice('--config='.length); continue;}
     if (token.startsWith('--profile=')) {profile = token.slice('--profile='.length); continue;}
     if (token.startsWith('--outputdir=')) {outputDir = token.slice('--outputdir='.length); continue;}
+    if (token.startsWith('--inject=')) {inject = token.slice('--inject='.length); continue;}
     if (token.startsWith('--port=')) {
       port = Number.parseInt(token.slice('--port='.length), 10);
       if (!Number.isFinite(port) || port < 1 || port > 65_535) {
@@ -115,6 +118,11 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
   if (command !== 'prune' && (applyFlag || orphansFlag || keepDays !== undefined)) {
     return { type: 'error', message: '--apply / --orphans / --keep-days 只对 prune 子命令有意义' };
   }
+
+  if (inject !== undefined && command !== 'continue') {
+    return { type: 'error', message: '--inject 只对 continue 子命令有意义' };
+  }
+  if (inject?.trim() === '') {return { type: 'error', message: '--inject 的上下文不能为空' };}
 
   // 没有子命令 → 进交互模式（repl）。
   if (command === undefined) {
@@ -251,6 +259,7 @@ export function parseArgs(argv: readonly string[]): CliParseResult {
     }
     return {
       type: 'continue', sessionId,
+      ...(inject !== undefined ? { inject } : {}),
       ...(configPath !== undefined ? { configPath } : {}),
       ...(profile !== undefined ? { profile } : {}),
       ...(outputDir !== undefined ? { outputDir } : {}),

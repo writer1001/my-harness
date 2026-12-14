@@ -50,7 +50,7 @@ export function renderHelp(): void {
       { label: 'dsh', description: '进入交互式聊天，连续多轮对话' },
       { label: 'dsh prompt <text>', description: '执行一次任务，输出答案后退出' },
       { label: 'dsh --baseurl … --key … prompt …', description: '评测契约形态：见 src/bench/README.md（独立临时目录启动，落盘 hb-trace.jsonl 与产物后交卷）' },
-      { label: 'dsh continue <id>', description: '从 trace 恢复到某次会话继续对话' },
+      { label: 'dsh continue <id> [--inject <文本>]', description: '恢复会话，可先补充上下文而不调用模型；交互内用 /inject' },
       { label: 'dsh trace', description: '列出 trace（新会话默认名 session_N，首轮后 AI 自动改题）' },
       { label: 'dsh trace <标题|id|文件>', description: '查看某次会话的 trace 记录' },
       { label: 'dsh trace review <目标>', description: '离线上下文体检（token / 工具结果占比 / 重复占比 / 缓存命中 / 续跑读放大）' },

@@ -37,6 +37,15 @@ export interface TraceCompactRecord {
   readonly usage?: TokenUsage;
 }
 
+/** 一条人工上下文：独立落盘，重放时作为 user 消息，不计为一轮。 */
+export interface TraceContextRecord {
+  readonly type: 'context';
+  readonly sessionId: string;
+  readonly at: string;
+  readonly source: 'cli-inject' | 'repl-inject';
+  readonly message: Message;
+}
+
 /** 标题的来源：default=session_N 占位；auto=AI 首轮生成；manual=用户 rename；sub=子代理会话。 */
 export type TraceTitleOrigin = 'default' | 'auto' | 'manual' | 'sub';
 
@@ -51,8 +60,8 @@ export interface TraceMetaRecord {
   readonly parent?: string;
 }
 
-/** trace 的一条记录：meta / run / compact（同一份聊天日志，混合追加）。 */
-export type TraceRecord = TraceMetaRecord | TraceRunRecord | TraceCompactRecord;
+/** trace 的一条记录：meta / run / compact / context（同一份聊天日志，混合追加）。 */
+export type TraceRecord = TraceMetaRecord | TraceRunRecord | TraceCompactRecord | TraceContextRecord;
 
 /** 默认序列名（未命名会话的占位形态），序号分配据此匹配。 */
 export const DEFAULT_TITLE_RE = /^session_(\d+)$/;
@@ -70,6 +79,11 @@ export class TraceRecorder {
 
   fileFor(sessionId: string): string {
     return resolve(this.outputDir, `${sessionId}.jsonl`);
+  }
+
+  /** 注入必须先落盘再进窗口，写失败要交调用方处理，不走尽力记账。 */
+  async recordContext(record: TraceContextRecord): Promise<void> {
+    await this.writeRecord(record.sessionId, record);
   }
 
   /** 追加一条 run 事件。 */
@@ -141,13 +155,16 @@ export class TraceRecorder {
 
   private async append(sessionId: string, record: TraceRecord): Promise<void> {
     try {
-      await mkdir(this.outputDir, { recursive: true });
-      const line = `${JSON.stringify(record)}\n`;
-      await appendFile(this.fileFor(sessionId), line, 'utf8');
+      await this.writeRecord(sessionId, record);
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : String(error);
       diag('trace', `写入失败：${reason}`);
     }
+  }
+
+  private async writeRecord(sessionId: string, record: TraceRecord): Promise<void> {
+    await mkdir(this.outputDir, { recursive: true });
+    await appendFile(this.fileFor(sessionId), `${JSON.stringify(record)}\n`, 'utf8');
   }
 
   private todoPath(sessionId: string): string {

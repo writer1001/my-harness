@@ -147,7 +147,7 @@ function listTable(entries: readonly TraceListEntry[]): string {
 }
 
 /**
- * 排版记录（导出供 `dsh preview` 目检）：只展示 run 事件（meta/compact 不是一次问答）。
+ * 排版记录（导出供 `dsh preview` 目检）：展示 run 与人工注入（meta/compact 不进正文）。
  * 回复正文经 renderMarkdown——与实时对话同一张面孔；TTY 门外它自行透传原始 Markdown，
  * 重定向仍拿到纯文本。"用户"行不渲染：提问里的 #/_ 不是排版意图。块布局：
  * 头部摘要行（时间+轮次+工具数）→ 用户 → 回复:（独行领起，正文整块渲染，
@@ -156,6 +156,10 @@ function listTable(entries: readonly TraceListEntry[]): string {
 export function formatRecords(records: readonly TraceRecord[]): string {
   const blocks: string[] = [];
   for (const record of records) {
+    if (record.type === 'context') {
+      blocks.push(`上下文注入（${record.source}）：${extractText(record.message)}`);
+      continue;
+    }
     if (record.type !== 'run') {
       continue;
     }

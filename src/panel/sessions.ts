@@ -134,13 +134,18 @@ export async function timeline(ctx: PanelContext, sessionId: string): Promise<Ti
   // 标题规则（最后一条 meta 生效）住在 trace/reader，面板不再重述一遍
   const title = latestTitle(records) ?? sessionId;
   const items: TimelineItem[] = [];
-  let index = 0;                      // 全部 run messages 摊平后的全局下标（懒加载定位键）
+  let index = 0;                      // run/context 消息摊平后的全局下标（懒加载定位键）
   // callId → 药丸对象本身：结果回来原地回填，省掉"回头扫 items 找那条 assistant"的二次查找
   const pending = new Map<string, ToolPill>();
   let foldedSet = new Set<string>();
   for (const record of records) {
     if (record.type === 'meta') {continue;}
     if (record.type === COMPACT_EVENT) {items.push({ kind: 'compact', summary: record.summary, keepRecent: record.keepRecent}); continue;}
+    if (record.type === 'context') {
+      items.push({ kind: 'user', index, text: `[注入·${record.source}] ${extractText(record.message)}` });
+      index += 1;
+      continue;
+    }
     foldedSet = new Set(record.folded ?? []);
     items.push({
       kind: 'run-head', startedAt: record.startedAt, input: record.input,
@@ -196,8 +201,8 @@ export async function messageSegment(
   const records = read.records;
   let cursor = 0;
   for (const record of records) {
-    if (record.type !== 'run') {continue;}
-    for (const message of record.messages) {
+    if (record.type !== 'run' && record.type !== 'context') {continue;}
+    for (const message of record.type === 'context' ? [record.message] : record.messages) {
       if (cursor === index) {
         const part = message.content.find((p) => p.type === 'tool_result');
         const raw = part?.type === 'tool_result' ? part.content : extractText(message);
@@ -264,6 +269,10 @@ export async function sessionMarkdown(ctx: PanelContext, sessionId: string): Pro
   const lines: string[] = [`# ${title}`, '', `> 会话 ID：\`${sessionId}\`　·　由 dsh 导出`, ''];
   let n = 0;
   for (const record of records) {
+    if (record.type === 'context') {
+      lines.push(`**上下文注入（${record.source}）**：${extractText(record.message)}`, '');
+      continue;
+    }
     if (record.type !== 'run') {continue;}
     n += 1;
     const when = record.startedAt.replace('T', ' ').slice(0, 16);

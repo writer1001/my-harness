@@ -84,10 +84,12 @@ export function reviewContext(records: readonly TraceRecord[], options: ReviewOp
       usage = mergeUsage(usage, record.usage);
       continue;
     }
-    runs += 1;
-    folds += record.folded?.length ?? 0;
-    usage = mergeUsage(usage, record.usage);
-    for (const message of record.messages) {
+    if (record.type === 'run') {
+      runs += 1;
+      folds += record.folded?.length ?? 0;
+      usage = mergeUsage(usage, record.usage);
+    }
+    for (const message of record.type === 'context' ? [record.message] : record.messages) {
       messages += 1;
       let messageChars = 0;
       for (const part of message.content) {

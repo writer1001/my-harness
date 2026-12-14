@@ -1,5 +1,5 @@
 export { COMPACT_EVENT, DEFAULT_TITLE_RE, TraceRecorder } from './recorder.js';
-export type { TraceCompactRecord, TraceMetaRecord, TraceRecorderOptions, TraceRecord, TraceRunRecord, TraceTitleOrigin } from './recorder.js';
+export type { TraceCompactRecord, TraceContextRecord, TraceMetaRecord, TraceRecorderOptions, TraceRecord, TraceRunRecord, TraceTitleOrigin } from './recorder.js';
 
 export {
   extractAssistantTurns,

@@ -12,7 +12,7 @@ import { createAnswerRenderer } from './answer.js';
 import { withInterrupt } from './interrupt.js';
 import { createTurnViewer } from './turn-view.js';
 import { runAndRecord, type BuiltRuntime } from '../app/runtime.js';
-import { startSpinner, stopSpinner, stdoutStyle, writeAnswer } from '../utils/logger.js';
+import { startSpinner, stopSpinner, stdoutStyle, writeAnswer, writeError } from '../utils/logger.js';
 import { renderMarkdown } from '../utils/markdown.js';
 
 /** 一次性任务（`dsh prompt "…"`）：非流式，跑完一次性渲染答案；失败置退出码。 */
@@ -35,7 +35,7 @@ export async function runPrompt(runtime: BuiltRuntime, text: string): Promise<vo
   writeAnswer(renderMarkdown(result.text));
 }
 
-/** 交互循环（`dsh`）：逐 token 流式渲染，/help /exit 为会话内命令。 */
+/** 交互循环（`dsh`）：逐 token 流式渲染，/help /inject /exit 为会话内命令。 */
 export async function runRepl(runtime: BuiltRuntime): Promise<void> {
   renderWelcome(runtime.info);
   const rl = createInterface({ input: stdin, output: stdout });
@@ -52,6 +52,20 @@ export async function runRepl(runtime: BuiltRuntime): Promise<void> {
       }
       if (input === '/help') {
         renderSessionHelp();
+        continue;
+      }
+      if (/^\/inject(?:\s|$)/u.test(input)) {
+        const text = input.slice('/inject'.length).trim();
+        if (text === '') {
+          writeAnswer('用法：/inject <上下文文本>');
+          continue;
+        }
+        try {
+          await runtime.injectContext(text, 'repl-inject');
+          writeAnswer('上下文已保存，下一轮会带上它。');
+        } catch (error: unknown) {
+          writeError(`注入失败：${error instanceof Error ? error.message : String(error)}`);
+        }
         continue;
       }
       if (input === '') {
@@ -80,6 +94,7 @@ export async function runRepl(runtime: BuiltRuntime): Promise<void> {
 function renderSessionHelp(): void {
   writeAnswer(stdoutStyle.bold('会话命令'));
   writeAnswer(`  ${stdoutStyle.bold('/help')}  显示本帮助`);
+  writeAnswer(`  ${stdoutStyle.bold('/inject <文本>')}  保存补充上下文，不立即调用模型`);
   writeAnswer(`  ${stdoutStyle.bold('/exit')}  退出（等价 /quit）`);
-  writeAnswer('  直接输入任务内容即可开始对话');
+  writeAnswer('  直接输入任务内容即可开始对话；Ctrl+C 取消当前轮，可再次输入续跑');
 }

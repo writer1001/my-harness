@@ -53,7 +53,7 @@ function makeMock(): Server {
       seen.hits.push('models');
       seen.lastAuth = req.headers.authorization;
       if (seen.lastAuth !== `Bearer ${SENTINEL}`) {json(401, { error: 'bad auth' });return;}
-      json(200, { object: 'list', data: [{ id: 'mock-eval-model', object: 'model' }] });
+      json(200, { object: 'list', data: ['mock-eval-model', 'other-v4-flash', 'deepseek-v4.1-flash'].map((id) => ({ id, object: 'model' })) });
       return;
     }
     if (url.endsWith('/chat/completions') && req.method === 'POST') {
@@ -245,10 +245,10 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
     expect(block.answer).not.toContain('example.test/math.png');
   });
 
-  it('模型名探测链：先 GET /models，chat 请求带的是清单里的名字', () => {
+  it('模型名探测链：先 GET /models，chat 请求用清单中的目标 Flash 而非首项', () => {
     expect(seen.hits[0]).toBe('models');
     expect(seen.chatModels.length).toBeGreaterThanOrEqual(2);
-    expect([...new Set(seen.chatModels)]).toEqual(['mock-eval-model']);
+    expect([...new Set(seen.chatModels)]).toEqual(['deepseek-v4.1-flash']);
   });
 
   it('bench.supportsVision=false 时题面按纯文本发出（开关真接线，不只是复盘字段）', async () => {

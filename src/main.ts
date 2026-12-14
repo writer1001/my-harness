@@ -143,6 +143,16 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (parsed.type === 'continue' && parsed.inject !== undefined) {
+    try {
+      await runtime.injectContext(parsed.inject, 'cli-inject');
+    } catch (error: unknown) {
+      writeError(`上下文注入失败：${error instanceof Error ? error.message : String(error)}`);
+      process.exitCode = 1;
+      return;
+    }
+  }
+
   if (parsed.type === 'prompt') {
     await runPrompt(runtime, parsed.text);
     return;

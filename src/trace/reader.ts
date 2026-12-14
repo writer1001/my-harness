@@ -1,5 +1,6 @@
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
+import { z } from 'zod';
 import type { Message } from '../types/index.js';
 import type { TodoItem } from '../implementations/tools/agent/todo-write-tool.js';
 import type { TraceCompactRecord, TraceMetaRecord, TraceRecord, TraceRunRecord } from './recorder.js';
@@ -85,7 +86,7 @@ export async function listTraces(outputDir = 'traces', options: ListTracesOption
         continue;
       }
       const userMessages = records.reduce(
-        (count, r) => (r.type === 'run' ? count + r.messages.filter((m) => m.role === 'user').length : count),
+        (count, r) => count + (r.type === 'context' ? 1 : r.type === 'run' ? r.messages.filter((m) => m.role === 'user').length : 0),
         0,
       );
       const info = await stat(filePath);
@@ -161,12 +162,14 @@ export async function resolveTraceTarget(target: string, outputDir = 'traces'): 
   return null;
 }
 
-/** 重放整份日志得到窗口历史：run 追加、compact 用摘要替换旧消息、meta 不参与消息。 */
+/** 重放整份日志得到窗口历史：run/context 追加、compact 用摘要替换旧消息、meta 不参与消息。 */
 export function replayHistory(records: readonly TraceRecord[]): Message[] {
   const history: Message[] = [];
   for (const record of records) {
     if (record.type === 'run') {
       history.push(...record.messages);
+    } else if (record.type === 'context') {
+      history.push(record.message);
     } else if (record.type === COMPACT_EVENT) {
       const recent = history.slice(-record.keepRecent);
       history.splice(0);
@@ -229,6 +232,17 @@ type LineParse
   | { readonly kind: 'malformed' }
   | { readonly kind: 'invalid' };
 
+// 注入只接受人工文本，损坏记录不能被重放为 system 或工具消息。
+const contextRecordSchema = z.object({
+  type: z.literal('context'), sessionId: z.string().min(1), at: z.iso.datetime(),
+  source: z.enum(['cli-inject', 'repl-inject']),
+  message: z.object({
+    id: z.string().min(1), role: z.literal('user'), createdAt: z.number(),
+    content: z.tuple([z.object({ type: z.literal('text'), text: z.string().trim().min(1) })]),
+    metadata: z.object({ kind: z.literal('context') }),
+  }),
+});
+
 function parseTraceLine(line: string): LineParse {
   let raw: unknown;
   try {
@@ -244,6 +258,10 @@ function parseTraceLine(line: string): LineParse {
       return shape(typeof record['title'] === 'string' && typeof record['sessionId'] === 'string', record as unknown as TraceRecord);
     case 'run':
       return shape(Array.isArray(record['messages']) && typeof record['sessionId'] === 'string', record as unknown as TraceRecord);
+    case 'context': {
+      const parsed = contextRecordSchema.safeParse(record);
+      return parsed.success ? { kind: 'ok', record: parsed.data } : { kind: 'invalid' };
+    }
     case COMPACT_EVENT:
       return shape(typeof record['summary'] === 'string' && typeof record['keepRecent'] === 'number', record as unknown as TraceRecord);
     default:
