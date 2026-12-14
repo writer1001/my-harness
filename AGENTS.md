@@ -46,7 +46,8 @@ src/plugin/                     external plugin loading and the plugin API surfa
 src/config/                     user config schema and loader
 src/cli/                        argument parsing, terminal presentation, subcommand handlers
                                 (trace browsing, cache stats, prune batch cleanup)
-src/panel/                      local web panel: data assembly, templates, routes, HTML sanitising
+src/panel/                      local web panel: domain data files behind an `api.ts` barrel,
+                                templates, routes, HTML sanitising
 src/bench/                      evaluation adapter (Harness Bench): headless run, platform trace
                                 export, output inventory, result-block emission
 src/app/                        runtime assembly, session naming, turn recording

@@ -143,11 +143,21 @@ describe('面板安全闸门', () => {
   });
 
   it('文件白名单判定只有一处，且作用在归一化落点上', async () => {
-    const api = await readFile(join(SRC, 'panel/api.ts'), 'utf8');
-    expect((api.match(/ALLOWED_TOP\.has\(/g) ?? []).length).toBe(1);
-    expect((api.match(/withinRoot\(ctx\.root/g) ?? []).length).toBe(1);
-    // 原始串第一段判定制（本轮缺陷根因）不得复活
-    expect(api).not.toMatch(/ALLOWED_TOP\.has\([^)]*relPath\.split/);
+    // 按**目录**统计而不是盯某个文件：闸门原本住在 api.ts，拆成领域文件后单文件断言会误报，
+    // 更糟的是它本来就看不见别处偷偷写的第二处。"只有一处"是全局性质，就该全局测。
+    let topChecks = 0;
+    let rootChecks = 0;
+    const offenders: string[] = [];
+    for (const file of await tsFiles('panel')) {
+      const source = await readFile(join(SRC, file), 'utf8');
+      topChecks += (source.match(/ALLOWED_TOP\.has\(/g) ?? []).length;
+      rootChecks += (source.match(/withinRoot\(ctx\.root/g) ?? []).length;
+      if (/ALLOWED_TOP\.has\([^)]*relPath\.split/.test(source)) {offenders.push(file);}
+    }
+    expect(topChecks, '顶层白名单判定不止一处，闸门会各说各话').toBe(1);
+    expect(rootChecks, '项目根判定不止一处').toBe(1);
+    // 原始串第一段判定制（历史缺陷根因）不得复活
+    expect(offenders, `按原始路径首段判白名单：\n${offenders.join('\n')}`).toEqual([]);
   });
 
   it('markdown 只能经 sanitize 渲染，页面带 CSP', async () => {
