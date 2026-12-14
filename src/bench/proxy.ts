@@ -40,6 +40,14 @@ function probe(proxy: URL, signal: AbortSignal): Promise<void> {
 }
 
 export type BenchEgress = 'proxy' | 'direct' | 'none' | 'blocked';
+/** 出口从哪里来：env = Runner 注入的环境变量，config = 我自己在 config.json 里配的。 */
+export type BenchEgressSource = 'env' | 'config' | 'none';
+
+export interface BenchEgressChoice {
+  readonly proxy?: string;
+  readonly egress: BenchEgress;
+  readonly source: BenchEgressSource;
+}
 
 /**
  * 只判定"代理端点通不通"，不改动本进程任何环境。
@@ -55,15 +63,52 @@ export async function probeProxyEndpoint(raw: string, signal: AbortSignal): Prom
   await probe(url, signal);
 }
 
-/** 一题只选一次出口；在运行时装配前同步 Node、浏览器/下载器配置与子进程环境。 */
+/** 日志用的代理身份：只留协议与主机端口。带认证的环境代理含凭据，念出来就是泄。 */
+export function proxyLabel(raw: string): string {
+  if (!URL.canParse(raw)) {return '<无效地址>';}
+  const url = new URL(raw);
+  return `${url.protocol}//${url.hostname}:${url.port || (url.protocol === 'https:' ? '443' : '80')}`;
+}
+
+/**
+ * 一题只选一次出口；在运行时装配前同步 Node、浏览器/下载器配置与子进程环境。
+ *
+ * **环境里的代理优先于配置里的**。Runner 注入的那台是平台唯一能核验的出口（文档："仅通过代理
+ * 完成一次平台模型调用并返回合规输出后，才能通过启动预检；代理无法检查未经过它的直连"），
+ * 而我本机配的那台在评测机上根本不存在。旧版取的是 configured ?? env，顺序写反过一次：
+ * 本地死代理盖住了平台代理，预检失败后又把环境删干净，平台永远看不见这次调用。
+ *
+ * 因而两种来源的待遇不同：
+ * - **env**：继承即不改动——不预检、不绕开、不重写 NO_PROXY（平台自己设过）、不删任何键。
+ *   探活在此没有决策价值（绕开代理本身就是违约），只白耗 60 秒限时里的 2 秒；
+ *   代理真坏了，模型调用会当场失败，那才是准确的事实。
+ * - **config**（只有我本机会走到）：仍按 policy 分流，预检失败可降级直连——
+ *   代价是我自己的出口 IP 暴露，不涉及平台核验。bypass 名单也只放自有端点，
+ *   **平台主机永不列入**（那等于亲手把该走代理的调用改成直连）。
+ */
 export async function selectBenchProxy(
-  configured: string | undefined, policy: 'fail' | 'direct', hosts: readonly string[], signal: AbortSignal,
-): Promise<{ readonly proxy?: string; readonly egress: BenchEgress }> {
-  const selected = configured ?? PROXY_KEYS.map((key) => process.env[key]?.trim()).find(Boolean);
-  if (selected === undefined) {return { egress: 'none' };}
+  configured: string | undefined, policy: 'fail' | 'direct', bypassHosts: readonly string[], signal: AbortSignal,
+): Promise<BenchEgressChoice> {
+  const inherited = PROXY_KEYS.map((key) => process.env[key]?.trim()).find(Boolean);
+  const selected = inherited ?? configured;
+  if (selected === undefined) {return { egress: 'none', source: 'none' };}
+  // 例外：环境里的代理与我自己在配置里写的**完全同一个串**。这时它更可能是我本机 shell 泄下来的
+  // 残留（而不是 Runner 注入的平台代理），走 config 那套政策，否则本地调试会被一个死代理锁死。
+  // 平台注入的代理带随机凭据，不可能等于我手写的本地地址，两者不会混为一谈。
+  const fromEnv = inherited !== undefined && inherited !== configured;
+  const source: BenchEgressSource = fromEnv ? 'env' : 'config';
+  const install = typeof http.setGlobalProxyFromEnv === 'function' ? http.setGlobalProxyFromEnv : undefined;
+
+  if (source === 'env') {
+    if (install === undefined) {throw new ProxyUnavailableError('当前 Node 不支持运行时代理配置，请升级 Node（平台的预检要求模型调用经过它的代理）');}
+    install(process.env);   // 原样继承环境里的 HTTP_PROXY/HTTPS_PROXY/NO_PROXY 与临时 CA 配置
+    process.env.NODE_USE_ENV_PROXY = '1';
+    diag('bench', `出口=继承 Runner 注入的代理 ${proxyLabel(selected)}（不预检、不绕开；模型调用将经该代理，这是平台能核验的唯一通路）`);
+    return { proxy: selected, egress: 'proxy', source };
+  }
+
   // API 缺失本身也是一种"预检不可用"：放进 try 才有机会走 policy='direct' 的兜底。
   // 否则先在 try 外抛错，等于无视"显式允许直连"的配置，在旧 Node 上误伤 fail-closed。
-  const install = typeof http.setGlobalProxyFromEnv === 'function' ? http.setGlobalProxyFromEnv : undefined;
   try {
     if (install === undefined) {throw new ProxyUnavailableError('当前 Node 不支持运行时代理配置，请升级 Node');}
     await probeProxyEndpoint(selected, signal);
@@ -77,15 +122,17 @@ export async function selectBenchProxy(
     }
     for (const key of PROXY_KEYS) {delete process.env[key];}
     delete process.env.NODE_USE_ENV_PROXY;
-    diag('bench', `${error.code}：出站代理预检失败，已绕过代理直连；本次出口为真实 IP。`
-      + '（若更要保住代理这一出口身份，设 network.proxyOnUnavailable="fail"，届时本题直接交失败说明）');
-    return { egress: 'direct' };
+    // 上一版这句只说"预检失败"，把真正的死因（连不上 / 超时 / 证书不认）弄丢了——
+    // 而三者处置完全不同，现在把它写进去。
+    diag('bench', `${error.code}：本地配置的代理 ${proxyLabel(selected)} 预检失败（${error.message.replace(/^PROXY_UNAVAILABLE：[^（]*（/, '').replace(/）。*$/, '')}），已绕过代理直连；本次出口为真实 IP。`
+      + '（注意：平台启动预检要求模型调用经过它的代理，自行绕开会让预检看不到这次调用）');
+    return { egress: 'direct', source };
   }
-  const bypass = [process.env.no_proxy || process.env.NO_PROXY, 'localhost', '127.0.0.1', '::1', ...hosts].filter(Boolean).join(',');
+  const bypass = [process.env.no_proxy || process.env.NO_PROXY, 'localhost', '127.0.0.1', '::1', ...bypassHosts].filter(Boolean).join(',');
   for (const key of PROXY_KEYS) {process.env[key] = selected;}
   process.env.NO_PROXY = bypass;
   process.env.no_proxy = bypass;
   process.env.NODE_USE_ENV_PROXY = '1';
   install?.(process.env); // 走到这里 install 必已可用（否则 try 内已按 policy 降级或抛错）
-  return { proxy: selected, egress: 'proxy' };
+  return { proxy: selected, egress: 'proxy', source };
 }

@@ -13,14 +13,18 @@
 import { appendFile, copyFile, mkdir, mkdtemp, realpath, stat, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import type { TokenUsage } from '../types/index.js';
-import type { BenchEgress } from './proxy.js';
+import type { BenchEgress, BenchEgressSource } from './proxy.js';
 import { TRACE_FILE_NAME } from './contract.js';
 
 export interface RunSummary {
   readonly startedAt: string;
   readonly durationMs: number;
   readonly egress?: BenchEgress;
+  /** 出口来源：env = Runner 注入（不可绕开），config = 本机自配（可降级直连）。 */
+  readonly egressSource?: BenchEgressSource;
   readonly proxyPreflightMs?: number;
+  /** 题面给的附件签名链接数（交卷文本里已换成附件编号，镜像里留原文）。 */
+  readonly attachments?: number;
   readonly host: string;
   readonly model: string;
   readonly vision: boolean;

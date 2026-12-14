@@ -230,6 +230,21 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
     expect(seen.lastAuth).toBe(`Bearer ${SENTINEL}`);
   });
 
+  /**
+   * 附件链接遮蔽（平台文档要求："轨迹中只保留附件编号，省略带签名的链接"）。
+   * 题面里的 URL 就是本 fixture 的 PROMPT 所带的那条；交卷体里不得出现，但显示名要留住，
+   * 否则轨迹里看不出"模型当时面对过一个附件"。
+   */
+  it('交卷轨迹不含题面附件 URL，但附件编号留住', async () => {
+    const block = JSON.parse(stdout.slice(
+      stdout.indexOf(RESULT_OPEN) + RESULT_OPEN.length, stdout.indexOf(RESULT_CLOSE),
+    ).trim()) as { trace: string; answer: string };
+    const raw = await readFile(block.trace, 'utf8');
+    expect(raw).not.toContain('example.test/math.png');
+    expect(raw).toContain('示意图');
+    expect(block.answer).not.toContain('example.test/math.png');
+  });
+
   it('模型名探测链：先 GET /models，chat 请求带的是清单里的名字', () => {
     expect(seen.hits[0]).toBe('models');
     expect(seen.chatModels.length).toBeGreaterThanOrEqual(2);

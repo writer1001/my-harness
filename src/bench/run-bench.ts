@@ -30,7 +30,8 @@ import { collectOutputs, snapshotFiles, writtenPaths } from './outputs.js';
 import { redact, secretValues } from './redact.js';
 import { RESULT_OPEN, RESULT_CLOSE, TRACE_FILE_NAME, MAX_TRACE_BYTES, CAP_LEVELS, SUBMIT_CAPS, MIRROR_CAPS, type TraceCaps } from './contract.js';
 import { mirrorRun } from './mirror.js';
-import { ProxyUnavailableError, selectBenchProxy } from './proxy.js';
+import { attachmentMask } from './attachments.js';
+import { ProxyUnavailableError, selectBenchProxy, type BenchEgress, type BenchEgressSource } from './proxy.js';
 
 /** parse-args 的 bench 分支交下来的任务书。 */
 export interface BenchRequest {
@@ -109,21 +110,33 @@ export async function runBench(request: BenchRequest): Promise<void> {
 
   // 敏感值集合：本题 key + 本地所有已配凭据（工具报错可能回显配置内容，宁可多滤）。
   const secrets = secretValues([request.key, cfg.searchApiKey, ...cfg.llmProviders.map((p) => p.apiKey)]);
-  const clean = (text: string): string => redact(text, secrets);
+  // 两道过滤合成一个 clean：凭据一律替换，而题面自己给出的附件签名链接换成附件编号——
+  // 后者是平台文档的硬要求（"轨迹中只保留附件编号，省略带签名的链接"），不是卫生偏好。
+  // 只遮题面给过的那几条 URL，不按"看着像签名"猜：误伤会把答案的证据一起抹掉。
+  const attachments = attachmentMask(request.text);
+  const clean = (text: string): string => attachments.apply(redact(text, secrets));
+  // 本地镜像不参与交卷，题面字段留原文（签名链接会过期，但复盘要看清题面到底写了什么）。
+  const redactOnly = (text: string): string => redact(text, secrets);
 
   try {
-    diag('bench', `平台模型主机 ${clean(host)} · 平台限时 ${bench.platformLimitMs}ms · 本地预算 ${bench.budgetMs}ms（含落盘 ${bench.finalizeReserveMs}ms、模型收束 ${bench.toolResultReserveMs}ms）· 单调用硬顶 ${bench.toolCapMs}ms`);
+    diag('bench', `平台模型主机 ${clean(host)} · 平台限时 ${bench.platformLimitMs}ms · 本地预算 ${bench.budgetMs}ms（含落盘 ${bench.finalizeReserveMs}ms、模型收束 ${bench.toolResultReserveMs}ms）· 单调用硬顶 ${bench.toolCapMs}ms${attachments.count > 0 ? ` · 题面含 ${attachments.count} 个附件链接，轨迹与答案里换成附件编号` : ''}`);
+    if (bench.platformLimitMs > 60_000) {
+      // 启动预检只有 60 秒（实测 image-001 题），而正式数据集是 180 秒。两者同一个命令行，
+      // 平台又不传限时，只能由配置表态。把这一点在 stderr 说破：超 60s 的配置若拿去跑预检会被强杀。
+      diag('bench', '提醒：若这次跑的是启动预检（限时 60s），把 bench.platformLimitMs/budgetMs 压到 60000/52000 以内，否则会在交卷前被强杀');
+    }
     const workdir = resolve(process.cwd());
     const tracePath = join(workdir, TRACE_FILE_NAME);
     const proxyStarted = performance.now();
-    let egress;
+    let egress: BenchEgress = 'none';
+    let egressSource: BenchEgressSource = 'none';
     try {
-      // 缺省 direct：预检失败就换直连并显式警告。理由是被实测出来的——代理软件没开是这台机器的
-      // 常态，而 fail-closed 会让整场评测每题都在 3 秒内交一份"没运行"的说明（实测 5 题 0 分、
-      // 0 token、18.69 秒），代价远高于出口 IP 暴露。要身份保证的人显式设 'fail'。
-      const { proxy, egress: mode } = await selectBenchProxy(cfg.networkProxy, cfg.proxyOnUnavailable ?? 'direct',
-        [host, ...cfg.llmProviders.flatMap((p) => URL.canParse(p.baseUrl) ? [new URL(p.baseUrl).hostname] : [])], controller.signal);
+      // 出口选择见 proxy.ts：Runner 注入的环境代理优先，且继承即不改动、不绕开。
+      // bypass 名单里**不含平台主机**——它是唯一必须走代理的那次调用，列进去等于亲手关掉平台的核验路径。
+      const { proxy, egress: mode, source } = await selectBenchProxy(cfg.networkProxy, cfg.proxyOnUnavailable ?? 'direct',
+        cfg.llmProviders.flatMap((p) => URL.canParse(p.baseUrl) ? [new URL(p.baseUrl).hostname] : []), controller.signal);
       egress = mode;
+      egressSource = source;
       const { networkProxy: _oldProxy, ...rest } = cfg;
       cfg = { ...rest, ...(proxy !== undefined ? { networkProxy: proxy } : {}) };
     } catch (error: unknown) {
@@ -145,8 +158,9 @@ export async function runBench(request: BenchRequest): Promise<void> {
             summary: {
               startedAt, durationMs: Math.round(performance.now() - started),
               host: clean(host), model: '未解析（出口预检失败即收场）', vision: false,
-              egress: 'blocked', proxyPreflightMs: Math.round(performance.now() - proxyStarted),
-              prompt: clean(request.text), finishReason: 'proxy-unavailable',
+              egress: 'blocked', egressSource, attachments: attachments.count,
+              proxyPreflightMs: Math.round(performance.now() - proxyStarted),
+              prompt: redactOnly(request.text), finishReason: 'proxy-unavailable',
               turns: 0, toolCalls: 0, outputCount: 0, omittedOutputs: 0, retriedWithoutImages: false,
               error: answer.slice(0, 300),
             },
@@ -206,7 +220,7 @@ export async function runBench(request: BenchRequest): Promise<void> {
     writeAnswerSync(block);
     if (bench.persist && performance.now() < runDeadline) {
       const mirrorTrace = renderTrace(history, request.text, clean, [MIRROR_CAPS], Number.POSITIVE_INFINITY, '镜像');
-      await mirrorOrFail({ cfg, startedAt, started, run, host, model, vision, clean, workdir, outputs, omitted, trace: mirrorTrace, block, runDeadline, egress, proxyPreflightMs });
+      await mirrorOrFail({ cfg, startedAt, started, run, host, model, vision, clean, redactOnly, workdir, outputs, omitted, trace: mirrorTrace, block, runDeadline, egress, egressSource, attachments: attachments.count, proxyPreflightMs });
     }
     process.exit(0);
   } finally {
@@ -224,12 +238,14 @@ function resultBlock(answer: string, outputs: readonly { path: string; content: 
 async function mirrorOrFail(args: {
   readonly cfg: ResolvedConfig; readonly startedAt: string; readonly started: number; readonly run: Attempt;
   readonly host: string; readonly model: string; readonly clean: (text: string) => string;
+  readonly redactOnly: (text: string) => string;
   readonly workdir: string; readonly outputs: readonly { readonly path: string }[]; readonly omitted: number;
-  readonly egress: import('./proxy.js').BenchEgress; readonly proxyPreflightMs: number;
+  readonly egress: BenchEgress; readonly egressSource: BenchEgressSource; readonly attachments: number;
+  readonly proxyPreflightMs: number;
   readonly vision: boolean;
   readonly trace: string; readonly block: string; readonly runDeadline: number;
 }): Promise<void> {
-  const { cfg, startedAt, started, run, host, model, vision, clean, workdir, outputs, omitted, trace, block, runDeadline, egress, proxyPreflightMs } = args;
+  const { cfg, startedAt, started, run, host, model, vision, clean, redactOnly, workdir, outputs, omitted, trace, block, runDeadline, egress, egressSource, attachments, proxyPreflightMs } = args;
   const wait = Math.min(5_000, Math.max(0, runDeadline - performance.now()));
   if (wait === 0) {diag('bench', '收尾预算已用尽，跳过本地镜像'); return;}
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -240,12 +256,13 @@ async function mirrorOrFail(args: {
         artifacts: outputs.map((o) => o.path),
         summary: {
           startedAt,
-          egress, proxyPreflightMs,
+          egress, egressSource, attachments, proxyPreflightMs,
           durationMs: Math.round(performance.now() - started),
           host: clean(host),
           model: clean(model),
           vision,
-          prompt: clean(run.prompt),
+          // 镜像题面只过凭据、不遮附件链接：本地复盘需要那条 URL 去判断图片到底能不能取到。
+          prompt: redactOnly(run.prompt),
           finishReason: run.result.finishReason,
           turns: run.result.turns,
           toolCalls: run.result.toolCallsCount,
@@ -276,6 +293,9 @@ export function benchScopedConfig(config: ResolvedConfig, workdir: string): Reso
   return { ...config, traceDir: join(workdir, 'traces'), traceAutoTitle: false, cache: { ...config.cache, readOnly: true } };
 }
 
+/** 模型清单探测上限：它只决定"用哪个模型名"，不到就回退配置名，不能让辅助信息吃掉题预算。 */
+const MODEL_PROBE_MS = 4_000;
+
 /**
  * 模型名三级取信（平台参数不含模型名——这是契约里唯一必须现场决策的缺口）：
  * bench.model 显式配置 → GET /models 第一项 → 继承项的模型名。
@@ -284,9 +304,11 @@ export function benchScopedConfig(config: ResolvedConfig, workdir: string): Reso
 async function resolveModel(
   cfg: ResolvedConfig, request: BenchRequest, fallback: string, signal: AbortSignal, clean: (text: string) => string,
 ): Promise<string> {
+  // 限时环境里这一步最贵：缺省 probeModels 给 8 秒，而本地预算只有 52 秒。
+  // 清单只是用来定模型名，拿不到就回退配置名，不值得为它花掉八分之一题。
   if (cfg.bench.model !== undefined) {return cfg.bench.model;}
   if (aborted(signal)) {return fallback;}
-  const probe = await probeModels({ baseUrl: request.baseUrl, apiKey: request.key, signal });
+  const probe = await probeModels({ baseUrl: request.baseUrl, apiKey: request.key, signal, timeoutMs: MODEL_PROBE_MS });
   const first = probe.names?.[0];
   if (first !== undefined) {
     const total = probe.names?.length ?? 0;
