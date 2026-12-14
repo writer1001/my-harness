@@ -10,6 +10,7 @@ import { appendManifest } from '../src/implementations/tools/support/manifest.js
 import { ResponseCache } from '../src/implementations/cache/response-cache.js';
 import { createMessage } from '../src/implementations/session/index.js';
 import { ScriptedLLMProvider, buildAssistantMessage } from '../src/implementations/llm/index.js';
+import { governancePreview } from '../src/panel/api.js';
 import type { PanelContext } from '../src/panel/api.js';
 import type { PanelHandle } from '../src/panel/server.js';
 
@@ -197,6 +198,39 @@ describe('panel 路由', () => {
     expect(oob.status).toBe(416);
   });
 
+  it('会话定位只认 id：编码穿越既读不到也删不掉 traceDir 之外的文件', async () => {
+    const { base, root } = await fixture();
+    // traceDir 外放一份可辨识的 .jsonl。旧写法把它当"会话 id"直接交给 resolveTracePath：
+    // 路径段里的 %2e%2e%2f 解码成 `../` 后就落到这里，等于面板多出一条任意 .jsonl 读通道。
+    await writeFile(join(root, 'secret.jsonl'),
+      JSON.stringify({ type: 'meta', sessionId: 'secret', title: '越界可读', origin: 'default' }) + '\n', 'utf8');
+    for (const id of ['..%2fsecret', '..%2f..%2fsecret', '%2e%2e%2fsecret.jsonl']) {
+      expect((await fetch(`${base}/s/${id}`)).status, id).toBe(404);
+      expect((await fetch(`${base}/api/s/${id}/export`)).status, id).toBe(404);
+    }
+    // 删除同样拒，而且必须"没动磁盘"——只改文案不算修好
+    const del = await fetch(`${base}/api/s/..%2fsecret/remove`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    expect(del.status).toBe(404);
+    expect(await readFile(join(root, 'secret.jsonl'), 'utf8')).toContain('越界可读');
+    // 正常 id 不受影响：守卫不是把路由整段关掉
+    expect((await fetch(`${base}/s/one`)).status).toBe(200);
+    expect((await fetch(`${base}/api/s/one/export`)).status).toBe(200);
+  });
+
+  it('治理不把在用会话的 todo 侧车当残留（回归：slice 参数写错使 live 判定恒假）', async () => {
+    const { ctx } = await fixture();
+    // fixture 给会话 one 写过侧车，且 one 的 trace 仍在盘上。
+    // 原写法 name.slice(0, -'.todo.json.length') 里 .length 被写进了引号内 → slice(0, NaN) → 空串，
+    // live.has('') 恒假，于是 keep=0 时连在用会话的侧车一起进删除清单（与它自称等价的 dsh prune 不符）。
+    const preview = await governancePreview(ctx, 0);
+    expect(preview.expired.map((e) => e.id)).toContain('one');
+    expect(preview.straySidecars.some((s) => s.path.endsWith('one.todo.json'))).toBe(false);
+    // 真残留必须仍被列入：否则这条断言可以靠"干脆不报侧车"蒙过去
+    await writeFile(join(ctx.traceDir, 'todo', 'ghost.todo.json'), '[]', 'utf8');
+    const after = await governancePreview(ctx, 0);
+    expect(after.straySidecars.some((s) => s.path.endsWith('ghost.todo.json'))).toBe(true);
+  });
+
   it('文件路由双闸作用在归一化后的落点：白名单目录起头 + `..` 横移仍拒', async () => {
     const { base, root } = await fixture();
     // 旧实现只判原始串第一段（`split('/')[0]`）：`output/../config.json` 首段合法、落点却在项目根，
@@ -319,8 +353,8 @@ describe('panel 路由', () => {
     expect(files).toContain('另一个会话');
     expect(files).toContain('源URL');                       // http 来源的链接保留
     const list = await (await fetch(`${base}/`)).text();
-    expect(list).toContain('<th>对话次数</th>');            // 列名
-    expect(list).toContain('<td>1</td>');                   // 纯数字，无"次对话"后缀
+    expect(list).toContain('<th class="num">轮次</th>');    // 列名：轮次/工具分列，均为纯数字
+    expect(list).toContain('<td class="num" data-label="轮次">1</td>'); // 纯数字，无"次对话"后缀
     expect(list).not.toContain('次对话');
     expect(list).toContain('↑100');                         // token 小值原样
     expect(list).toContain('标题关键词…');                  // 搜索框提示语
@@ -515,5 +549,81 @@ describe('panel 路由', () => {
     const { base } = await fixture();
     const port = Number.parseInt(new URL(base).port, 10);
     await expect(startPanel((await fixture()).ctx, port)).rejects.toMatchObject({ code: 'EADDRINUSE' });
+  });
+
+  // —— 面板升级：仪表盘 / 能力 / 帮助 / 治理 / 导出 / 进度 ——
+
+  it('工作台：聚合统计与角色下拉来自同一份 trace', async () => {
+    const { base } = await fixture();
+    const page = await (await fetch(`${base}/dashboard`)).text();
+    expect(page).toContain('工作台');
+    expect(page).toContain('最近会话');
+    expect(page).toContain('session_1');
+    expect(page).toContain('spider');           // 角色下拉已注入，不再是占位符
+    expect(page).toContain('100');              // promptTokens 聚合
+    expect(page).not.toContain('__PROFILES__');
+  });
+
+  it('能力页：角色从 profiles 读、工具域静态展示项目能力', async () => {
+    const { base } = await fixture();
+    const page = await (await fetch(`${base}/capabilities`)).text();
+    expect(page).toContain('角色与工具');
+    expect(page).toContain('spider');
+    expect(page).toContain('web-fetch');
+    expect(page).toContain('单一输出闸门');
+  });
+
+  it('帮助页：命令对照覆盖 prune/continue/review 与快捷键', async () => {
+    const { base } = await fixture();
+    const page = await (await fetch(`${base}/help`)).text();
+    expect(page).toContain('dsh prune');
+    expect(page).toContain('dsh continue');
+    expect(page).toContain('dsh trace review');
+    expect(page).toContain('<kbd>/</kbd>');
+  });
+
+  it('设置页：新增并发上限与缓存断点列可见', async () => {
+    const { base } = await fixture();
+    const page = await (await fetch(`${base}/settings`)).text();
+    expect(page).toContain('name="defaults.maxParallelTools"');
+    expect(page).toContain('缓存断点');
+    expect(page).toContain('并发上限');
+  });
+
+  it('治理页：keep=0 预览全量会话，执行后仍返回 303 且目录可读', async () => {
+    const { base } = await fixture();
+    const preview = await (await fetch(`${base}/governance?keep=0`)).text();
+    expect(preview).toContain('治理与核对');
+    expect(preview).toContain('session_1');
+    const res = await fetch(`${base}/api/governance`, {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'scope=traces&keep=0', redirect: 'manual',
+    });
+    expect(res.status).toBe(303);
+    const after = await (await fetch(`${base}/`)).text();
+    expect(after).toContain('没有匹配的会话');
+  });
+
+  it('导出：会话 Markdown 由原始 trace 渲染，含轮次与提问', async () => {
+    const { base } = await fixture();
+    const res = await fetch(`${base}/api/s/one/export`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('text/markdown');
+    const md = await res.text();
+    expect(md).toContain('# session_1');
+    expect(md).toContain('## 第 1 轮');
+    expect(md).toContain('抓取测试页');
+  });
+
+  it('运行中状态：无任务时返回空数组', async () => {
+    const { base } = await fixture();
+    const body = await (await fetch(`${base}/api/runs`)).json() as { runs: readonly unknown[] };
+    expect(body.runs).toEqual([]);
+  });
+
+  it('列表排序：sort=tokens 下拉选中态透传', async () => {
+    const { base } = await fixture();
+    const page = await (await fetch(`${base}/?sort=tokens`)).text();
+    expect(page).toContain('<option value="tokens" selected>token 最多</option>');
   });
 });

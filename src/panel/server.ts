@@ -10,13 +10,14 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
-  applyLiveConfig, cacheClear, cacheEntry, cacheRemoveOne, configView, docPreview, fileText, gateMessage, listProfiles,
-  messageSegment, panelPath, queryCache, queryFiles, queryInput, querySessions,
-  removeArtifact, removeSession, renameSession, runTurn, saveConfig, serveFile,
-  timeline, todoRows, viewerOf, type PanelContext,
+  applyGovernance, applyLiveConfig, cacheClear, cacheEntry, cacheRemoveOne, configView, docPreview, fileText, gateMessage,
+  governancePreview, listProfiles, messageSegment, overviewStats, panelPath, profilesView, queryCache, queryFiles,
+  queryInput, querySessions, removeArtifact, removeSession, renameSession, runTurn, saveConfig, serveFile, sessionMarkdown,
+  timeline, todoRows, viewerOf, type PanelContext, type SessionSort,
 } from './api.js';
 import {
-  cacheEntryPage, cachePage, errorPage, filesPage, fileViewPage, inputPage, sessionsPage, settingsPage, timelinePage, todoPage,
+  cacheEntryPage, cachePage, capabilitiesPage, dashboardPage, errorPage, filesPage, fileViewPage, governancePage,
+  helpPage, inputPage, sessionsPage, settingsPage, timelinePage, todoPage, withProfiles,
 } from './views.js';
 import { writeLine } from '../utils/logger.js';
 import { aborted } from '../utils/abort.js';
@@ -66,14 +67,21 @@ function rejectForeign(req: IncomingMessage): string | undefined {
   return undefined;
 }
 
-/** 服务内可变态：配置保存后热替换 ctx；running 拦同会话双跑。 */
+/** 运行中的一轮：给前端显示耗时并提供取消入口（等价终端 Ctrl+C）。 */
+interface RunningEntry {
+  readonly startedAt: number;
+  readonly label: string;
+  readonly abort: AbortController;
+}
+
+/** 服务内可变态：配置保存后热替换 ctx；running 拦同会话双跑并暴露进度。 */
 interface PanelState {
   ctx: PanelContext;
-  readonly running: Set<string>;
+  readonly running: Map<string, RunningEntry>;
 }
 
 export function startPanel(ctx: PanelContext, port: number): Promise<PanelHandle> {
-  const state: PanelState = { ctx, running: new Set() };
+  const state: PanelState = { ctx, running: new Map() };
   const server = createServer((req, res) => {
     void route(state, req, res).catch((error: unknown) => {
       const reason = error instanceof Error ? error.message : String(error);
@@ -102,6 +110,10 @@ function pickPage(url: URL): number | undefined {
   const n = Number.parseInt(url.searchParams.get('page') ?? '', 10);
   return Number.isFinite(n) && n > 0 ? n : undefined;
 }
+function pickSort(url: URL): SessionSort | undefined {
+  const s = url.searchParams.get('sort');
+  return s === 'recent' || s === 'tokens' || s === 'turns' || s === 'calls' ? s : undefined;
+}
 function linkBuilder(url: URL): (p: number) => string {
   const params = new URLSearchParams(url.searchParams);
   params.delete('page');
@@ -125,15 +137,62 @@ async function route(
   }
 
   if (method === 'GET' && seg.length === 0) {
+    const sort = pickSort(url);
     const [view, profiles] = await Promise.all([
       querySessions(ctx, {
         q: pick(url, 'q'), status: pick(url, 'status'), profile: pick(url, 'profile'), page: pickPage(url),
+        ...(sort !== undefined ? { sort } : {}),
       }),
       listProfiles(ctx),
     ]);
     return html(res, 200, sessionsPage(view, {
-      q: url.searchParams.get('q') ?? '', status: url.searchParams.get('status') ?? '', profile: url.searchParams.get('profile') ?? '',
+      q: url.searchParams.get('q') ?? '', status: url.searchParams.get('status') ?? '',
+      profile: url.searchParams.get('profile') ?? '', sort: sort ?? 'recent',
     }, profiles, ctx.config.profile, linkBuilder(url)));
+  }
+  if (method === 'GET' && url.pathname === '/dashboard') {
+    const [stats, profiles] = await Promise.all([overviewStats(ctx), listProfiles(ctx)]);
+    return html(res, 200, withProfiles(dashboardPage(stats), profiles, ctx.config.profile));
+  }
+  if (method === 'GET' && url.pathname === '/capabilities') {
+    return html(res, 200, capabilitiesPage(await profilesView(ctx)));
+  }
+  if (method === 'GET' && url.pathname === '/help') {
+    return html(res, 200, helpPage());
+  }
+  if (method === 'GET' && url.pathname === '/governance') {
+    const keep = Number.parseInt(url.searchParams.get('keep') ?? '30', 10);
+    const days = Number.isFinite(keep) && keep >= 0 ? keep : 30;
+    const preview = await governancePreview(ctx, days);
+    const done = url.searchParams.get('done');
+    const removed = url.searchParams.get('removed');
+    const executed = done !== null && removed !== null && /^\d+$/.test(removed)
+      ? { scope: done, removed: Number(removed) } : undefined;
+    return html(res, 200, governancePage(preview, days, executed));
+  }
+  if (method === 'POST' && url.pathname === '/api/governance') {
+    const form = await readForm(req);
+    const scope = form?.['scope'];
+    if (scope !== 'traces' && scope !== 'orphans') {
+      return html(res, 400, errorPage(400, '治理范围无效'));
+    }
+    const keep = Number.parseInt(form?.['keep'] ?? '30', 10);
+    const days = Number.isFinite(keep) && keep >= 0 ? keep : 30;
+    const removed = await applyGovernance(ctx, await governancePreview(ctx, days), scope);
+    writeLine(`panel: governance ${scope} → 删除 ${removed} 个文件`);
+    res.writeHead(303, { location: `/governance?keep=${days}&done=${encodeURIComponent(scope)}&removed=${removed}` });
+    res.end();
+    return;
+  }
+  if (method === 'GET' && seg[0] === 'api' && seg[1] === 's' && seg[3] === 'export') {
+    const md = await sessionMarkdown(ctx, decodeURIComponent(seg[2] ?? ''));
+    if (md === undefined) {return html(res, 404, errorPage(404, '会话不存在'));}
+    res.writeHead(200, {
+      'content-type': 'text/markdown; charset=utf-8',
+      'content-disposition': `attachment; filename="${encodeURIComponent(decodeURIComponent(seg[2] ?? '') + '.md')}"`,
+    });
+    res.end(md);
+    return;
   }
   if (method === 'POST' && url.pathname === '/api/run') {
     const form = await readForm(req);
@@ -142,14 +201,18 @@ async function route(
     if (text === '') {return html(res, 400, errorPage(400, '任务内容不能为空'));}
     const sessionId = form['sessionId'] !== undefined && form['sessionId'] !== '' ? form['sessionId'] : undefined;
     const profile = form['profile'];
-    const key = sessionId ?? `new:${profile ?? ctx.config.profile}`;
+    const label = sessionId ?? `新会话/${profile ?? ctx.config.profile}`;
+    // runKey 由表单在提交时算出：新会话随下拉的角色变，续跑则是会话 id。
+    const fromForm = form['runKey'];
+    const key = fromForm !== undefined && fromForm !== '' && fromForm !== '__NEW__'
+      ? fromForm : sessionId ?? `new:${profile ?? ctx.config.profile}`;
     if (running.has(key)) {return html(res, 409, errorPage(409, '该会话正在运行另一轮任务，请等待其结束'));}
-    running.add(key);
-    writeLine(`panel: run 开始（${sessionId ?? `新会话/${profile ?? ctx.config.profile}`}）`);
-    const start = Date.now();
     // 客户端断开（关页/停转）→ 取消当轮：模型调用与配合的工具随即中断，trace 落已完成的
-    // 消息增量——历史不留"半轮"，只有"到此为止"。注意运行中的轮仍占着忙碌位直到收场。
+    // 消息增量——历史不留"半轮"，只有"到此为止"。取消按钮与断线共用同一个信号。
     const runAbort = new AbortController();
+    running.set(key, { startedAt: Date.now(), label, abort: runAbort });
+    writeLine(`panel: run 开始（${label}）`);
+    const start = Date.now();
     const onClose = (): void => { if (!res.writableFinished) {runAbort.abort();} };
     res.once('close', onClose);
     try {
@@ -171,6 +234,22 @@ async function route(
       res.removeListener('close', onClose);
       running.delete(key);
     }
+  }
+  if (method === 'GET' && url.pathname === '/api/runs') {
+    const now = Date.now();
+    const runs = [...running.entries()].map(([key, entry]) => ({
+      key, label: entry.label, seconds: Math.round((now - entry.startedAt) / 1000),
+    }));
+    return json(res, 200, { runs });
+  }
+  if (method === 'POST' && url.pathname === '/api/runs/cancel') {
+    const body = await readJson(req);
+    const key = typeof body?.['key'] === 'string' ? body['key'] : '';
+    const entry = running.get(key);
+    if (entry === undefined) {return json(res, 200, { ok: false });}
+    entry.abort.abort();
+    writeLine(`panel: run 取消（${entry.label}）`);
+    return json(res, 200, { ok: true });
   }
   if (method === 'GET' && seg[0] === 's' && seg[1] !== undefined && seg.length === 2) {
     const t = await timeline(ctx, decodeURIComponent(seg[1]));
@@ -226,7 +305,7 @@ async function route(
     const view = await queryCache(ctx, { q: pick(url, 'q'), since: pick(url, 'since'), page: pickPage(url) });
     return html(res, 200, cachePage(view, ctx.cache.dir, {
       q: url.searchParams.get('q') ?? '', since: url.searchParams.get('since') ?? '',
-    }, linkBuilder(url)));
+    }, linkBuilder(url), { maxEntries: ctx.cache.maxEntries, maxBytes: ctx.cache.maxBytes }));
   }
   if (method === 'GET' && seg[0] === 'settings') {
     const [view, profiles] = await Promise.all([configView(ctx), listProfiles(ctx)]);

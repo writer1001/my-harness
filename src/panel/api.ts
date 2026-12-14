@@ -10,7 +10,7 @@
 import { createReadStream } from 'node:fs';
 import { readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
-import { extname, join } from 'node:path';
+import { extname, join, resolve, sep } from 'node:path';
 import { applyEdits, modify } from 'jsonc-parser';
 import { formatToolLabel, type TurnViewer } from '../cli/turn-view.js';
 import { buildRuntime, runAndRecord } from '../app/runtime.js';
@@ -77,8 +77,12 @@ function paginate<T>(all: readonly T[], query: PageQuery, size: number): Paged<T
 }
 
 /** 会话查询：q（标题/提问/最终回复）+ status/profile 精确筛 + 分页；先全量后筛（自用规模）。 */
+export type SessionSort = 'recent' | 'tokens' | 'turns' | 'calls';
+
 export async function querySessions(
-  ctx: PanelContext, query: PageQuery & { status?: string | undefined; profile?: string | undefined },
+  ctx: PanelContext, query: PageQuery & {
+    status?: string | undefined; profile?: string | undefined; sort?: SessionSort | undefined;
+  },
 ): Promise<Paged<SessionSummary>> {
   // withRecords：listTraces 已经逐行解析过每个文件，这里直接复用，首屏不再二次全量读。
   // 仍是"每次请求全量重读、不建索引不做进程内缓存"的既定规模取向，只是不重复劳动。
@@ -121,7 +125,13 @@ export async function querySessions(
     statuses: [...new Set(all.map((s) => s.status).filter((x) => x !== ''))].sort(),
     profiles: [...new Set(all.map((s) => s.profile).filter((x) => x !== ''))].sort(),
   };
-  return { ...paginate(matched.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt)), query, 20), facets };
+  const by: Readonly<Record<SessionSort, (a: SessionSummary, b: SessionSummary) => number>> = {
+    recent: (a, b) => b.modifiedAt.localeCompare(a.modifiedAt),
+    tokens: (a, b) => (b.usage?.totalTokens ?? 0) - (a.usage?.totalTokens ?? 0),
+    turns: (a, b) => b.turns - a.turns,
+    calls: (a, b) => b.toolCalls - a.toolCalls,
+  };
+  return { ...paginate(matched.sort(by[query.sort ?? 'recent'] ?? by.recent), query, 20), facets };
 }
 
 function matchesQuery(summary: SessionSummary, runs: readonly TraceRunRecord[], needle: string): boolean {
@@ -221,9 +231,27 @@ export async function timeline(ctx: PanelContext, sessionId: string): Promise<Ti
   return { sessionId, title, items, review: reviewContext(records) };
 }
 
+/**
+ * 面板只认"会话 id"这一种形态，不认路径。
+ *
+ * 为什么在这一层挡而不是改 `resolveTracePath`：那个函数同时服务命令行的按文件定位
+ * （`dsh trace show traces/x.jsonl`），路径形态在那里是合法用法。而面板的 id 来自 URL 段，
+ * 解码后带 `..` 就能越出 traceDir 读写任意 `.jsonl`——同一个参数在两个边界上职责不同，
+ * 于是由不可信入口自己收口。这与文件路由"双闸作用在归一化后的落点"是同一条纪律。
+ */
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+function sessionTracePath(ctx: PanelContext, sessionId: string): string | undefined {
+  if (!SESSION_ID.test(sessionId)) {return undefined;}
+  const target = resolveTracePath(sessionId, ctx.traceDir);
+  return target.startsWith(`${resolve(ctx.traceDir)}${sep}`) ? target : undefined;
+}
+
 async function readTraceFileSafe(ctx: PanelContext, sessionId: string) {
+  const target = sessionTracePath(ctx, sessionId);
+  if (target === undefined) {return null;}
   try {
-    return await readTraceFile(resolveTracePath(sessionId, ctx.traceDir));
+    return await readTraceFile(target);
   } catch {
     return null;
   }
@@ -254,6 +282,7 @@ export async function messageSegment(
 // —— 会话操作（与 CLI 等价）——
 
 export async function renameSession(ctx: PanelContext, sessionId: string, rawTitle: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (sessionTracePath(ctx, sessionId) === undefined) {return { ok: false, error: '会话不存在' };}
   const title = cleanTitle(rawTitle);
   if (title === undefined) {return { ok: false, error: '标题不能为空' };}
   if (displayWidth(title) > TITLE_MAX_WIDTH) {return { ok: false, error: `标题超出显示宽 ${TITLE_MAX_WIDTH} 列` };}
@@ -262,8 +291,10 @@ export async function renameSession(ctx: PanelContext, sessionId: string, rawTit
 }
 
 export async function removeSession(ctx: PanelContext, sessionId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const target = sessionTracePath(ctx, sessionId);
+  if (target === undefined) {return { ok: false, error: '会话不存在' };}
   try {
-    await stat(resolveTracePath(sessionId, ctx.traceDir));
+    await stat(target);
   } catch {
     return { ok: false, error: '会话不存在' };
   }
@@ -600,7 +631,9 @@ export async function runTurn(
 /** profile 名清单（新会话运行的下拉项）；目录缺失回退 config.profile 单项。 */
 export async function listProfiles(ctx: PanelContext): Promise<readonly string[]> {
   try {
-    return (await readdir(join(ctx.root, ctx.presetDir ?? 'profiles')))
+    // resolve 而非 join：presetDir 允许绝对路径（装配方可直接指向 profiles 目录），
+    // join(root, '/abs/profiles') 会拼出 root/abs/profiles，静默落回 fallback 掩盖真错。
+    return (await readdir(resolve(ctx.root, ctx.presetDir ?? 'profiles')))
       .filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -'.json'.length)).sort();
   } catch {
     return [ctx.config.profile];
@@ -636,11 +669,12 @@ export interface ProviderView {
   readonly keyMask: string;   // 密钥永不过线明文：面板只显示末四位
   readonly vision: boolean;
   readonly tools: boolean;    // 原生函数调用能力；false = 装配时套文本协议兜底
+  readonly cacheControl: boolean;  // Anthropic 显式缓存断点（D2）
 }
 
 export interface ConfigView {
   readonly providers: readonly ProviderView[];
-  readonly defaults: { maxTurns: number; temperature: number; topP: number; maxTokens: number; toolFreshTurns: number; toolTimeoutMs: number };
+  readonly defaults: { maxTurns: number; temperature: number; topP: number; maxTokens: number; toolFreshTurns: number; toolTimeoutMs: number; maxParallelTools: number };
   readonly crawl: { robots: string; cookiesPath: string; session: boolean };
   readonly network: { proxy: string };
   readonly trace: { autoTitle: boolean };
@@ -684,16 +718,18 @@ export async function configView(ctx: PanelContext): Promise<ConfigView> {
       ? rawProviders.map((p) => ({
         type: String(p['type'] ?? ''), baseUrl: String(p['baseUrl'] ?? ''), model: String(p['model'] ?? ''),
         keyMask: maskKey(typeof p['apiKey'] === 'string' ? p['apiKey'] : ''), vision: p['supportsVision'] === true,
-        tools: p['supportsTools'] !== false,
+        tools: p['supportsTools'] !== false, cacheControl: p['cacheControl'] === true,
       }))
       : ctx.config.llmProviders.map((p) => ({
-        type: p.type, baseUrl: p.baseUrl, model: p.model, keyMask: maskKey(p.apiKey), vision: p.supportsVision, tools: p.supportsTools,
+        type: p.type, baseUrl: p.baseUrl, model: p.model, keyMask: maskKey(p.apiKey), vision: p.supportsVision,
+        tools: p.supportsTools, cacheControl: p.cacheControl,
       })),
     defaults: {
       maxTurns: num(rd['maxTurns'], d.maxTurns), temperature: num(rd['temperature'], d.temperature),
       topP: num(rd['topP'], d.topP), maxTokens: num(rd['maxTokens'], d.maxTokens),
       toolFreshTurns: num(rd['toolFreshTurns'], d.toolFreshTurns),
       toolTimeoutMs: num(rd['toolTimeoutMs'], d.toolTimeoutMs),
+      maxParallelTools: num(rd['maxParallelTools'], d.maxParallelTools),
     },
     crawl: {
       robots: typeof rcr['robots'] === 'string' ? rcr['robots'] : ctx.config.crawlRobots,
@@ -751,6 +787,7 @@ const FIELD_RULES: Readonly<Record<string, Validator>> = {
   'defaults.maxTokens': int(1, 'maxTokens'),
   'defaults.toolFreshTurns': int(0, 'toolFreshTurns'),
   'defaults.toolTimeoutMs': int(0, 'toolTimeoutMs'),
+  'defaults.maxParallelTools': int(1, 'maxParallelTools'),
   'crawl.robots': oneOf('respect', 'ignore'),
   'crawl.cookiesPath': text(false, 'cookiesPath'),
   'crawl.session': bool,
@@ -881,4 +918,214 @@ export function applyLiveConfig(ctx: PanelContext, patched: readonly ConfigPatch
     ...(crawlCookiesPath !== undefined ? { crawlCookiesPath } : {}),
     ...(networkProxy !== undefined ? { networkProxy } : {}) };
   return { ...ctx, config, cache };
+}
+
+// —— 总览、导出、治理、能力（仪表盘与新增页面共用的数据出口）——
+
+/** 首页仪表盘的聚合口径：一次 listTraces(withRecords) 算完，不另起第二套统计。 */
+export interface OverviewStats {
+  readonly sessions: number;
+  readonly runs: number;
+  readonly turns: number;
+  readonly toolCalls: number;
+  readonly usage?: TokenUsage;
+  readonly artifacts: number;
+  readonly artifactBytes: number;
+  readonly cacheEntries: number;
+  readonly cacheBytes: number;
+  readonly recent: readonly SessionSummary[];
+}
+
+export async function overviewStats(ctx: PanelContext): Promise<OverviewStats> {
+  const entries = await listTraces(ctx.traceDir, { withRecords: true });
+  let runs = 0;
+  let turns = 0;
+  let toolCalls = 0;
+  let usage: TokenUsage | undefined;
+  const summaries: SessionSummary[] = [];
+  for (const entry of entries) {
+    const records = entry.records ?? [];
+    const rs = records.filter((r): r is TraceRunRecord => r.type === 'run');
+    let sessionUsage: TokenUsage | undefined;
+    let sessionTurns = 0;
+    let sessionCalls = 0;
+    let profile = '';
+    for (const run of rs) {
+      runs += 1;
+      sessionTurns += run.turns;
+      sessionCalls += run.toolCallsCount ?? 0;
+      profile = run.profileName;
+      if (run.usage !== undefined) {sessionUsage = mergeUsage(sessionUsage, run.usage);}
+    }
+    turns += sessionTurns;
+    toolCalls += sessionCalls;
+    if (sessionUsage !== undefined) {usage = mergeUsage(usage, sessionUsage);}
+    summaries.push({
+      sessionId: entry.sessionId, title: entry.title, profile,
+      status: rs.at(-1)?.finishReason ?? '', runs: rs.length, turns: sessionTurns, toolCalls: sessionCalls,
+      modifiedAt: entry.modifiedAt,
+      ...(sessionUsage !== undefined ? { usage: sessionUsage } : {}),
+      ...(entry.parentSession !== undefined ? { parentSession: entry.parentSession } : {}),
+    });
+  }
+  const listed = await readManifest(ctx.root);
+  let artifacts = 0;
+  let artifactBytes = 0;
+  for (const row of listed) {
+    const info = await stat(resolve(ctx.root, row.path)).catch(() => undefined);
+    if (info === undefined) {continue;}
+    artifacts += 1;
+    artifactBytes += info.size;
+  }
+  const cacheStats = await new ResponseCache(ctx.cache).stats();
+  return {
+    sessions: entries.length, runs, turns, toolCalls,
+    ...(usage !== undefined ? { usage } : {}),
+    artifacts, artifactBytes, cacheEntries: cacheStats.entries, cacheBytes: cacheStats.bytes,
+    recent: summaries.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt)).slice(0, 6),
+  };
+}
+
+/** 会话导出：从原始 trace 渲染成 Markdown，与页面呈现同语义，不把渲染后的 HTML 倒灌回文件。 */
+export async function sessionMarkdown(ctx: PanelContext, sessionId: string): Promise<string | undefined> {
+  const target = sessionTracePath(ctx, sessionId);
+  if (target === undefined) {return undefined;}
+  const records = await readTraceFile(target).catch(() => undefined);
+  if (records === undefined || records.length === 0) {return undefined;}
+  let title = sessionId;
+  for (const record of records) {if (record.type === 'meta') {title = record.title;}}
+  const lines: string[] = [`# ${title}`, '', `> 会话 ID：\`${sessionId}\`　·　由 dsh 导出`, ''];
+  let n = 0;
+  for (const record of records) {
+    if (record.type !== 'run') {continue;}
+    n += 1;
+    const when = record.startedAt.replace('T', ' ').slice(0, 16);
+    lines.push(`## 第 ${n} 轮 · ${when} · ${record.finishReason}`, '', `**提问**：${record.input}`, '');
+    for (const message of record.messages) {
+      if (message.role === 'user' || message.role === 'tool') {continue;}
+      const parts: string[] = [];
+      for (const part of message.content) {
+        if (part.type === 'text' && part.text.trim() !== '') {parts.push(extractText({ ...message, content: [part] }));}
+        else if (part.type === 'tool_calls') {
+          for (const call of part.toolCalls) {parts.push(`- 工具调用 \`${call.name}\` ${JSON.stringify(call.arguments)}`);}
+        }
+      }
+      if (parts.length > 0) {lines.push(...parts, '');}
+    }
+  }
+  return lines.join('\n');
+}
+
+/** 治理预览口径与 `dsh prune` 一致：过期按 mtime 整天算，keepDays=0 表示全清。 */
+export interface GovernanceItem { readonly id: string; readonly title: string; readonly ageDays: number; readonly bytes: number }
+export interface GovernancePreview {
+  readonly keepDays: number;
+  readonly expired: readonly GovernanceItem[];
+  readonly straySidecars: readonly { readonly path: string; readonly ageDays: number; readonly bytes: number }[];
+  readonly unlisted: readonly { readonly path: string; readonly bytes: number }[];
+  readonly ghosts: number;
+  readonly totalBytes: number;
+}
+const DAY_MS = 86_400_000;
+function ageDays(mtime: number, now: number): number {return Math.floor((now - mtime) / DAY_MS);}
+
+export async function governancePreview(ctx: PanelContext, keepDays = 30): Promise<GovernancePreview> {
+  const now = Date.now();
+  const entries = await listTraces(ctx.traceDir);
+  const expired: GovernanceItem[] = [];
+  for (const entry of entries) {
+    const info = await stat(entry.filePath).catch(() => undefined);
+    if (info === undefined) {continue;}
+    const age = ageDays(info.mtimeMs, now);
+    if (keepDays === 0 || age > keepDays) {expired.push({ id: entry.sessionId, title: entry.title, ageDays: age, bytes: info.size });}
+  }
+  const live = new Set(entries.map((e) => e.sessionId));
+  const straySidecars: Array<{ path: string; ageDays: number; bytes: number }> = [];
+  let names: string[] = [];
+  try {names = await readdir(join(ctx.traceDir, 'todo'));} catch {/* 无 todo 目录 = 无残留 */}
+  for (const name of names) {
+    if (!name.endsWith('.todo.json') || live.has(name.slice(0, -'.todo.json'.length))) {continue;}
+    const path = join(ctx.traceDir, 'todo', name);
+    const info = await stat(path).catch(() => undefined);
+    if (info === undefined) {continue;}
+    const age = ageDays(info.mtimeMs, now);
+    if (keepDays === 0 || age > keepDays) {straySidecars.push({ path, ageDays: age, bytes: info.size });}
+  }
+  const listed = await readManifest(ctx.root);
+  const listedPaths = new Set(listed.map((e) => e.path));
+  const unlisted: Array<{ path: string; bytes: number }> = [];
+  const outDir = join(ctx.root, 'output');
+  async function walk(dir: string): Promise<void> {
+    let children: string[] = [];
+    try {children = await readdir(dir);} catch {return;}
+    for (const name of children) {
+      const full = join(dir, name);
+      const info = await stat(full).catch(() => undefined);
+      if (info === undefined) {continue;}
+      if (info.isDirectory()) {await walk(full); continue;}
+      const rel = `output/${full.slice(outDir.length + 1)}`.replaceAll('\\', '/');
+      if (rel === 'output/manifest.jsonl' || listedPaths.has(rel)) {continue;}
+      unlisted.push({ path: rel, bytes: info.size });
+    }
+  }
+  await walk(outDir);
+  let ghosts = 0;
+  for (const entry of listed) {
+    if (await stat(resolve(ctx.root, entry.path)).then((s) => s.isFile()).catch(() => false) === false) {ghosts += 1;}
+  }
+  const totalBytes = expired.reduce((n, e) => n + e.bytes, 0)
+    + straySidecars.reduce((n, e) => n + e.bytes, 0)
+    + unlisted.reduce((n, e) => n + e.bytes, 0);
+  return { keepDays, expired, straySidecars, unlisted, ghosts, totalBytes };
+}
+
+/** 治理执行：只删会话记录/todo 侧车与未入账产物；幽灵行只报告，永不销账（同 CLI 纪律）。 */
+export async function applyGovernance(
+  ctx: PanelContext, preview: GovernancePreview, scope: 'traces' | 'orphans',
+): Promise<number> {
+  let removed = 0;
+  if (scope === 'traces') {
+    const recorder = new TraceRecorder({ outputDir: ctx.traceDir });
+    for (const item of preview.expired) {await recorder.removeTrace(item.id); removed += 1;}
+    for (const item of preview.straySidecars) {await rm(item.path, { force: true }); removed += 1;}
+  } else {
+    for (const item of preview.unlisted) {await rm(resolve(ctx.root, item.path), { force: true }); removed += 1;}
+  }
+  return removed;
+}
+
+/** 角色能力视图：系统提示词摘要 + 工具清单，让面板把项目能力展示完整。 */
+export interface ProfileView {
+  readonly name: string;
+  readonly summary: string;
+  readonly tools: readonly string[];
+  readonly maxTurns?: number;
+  readonly maxChars?: number;
+}
+export async function profilesView(ctx: PanelContext): Promise<readonly ProfileView[]> {
+  let names: string[] = [];
+  const dir = resolve(ctx.root, ctx.presetDir ?? 'profiles');
+  try {
+    names = (await readdir(dir))
+      .filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -'.json'.length)).sort();
+  } catch {return [];}
+  const out: ProfileView[] = [];
+  for (const name of names) {
+    let doc: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = parseJsonc(await readFile(join(dir, `${name}.json`), 'utf8'));
+      if (typeof parsed === 'object' && parsed !== null) {doc = parsed as Record<string, unknown>;}
+    } catch {continue;}
+    const tools = Array.isArray(doc['tools'])
+      ? doc['tools'].map((t) => typeof t === 'string' ? t : (typeof t === 'object' && t !== null && 'name' in t ? String((t as Record<string, unknown>)['name']) : '')).filter((t) => t !== '')
+      : [];
+    const prompt = typeof doc['systemPrompt'] === 'string' ? doc['systemPrompt'].replace(/\s+/g, ' ').trim() : '';
+    const context = typeof doc['context'] === 'object' && doc['context'] !== null ? doc['context'] as Record<string, unknown> : {};
+    out.push({
+      name, summary: prompt.slice(0, 180) + (prompt.length > 180 ? '…' : ''), tools,
+      ...(typeof doc['maxTurns'] === 'number' ? { maxTurns: doc['maxTurns'] } : {}),
+      ...(typeof context['maxChars'] === 'number' ? { maxChars: context['maxChars'] } : {}),
+    });
+  }
+  return out;
 }
