@@ -51,6 +51,8 @@ src/bench/                      evaluation adapter (Harness Bench): headless run
                                 export, output inventory, result-block emission
 src/app/                        runtime assembly, session naming, turn recording
 src/trace/                      append-only history writer and reader
+src/governance/                 batch cleanup: what counts as expired / stray / unlisted (audit)
+                                and how it is removed (apply); shared by the CLI and the panel
 src/observability/              offline context review: metrics over trace records, shared by
                                 `dsh trace review` and the panel timeline
 src/main.ts                     thin entry: parse, load config, dispatch
@@ -72,6 +74,9 @@ could bypass it.
 - `src/observability` reads recorded history and nothing else: no loop, no provider, no tool, no clock.
   Every presentation surface takes its labels and numbers from this one module instead of recomputing a
   percentage, because three readings of one log are three stories.
+- `src/governance/audit` decides what is stale and never deletes or prints; `src/governance/apply` deletes
+  and never decides. Deletion scope must not be re-derived in the CLI or the panel: it was written twice
+  once, drifted, and the drift made the panel's "clear everything" delete live sessions' todo sidecars.
 - Only `implementations/llm` may reference HTTP, credentials, or vendor payload shape. Failover may
   remember a failed backend for a short cooldown so the next turn does not burn a doomed request first;
   that state stays inside the router and never enters the bytes sent to a model. Model-list

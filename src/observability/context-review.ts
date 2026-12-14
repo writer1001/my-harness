@@ -16,11 +16,18 @@
  *   ——它属于重放时生成的窗口，不在 run.messages 里。
  * - records 是续跑时 readTraceFile 必须逐行解析的记录条数：D8 的 O(n) 读放大仪表，
  *   先测再建，不在没有证据时引入快照层。
+ * - dropped 是读取时被跳过的行数（由调用方从 reader 的计数传来，本模块不读盘）：
+ *   它把"续跑后对话变短"从无从察觉变成可报，与 records 同属审计面，不进 chars 口径。
  */
 import type { MessagePart, TokenUsage } from '../types/index.js';
 import type { TraceRecord } from '../trace/recorder.js';
 import { mergeUsage } from '../utils/usage.js';
 import { cacheHitText, formatCount, formatTokens } from '../utils/format.js';
+
+export interface DroppedLines {
+  readonly malformed: number;   // JSON 就读不出来（写了一半、被截断）
+  readonly invalid: number;     // 能读但不是合法记录（缺字段、类型未知）
+}
 
 export interface ContextReview {
   readonly records: number;         // trace 记录总条数（含 meta）
@@ -36,6 +43,8 @@ export interface ContextReview {
   readonly largestMessageChars: number;
   readonly usage?: TokenUsage;      // run + compact 用量合并
   readonly hitRate?: number;        // cachedTokens / promptTokens，缺席≠0
+  /** 被跳过的损坏行；全零时不填（缺席表示"没有损坏"，不是"没数"）。 */
+  readonly dropped?: DroppedLines;
 }
 
 /** 单个片段的字符数：图片引用不进文本口径，工具调用按参数序列化长度计。 */
@@ -50,8 +59,13 @@ function share(part: number, whole: number): number {
   return whole > 0 ? Math.min(1, part / whole) : 0;
 }
 
+/** 体检的可选补充信息：只有读盘方知道的计数，不改变其余口径的纯函数性质。 */
+export interface ReviewOptions {
+  readonly dropped?: DroppedLines;
+}
+
 /** 纯函数：一份日志进，一份指标出。不读盘、不写盘、不依赖时钟。 */
-export function reviewContext(records: readonly TraceRecord[]): ContextReview {
+export function reviewContext(records: readonly TraceRecord[], options: ReviewOptions = {}): ContextReview {
   let runs = 0;
   let compactions = 0;
   let folds = 0;
@@ -105,7 +119,12 @@ export function reviewContext(records: readonly TraceRecord[]): ContextReview {
     largestMessageChars,
     ...(usage !== undefined ? { usage } : {}),
     ...(hitRate !== undefined ? { hitRate } : {}),
+    ...(droppedTotal(options.dropped) > 0 ? { dropped: options.dropped } : {}),
   };
+}
+
+function droppedTotal(dropped: DroppedLines | undefined): number {
+  return dropped === undefined ? 0 : dropped.malformed + dropped.invalid;
 }
 
 function pct(ratio: number): string {
@@ -134,5 +153,11 @@ export function contextReviewRows(review: ContextReview): readonly (readonly [st
   const created = review.usage?.cacheCreationTokens;
   if (created !== undefined && created > 0) {rows.push(['缓存写入', `${formatTokens(created)} token`]);}
   rows.push(['续跑重放', `${formatCount(review.records)} 条记录需逐行解析`]);
+  // 损坏行只在真有的时候出现：常态下不占一行，免得把"没有损坏"读成"未统计"。
+  const dropped = review.dropped;
+  if (dropped !== undefined) {
+    rows.push(['损坏记录', `${formatCount(dropped.malformed + dropped.invalid)} 行被跳过`
+      + `（JSON 坏行 ${dropped.malformed} · 形状不合 ${dropped.invalid}）——续跑可能缺少这段历史`]);
+  }
   return rows;
 }

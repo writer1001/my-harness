@@ -11,11 +11,11 @@
 import type { CliParseResult } from './parse-args.js';
 import type { Message } from '../types/index.js';
 import type { TraceRecord } from '../trace/recorder.js';
-import { listTraces, readTraceFile, resolveTraceTarget, type TraceListEntry } from '../trace/reader.js';
+import { listTraces, readTraceRecords, resolveTraceTarget, type TraceListEntry } from '../trace/reader.js';
 import { TraceRecorder } from '../trace/recorder.js';
 import { displayWidth, padDisplay } from '../utils/display.js';
 import { cacheHitText, cacheWriteText } from '../utils/format.js';
-import { contextReviewRows, reviewContext } from '../observability/context-review.js';
+import { contextReviewRows, reviewContext, type ReviewOptions } from '../observability/context-review.js';
 import { renderMarkdown } from '../utils/markdown.js';
 import { cleanTitle, TITLE_MAX_WIDTH } from '../app/title.js';
 import { extractText } from '../core/agent-loop/index.js';
@@ -42,8 +42,9 @@ export async function runTraceCommand(parsed: TraceParse): Promise<void> {
       const hit = await locate(parsed.target, outputDir);
       if (hit === undefined) {return;}
       try {
-        const records = await readTraceFile(hit.filePath);
+        const { records, malformed, invalid } = await readTraceRecords(hit.filePath);
         writeAnswer(formatRecords(records));
+        reportDropped(malformed, invalid);
       } catch (error: unknown) {
         writeError(`读取 trace 失败：${error instanceof Error ? error.message : String(error)}`);
         process.exitCode = 1;
@@ -54,8 +55,8 @@ export async function runTraceCommand(parsed: TraceParse): Promise<void> {
       const hit = await locate(parsed.target, outputDir);
       if (hit === undefined) {return;}
       try {
-        const records = await readTraceFile(hit.filePath);
-        writeAnswer(formatContextReview(records));
+        const { records, malformed, invalid } = await readTraceRecords(hit.filePath);
+        writeAnswer(formatContextReview(records, { dropped: { malformed, invalid } }));
       } catch (error: unknown) {
         writeError(`读取 trace 失败：${error instanceof Error ? error.message : String(error)}`);
         process.exitCode = 1;
@@ -183,11 +184,21 @@ export function formatRecords(records: readonly TraceRecord[]): string {
  * 上下文体检的终端排版（导出供测试）：指标算法与口径住在 observability/context-review，
  * 这里只负责把标签列对齐，避免在 CLI 里另写一套百分比/短格式。
  */
-export function formatContextReview(records: readonly TraceRecord[]): string {
-  const rows = contextReviewRows(reviewContext(records));
+export function formatContextReview(records: readonly TraceRecord[], options: ReviewOptions = {}): string {
+  const rows = contextReviewRows(reviewContext(records, options));
   const width = rows.reduce((max, [label]) => Math.max(max, displayWidth(label)), 0);
   const body = rows.map(([label, value]) => `  ${padDisplay(label, width)}   ${value}`).join('\n');
   return `—— 上下文体检（离线，从 trace 记录计算）——\n${body}`;
+}
+
+/**
+ * 损坏行的诊断（走 stderr，不进正文）：`dsh trace show > out.md` 的重定向结果应当只是答案，
+ * 而"这段历史被跳过了一些行"是诊断信息，两者混在一起会让重定向产物掺进无关内容。
+ */
+function reportDropped(malformed: number, invalid: number): void {
+  const total = malformed + invalid;
+  if (total === 0) {return;}
+  writeError(`注意：本次读取跳过 ${total} 行（JSON 坏行 ${malformed} · 形状不合 ${invalid}），上述历史可能不完整。`);
 }
 
 function extractUserInput(messages: readonly Message[]): string {

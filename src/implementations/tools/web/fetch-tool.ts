@@ -31,8 +31,12 @@ export const fetchParameters = z.object({
   url: z.string().describe('待抓取的绝对 http(s) URL'),
   method: z.enum(['GET', 'HEAD']).describe('HTTP 方法；默认为 GET').optional(),
   headers: z.record(z.string(), z.string()).describe('额外的请求头，如 {"Accept": "text/html"}').optional(),
-  /** 最大读取字符数，超出截断并标注；0 表示不截断。默认 8 千。 */
-  max_chars: z.number().int().min(0).max(200_000).default(8_000).optional()
+  /**
+   * 最大读取字符数，超出截断并标注；0 表示不截断。默认 8 千，单次上界 3 万。
+   * 上界写在 schema（而非藏在运行时代码）是为了让边界出现在模型看得见的声明里；
+   * 也与 site-crawl 的单次注入总量上限同量，两个网页工具只有一个体积口径。
+   */
+  max_chars: z.number().int().min(0).max(30_000).default(8_000).optional()
     .describe('返回正文的最大字符数（默认 8000，0=不截断）；缓存里是全量，加大或翻页都不重发网络'),
   /** 读取窗口起点：跳过提取后正文的前 N 字符（翻页用）。只影响返回，不影响缓存内容（存全量）。 */
   offset: z.number().int().min(0).default(0).optional()

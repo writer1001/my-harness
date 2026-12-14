@@ -22,3 +22,7 @@ traces/
 docs/.my_view.txt
 
 harness-bench
+
+# 临时工作文件与评测交卷产物（运行期生成，不入库）
+.tmp-*
+hb-trace.jsonl

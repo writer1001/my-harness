@@ -15,7 +15,7 @@ index.ts   出口，只导出工具类与它们的参数类型；护栏必须按
 
 | 文件 | 工具 | 说明 |
 |---|---|---|
-| `web/fetch-tool.ts` | web-fetch | 取单个页面或接口，提正文；默认回 8000 字，find 定位命中窗口、offset 翻页，结果全量进缓存 |
+| `web/fetch-tool.ts` | web-fetch | 取单个页面或接口，提正文；默认回 8000 字、单次上界 3 万字（写在参数 schema 里），find 定位命中窗口、offset 翻页，结果全量进缓存 |
 | `web/render-tool.ts` | web-render | 无头浏览器渲染，取动态页正文、截图或钻进子框架；可注入登录态 |
 | `web/site-crawl-tool.ts` | site-crawl | 自建爬取循环，同域节流与三重限幅，逐页写缓存；match 只回命中行，单次注入总量有上限 |
 | `web/crawl-tool.ts` | web-crawl | 供应商侧整站遍历与正文提取，规则在云端执行 |

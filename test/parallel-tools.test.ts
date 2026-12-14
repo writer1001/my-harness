@@ -16,8 +16,10 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => {setTimeout(r, m
 
 let executionOrder: string[] = [];
 
-/** 观察同时在飞的调用数：给 delayTool 传进去即可测并发上限。 */
-interface Tracker { active: number; peak: number }
+/** 观察同时在飞的调用数与实测时长：给 delayTool 传进去即可测并发上限。
+ * durations 记录每个调用**自己观察到的**耗时，用来把墙钟门槛归一到同一轮的实际时钟拖延——
+ * 写在满负载下会抖（见下方两个时间断言的注释）。 */
+interface Tracker { active: number; peak: number; durations: number[] }
 
 /** 造一个延迟工具；只在显式给出 concurrency 时才落该字段（遵守 exactOptionalPropertyTypes）。 */
 function delayTool(name: string, delayMs: number, concurrency?: ToolConcurrency, tracker?: Tracker): Tool {
@@ -34,8 +36,12 @@ function delayTool(name: string, delayMs: number, concurrency?: ToolConcurrency,
         tracker.active += 1;
         tracker.peak = Math.max(tracker.peak, tracker.active);
       }
+      const began = Date.now();
       await sleep(delayMs);
-      if (tracker !== undefined) {tracker.active -= 1;}
+      if (tracker !== undefined) {
+        tracker.active -= 1;
+        tracker.durations.push(Date.now() - began);
+      }
       executionOrder.push(text);
       return { ok: true, data: text };
     },
@@ -83,9 +89,10 @@ describe('工具并行执行（D3）', () => {
     if (second?.type === 'tool_result') {expect(second.content).toBe('真实产出');}
   });
 
-  it('相邻 parallel 调用真并发：耗时约为单个而非累加', async () => {
+  it('相邻 parallel 调用真并发：墙钟小于各发实测耗时之和', async () => {
     executionOrder = [];
     const delay = 150;
+    const tracker: Tracker = { active: 0, peak: 0, durations: [] };
     const provider = new ScriptedLLMProvider('mock', [
       buildAssistantMessage('', [
         buildToolCall('a', { text: 'A' }),
@@ -94,13 +101,18 @@ describe('工具并行执行（D3）', () => {
       ]),
       buildAssistantMessage('完成'),
     ]);
-    const tools = [delayTool('a', delay, 'parallel'), delayTool('b', delay, 'parallel'), delayTool('c', delay, 'parallel')];
+    const tools = [delayTool('a', delay, 'parallel', tracker), delayTool('b', delay, 'parallel', tracker), delayTool('c', delay, 'parallel', tracker)];
     const agent = new AgentLoop({ llm: provider, session: new Session(), tools, maxTurns: 5 });
     const start = Date.now();
     await agent.run('做');
     const elapsed = Date.now() - start;
-    // 三个各 150ms：串行≈450ms+，并发≈150ms+。给足抖动余量仍应远小于串行。
-    expect(elapsed).toBeLessThan(delay * 2);
+    // 时间断言不拿标称 150ms 做算尺：73 个测试文件并行时定时器会被饿死，标称值与实际值
+    // 不成比例，阈值就成了噪声放大器。改用**同一轮里实测到的各发耗时**做分母：
+    // 串行时墙钟≈总和（比值→1），并发时≈最慢一发（比值→ 1/n）；阈值 0.8 两边都错不开。
+    const sum = tracker.durations.reduce((a, b) => a + b, 0);
+    expect(tracker.peak).toBe(3);
+    expect(sum).toBeGreaterThan(0);
+    expect(elapsed).toBeLessThan(sum * 0.8);
     expect(executionOrder).toHaveLength(3);
   });
 
@@ -154,9 +166,9 @@ describe('工具并行执行（D3）', () => {
     expect(executionOrder).toEqual(['A', 'B']); // 即便 B 更快，也必须 A 先完成
   });
 
-  it('并发上限分批执行：峰值不超过 cap，结果仍按索引写回', async () => {
+  it('并发上限分批执行：峰值不超过 cap，分批快于串行，结果仍按索引写回', async () => {
     executionOrder = [];
-    const tracker: Tracker = { active: 0, peak: 0 };
+    const tracker: Tracker = { active: 0, peak: 0, durations: [] };
     const calls = ['a', 'b', 'c', 'd', 'e'].map((name) => buildToolCall(name, { text: name.toUpperCase() }));
     const session = new Session();
     const agent = new AgentLoop({
@@ -169,13 +181,15 @@ describe('工具并行执行（D3）', () => {
     const start = Date.now();
     await agent.run('做');
     const elapsed = Date.now() - start;
+    const sum = tracker.durations.reduce((a, b) => a + b, 0);
     expect(tracker.peak).toBe(2);            // 同时在飞最多 2 个
-    expect(elapsed).toBeLessThan(40 * 5);   // 分批仍快于全串行
+    // 同上：阈值跟着实测时长走。5 个分 3 批≈0.6×总和，串行=1×总和。
+    expect(elapsed).toBeLessThan(sum * 0.8);
     expect(textParts(session)).toEqual(['A', 'B', 'C', 'D', 'E']); // 分批不改重放顺序
   });
 
   it('缺省上限为 8；cap=1 时 parallel 声明退化为逐个执行', async () => {
-    const many: Tracker = { active: 0, peak: 0 };
+    const many: Tracker = { active: 0, peak: 0, durations: [] };
     const nine = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'];
     const agent = new AgentLoop({
       llm: new ScriptedLLMProvider('mock', [
@@ -190,7 +204,7 @@ describe('工具并行执行（D3）', () => {
     expect(many.peak).toBe(8);
 
     executionOrder = [];
-    const one: Tracker = { active: 0, peak: 0 };
+    const one: Tracker = { active: 0, peak: 0, durations: [] };
     const serial = new AgentLoop({
       llm: new ScriptedLLMProvider('mock', [
         buildAssistantMessage('', ['a', 'b', 'c'].map((n) => buildToolCall(n, { text: n }))),

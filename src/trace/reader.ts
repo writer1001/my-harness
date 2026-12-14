@@ -15,6 +15,11 @@ export interface TraceListEntry {
   /** 子代理会话的父 id（非子会话为 undefined）：列表据此标记，并提醒删除不影响父会话。 */
   readonly parentSession?: string;
   /**
+   * 本次读取被跳过而不入历史的行数（仅在 > 0 时出现）。
+   * 它是"续跑后对话变短"的唯一客观线索，不报出来就只能猜。
+   */
+  readonly droppedLines?: number;
+  /**
    * 仅 `listTraces(..., { withRecords: true })` 时带着本文件的已解析记录。
    * 让需要 run 元数据的消费者（面板首屏）复用同一次读与解析，不必再 `readTraceFile` 一遍；
    * 不是缓存、不是索引——条目只活在这一次调用的返回值里，下个请求照旧全量重读。
@@ -26,16 +31,38 @@ export interface ListTracesOptions {
   readonly withRecords?: boolean;
 }
 
-/** 读 trace 文件；每行经 Zod 收窄成 meta/run/compact（坏行跳过，形状不符即弃）。 */
-export async function readTraceFile(path: string): Promise<readonly TraceRecord[]> {
+export interface TraceReadResult {
+  readonly records: readonly TraceRecord[];
+  /** JSON 本身就坏的行数（写了一半、被截断）。 */
+  readonly malformed: number;
+  /** 能解析但不是合法记录的行数（缺 type、类型未知、必填字段不全）。 */
+  readonly invalid: number;
+}
+
+/**
+ * 读 trace 文件并**报告丢弃了多少行**。
+ *
+ * 坏行照旧跳过（一行坏不该毒掉整份历史），但从此前无处得知：静默丢弃等于
+ * "历史局部损坏"永远无人知晓——续跑会莫名其妙地少一段对话，而现场看上去完全正常。
+ * 这里把计数交出去，由呈现层（终端体检表、面板）说给用户，reader 自己不写 stdout。
+ */
+export async function readTraceRecords(path: string): Promise<TraceReadResult> {
   const raw = await readFile(path, 'utf8');
   const records: TraceRecord[] = [];
+  let malformed = 0;
+  let invalid = 0;
   for (const line of raw.split('\n')) {
     if (line.trim() === '') {continue;}
     const parsed = parseTraceLine(line);
-    if (parsed !== undefined) {records.push(parsed);}
+    if (parsed.kind === 'ok') {records.push(parsed.record); continue;}
+    if (parsed.kind === 'malformed') {malformed += 1;} else {invalid += 1;}
   }
-  return records;
+  return { records, malformed, invalid };
+}
+
+/** 只要记录、不关心损坏计数的调用方用的简写。 */
+export async function readTraceFile(path: string): Promise<readonly TraceRecord[]> {
+  return (await readTraceRecords(path)).records;
 }
 
 export async function listTraces(outputDir = 'traces', options: ListTracesOptions = {}): Promise<readonly TraceListEntry[]> {
@@ -49,8 +76,13 @@ export async function listTraces(outputDir = 'traces', options: ListTracesOption
     if (!name.endsWith('.jsonl')) {continue;}
     const filePath = resolve(dir, name);
     try {
-      const records = await readTraceFile(filePath);
-      if (records.length === 0) {continue;}
+      const { records, malformed, invalid } = await readTraceRecords(filePath);
+      const dropped = malformed + invalid;
+      if (records.length === 0) {
+        // 整份日志都不可用时仍不进列表（无历史可续），但要说出来：否则"会话凭空消失"与"从没见过"同形。
+        if (dropped > 0) {diag('trace', `${name} 的 ${dropped} 行全部解析失败（坏行 ${malformed} · 形状不合 ${invalid}）`);}
+        continue;
+      }
       const userMessages = records.reduce(
         (count, r) => (r.type === 'run' ? count + r.messages.filter((m) => m.role === 'user').length : count),
         0,
@@ -65,6 +97,7 @@ export async function listTraces(outputDir = 'traces', options: ListTracesOption
         userMessages,
         modifiedAt: info.mtime.toISOString(),
         ...(parent !== undefined ? { parentSession: parent } : {}),
+        ...(dropped > 0 ? { droppedLines: dropped } : {}),
         ...(options.withRecords ? { records } : {}),
       });
     } catch (error: unknown) {
@@ -186,32 +219,33 @@ export async function readTodos(outputDir: string, sessionId: string): Promise<r
 }
 
 /**
- * 单行 → TraceRecord：以 type 判别字段收窄。缺 type 或类型未知即视为不可用（返回 undefined 跳过），
- * 字段不全的记录同样丢弃——宁缺勿错，坏行不该污染整份历史（旧版本回填逻辑已移除，不向后兼容）。
+ * 单行 → 解析结果：`ok` 带记录，`malformed` 指 JSON 都读不出来，`invalid` 指能读但不是合法记录。
+ * 后两者都跳过——宁缺勿错，坏行不该污染整份历史（旧版本回填逻辑已移除，不向后兼容）。
+ * 区分两类是为了让体检表说清"写坏了"与"版本不兼容"：处置手段完全不同。
  */
-function parseTraceLine(line: string): TraceRecord | undefined {
+type LineParse
+  = { readonly kind: 'ok'; readonly record: TraceRecord }
+  | { readonly kind: 'malformed' }
+  | { readonly kind: 'invalid' };
+
+function parseTraceLine(line: string): LineParse {
   let raw: unknown;
   try {
     raw = JSON.parse(line);
   } catch {
-    return undefined; // 写了一半的坏行
+    return { kind: 'malformed' }; // 写了一半的坏行
   }
-  if (typeof raw !== 'object' || raw === null || !('type' in raw)) {return undefined;}
+  if (typeof raw !== 'object' || raw === null || !('type' in raw)) {return { kind: 'invalid' };}
   const record = raw as Record<string, unknown>;
+  const shape = (ok: boolean, out: TraceRecord): LineParse => (ok ? { kind: 'ok', record: out } : { kind: 'invalid' });
   switch (record['type']) {
     case 'meta':
-      return typeof record['title'] === 'string' && typeof record['sessionId'] === 'string'
-        ? record as unknown as TraceMetaRecord
-        : undefined;
+      return shape(typeof record['title'] === 'string' && typeof record['sessionId'] === 'string', record as unknown as TraceRecord);
     case 'run':
-      return Array.isArray(record['messages']) && typeof record['sessionId'] === 'string'
-        ? record as unknown as TraceRunRecord
-        : undefined;
+      return shape(Array.isArray(record['messages']) && typeof record['sessionId'] === 'string', record as unknown as TraceRecord);
     case 'compact':
-      return typeof record['summary'] === 'string' && typeof record['keepRecent'] === 'number'
-        ? record as unknown as TraceCompactRecord
-        : undefined;
+      return shape(typeof record['summary'] === 'string' && typeof record['keepRecent'] === 'number', record as unknown as TraceRecord);
     default:
-      return undefined;
+      return { kind: 'invalid' };
   }
 }

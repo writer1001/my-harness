@@ -20,12 +20,14 @@ import { ResponseCache } from '../implementations/cache/index.js';
 import { DocumentReadTool } from '../implementations/tools/fs/document-read-tool.js';
 import { withinRoot } from '../implementations/tools/support/path-safety.js';
 import { readManifest, type ManifestEntry } from '../implementations/tools/support/manifest.js';
-import { latestTitle, listTraces, readTraceFile, readTodos, resolveTracePath } from '../trace/reader.js';
+import { latestTitle, listTraces, readTraceFile, readTraceRecords, readTodos, resolveTracePath, type TraceReadResult } from '../trace/reader.js';
 import { TraceRecorder, type TraceRunRecord } from '../trace/recorder.js';
 import { cleanTitle, TITLE_MAX_WIDTH } from '../app/title.js';
 import { extractText } from '../core/agent-loop/index.js';
 import { mergeUsage } from '../utils/usage.js';
 import { reviewContext, type ContextReview } from '../observability/context-review.js';
+import { auditArtifacts, auditTraces, DEFAULT_KEEP_DAYS, type ExpiredSession, type StraySidecar, type UnlistedArtifact } from '../governance/audit.js';
+import { applyArtifactAudit, applyTraceAudit } from '../governance/apply.js';
 import { displayWidth } from '../utils/display.js';
 import { renderMarkdown } from './sanitize.js';
 import type { CacheConfig, LLMProvider, Message, TokenUsage } from '../types/index.js';
@@ -173,8 +175,9 @@ export interface Timeline {
 
 /** 会话时间线：文件不存在返回 null。assistant 的调用与其 tool 结果合成"药丸"挂在调用下。 */
 export async function timeline(ctx: PanelContext, sessionId: string): Promise<Timeline | null> {
-  const records = await readTraceFileSafe(ctx, sessionId);
-  if (records === null) {return null;}
+  const read = await readTraceFileSafe(ctx, sessionId);
+  if (read === null) {return null;}
+  const records = read.records;
   // 标题规则（最后一条 meta 生效）住在 trace/reader，面板不再重述一遍
   const title = latestTitle(records) ?? sessionId;
   const items: TimelineItem[] = [];
@@ -228,7 +231,7 @@ export async function timeline(ctx: PanelContext, sessionId: string): Promise<Ti
       }
     }
   }
-  return { sessionId, title, items, review: reviewContext(records) };
+  return { sessionId, title, items, review: reviewContext(records, { dropped: { malformed: read.malformed, invalid: read.invalid } }) };
 }
 
 /**
@@ -247,11 +250,11 @@ function sessionTracePath(ctx: PanelContext, sessionId: string): string | undefi
   return target.startsWith(`${resolve(ctx.traceDir)}${sep}`) ? target : undefined;
 }
 
-async function readTraceFileSafe(ctx: PanelContext, sessionId: string) {
+async function readTraceFileSafe(ctx: PanelContext, sessionId: string): Promise<TraceReadResult | null> {
   const target = sessionTracePath(ctx, sessionId);
   if (target === undefined) {return null;}
   try {
-    return await readTraceFile(target);
+    return await readTraceRecords(target);
   } catch {
     return null;
   }
@@ -261,8 +264,9 @@ async function readTraceFileSafe(ctx: PanelContext, sessionId: string) {
 export async function messageSegment(
   ctx: PanelContext, sessionId: string, index: number, head: number,
 ): Promise<{ text: string; total: number; truncated: boolean; role: string } | null> {
-  const records = await readTraceFileSafe(ctx, sessionId);
-  if (records === null) {return null;}
+  const read = await readTraceFileSafe(ctx, sessionId);
+  if (read === null) {return null;}
+  const records = read.records;
   let cursor = 0;
   for (const record of records) {
     if (record.type !== 'run') {continue;}
@@ -578,8 +582,8 @@ export async function todoRows(ctx: PanelContext): Promise<readonly TodoRow[]> {
     const sessionId = name.slice(0, -('.todo.json'.length));
     const todos = await readTodos(ctx.traceDir, sessionId) ?? [];
     if (todos.length === 0) {continue;} // 不变式：空清单不落盘；历史残留的 `[]` 文件直接跳过
-    const records = await readTraceFileSafe(ctx, sessionId);
-    out.push({ sessionId, title: latestTitle(records ?? []) ?? sessionId, todos });
+    const read = await readTraceFileSafe(ctx, sessionId);
+    out.push({ sessionId, title: latestTitle(read?.records ?? []) ?? sessionId, todos });
   }
   return out;
 }
@@ -1016,82 +1020,43 @@ export async function sessionMarkdown(ctx: PanelContext, sessionId: string): Pro
   return lines.join('\n');
 }
 
-/** 治理预览口径与 `dsh prune` 一致：过期按 mtime 整天算，keepDays=0 表示全清。 */
-export interface GovernanceItem { readonly id: string; readonly title: string; readonly ageDays: number; readonly bytes: number }
+/**
+ * 治理页：判定住在 governance/audit.ts，删除住在 governance/apply.ts，
+ * 与 `dsh prune` 共用同一份实现——面板只做呈现。
+ *
+ * 这里曾有第二份独立实现，其中侧车名切片写成 `slice(0, -'.todo.json.length')`
+ * （`.length` 误入引号，求值成 NaN），使"在册会话"判定恒假，`0=全清` 会删掉
+ * 正在使用的会话清单。教训：删除范围规则重复一遍，就给了它漂移的机会。
+ */
 export interface GovernancePreview {
   readonly keepDays: number;
-  readonly expired: readonly GovernanceItem[];
-  readonly straySidecars: readonly { readonly path: string; readonly ageDays: number; readonly bytes: number }[];
-  readonly unlisted: readonly { readonly path: string; readonly bytes: number }[];
+  readonly expired: readonly ExpiredSession[];
+  readonly straySidecars: readonly StraySidecar[];
+  readonly unlisted: readonly UnlistedArtifact[];
   readonly ghosts: number;
   readonly totalBytes: number;
 }
-const DAY_MS = 86_400_000;
-function ageDays(mtime: number, now: number): number {return Math.floor((now - mtime) / DAY_MS);}
 
-export async function governancePreview(ctx: PanelContext, keepDays = 30): Promise<GovernancePreview> {
-  const now = Date.now();
-  const entries = await listTraces(ctx.traceDir);
-  const expired: GovernanceItem[] = [];
-  for (const entry of entries) {
-    const info = await stat(entry.filePath).catch(() => undefined);
-    if (info === undefined) {continue;}
-    const age = ageDays(info.mtimeMs, now);
-    if (keepDays === 0 || age > keepDays) {expired.push({ id: entry.sessionId, title: entry.title, ageDays: age, bytes: info.size });}
-  }
-  const live = new Set(entries.map((e) => e.sessionId));
-  const straySidecars: Array<{ path: string; ageDays: number; bytes: number }> = [];
-  let names: string[] = [];
-  try {names = await readdir(join(ctx.traceDir, 'todo'));} catch {/* 无 todo 目录 = 无残留 */}
-  for (const name of names) {
-    if (!name.endsWith('.todo.json') || live.has(name.slice(0, -'.todo.json'.length))) {continue;}
-    const path = join(ctx.traceDir, 'todo', name);
-    const info = await stat(path).catch(() => undefined);
-    if (info === undefined) {continue;}
-    const age = ageDays(info.mtimeMs, now);
-    if (keepDays === 0 || age > keepDays) {straySidecars.push({ path, ageDays: age, bytes: info.size });}
-  }
-  const listed = await readManifest(ctx.root);
-  const listedPaths = new Set(listed.map((e) => e.path));
-  const unlisted: Array<{ path: string; bytes: number }> = [];
-  const outDir = join(ctx.root, 'output');
-  async function walk(dir: string): Promise<void> {
-    let children: string[] = [];
-    try {children = await readdir(dir);} catch {return;}
-    for (const name of children) {
-      const full = join(dir, name);
-      const info = await stat(full).catch(() => undefined);
-      if (info === undefined) {continue;}
-      if (info.isDirectory()) {await walk(full); continue;}
-      const rel = `output/${full.slice(outDir.length + 1)}`.replaceAll('\\', '/');
-      if (rel === 'output/manifest.jsonl' || listedPaths.has(rel)) {continue;}
-      unlisted.push({ path: rel, bytes: info.size });
-    }
-  }
-  await walk(outDir);
-  let ghosts = 0;
-  for (const entry of listed) {
-    if (await stat(resolve(ctx.root, entry.path)).then((s) => s.isFile()).catch(() => false) === false) {ghosts += 1;}
-  }
-  const totalBytes = expired.reduce((n, e) => n + e.bytes, 0)
-    + straySidecars.reduce((n, e) => n + e.bytes, 0)
-    + unlisted.reduce((n, e) => n + e.bytes, 0);
-  return { keepDays, expired, straySidecars, unlisted, ghosts, totalBytes };
+export async function governancePreview(ctx: PanelContext, keepDays = DEFAULT_KEEP_DAYS): Promise<GovernancePreview> {
+  const traces = await auditTraces(ctx.traceDir, keepDays, Date.now());
+  const artifacts = await auditArtifacts(ctx.root);
+  return {
+    keepDays,
+    expired: traces.expired,
+    straySidecars: traces.straySidecars,
+    unlisted: artifacts.unlisted,
+    ghosts: artifacts.ghosts,
+    totalBytes: traces.bytes + artifacts.bytes,
+  };
 }
 
 /** 治理执行：只删会话记录/todo 侧车与未入账产物；幽灵行只报告，永不销账（同 CLI 纪律）。 */
 export async function applyGovernance(
   ctx: PanelContext, preview: GovernancePreview, scope: 'traces' | 'orphans',
 ): Promise<number> {
-  let removed = 0;
-  if (scope === 'traces') {
-    const recorder = new TraceRecorder({ outputDir: ctx.traceDir });
-    for (const item of preview.expired) {await recorder.removeTrace(item.id); removed += 1;}
-    for (const item of preview.straySidecars) {await rm(item.path, { force: true }); removed += 1;}
-  } else {
-    for (const item of preview.unlisted) {await rm(resolve(ctx.root, item.path), { force: true }); removed += 1;}
-  }
-  return removed;
+  return scope === 'traces'
+    ? await applyTraceAudit(ctx.traceDir, preview)
+    : await applyArtifactAudit(ctx.root, preview);
 }
 
 /** 角色能力视图：系统提示词摘要 + 工具清单，让面板把项目能力展示完整。 */
