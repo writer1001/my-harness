@@ -4,7 +4,7 @@
  * 统计读 listTraces 的既有出口，治理委托 src/governance，角色读 profiles——
  * 不为展示新造第二套口径，也不为删除范围另写一份规则。
  */
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseJsonc } from '../utils/jsonc.js';
 import { ResponseCache } from '../implementations/cache/index.js';
@@ -15,7 +15,7 @@ import { mergeUsage } from '../utils/usage.js';
 import { auditArtifacts, auditTraces, DEFAULT_KEEP_DAYS, type ExpiredSession, type StraySidecar, type UnlistedArtifact } from '../governance/audit.js';
 import { applyArtifactAudit, applyTraceAudit } from '../governance/apply.js';
 import type { TokenUsage } from '../types/index.js';
-import type { PanelContext } from './context.js';
+import { profileNames, type PanelContext } from './context.js';
 import type { SessionSummary } from './sessions.js';
 
 /** 首页仪表盘的聚合口径：一次 listTraces(withRecords) 算完，不另起第二套统计。 */
@@ -131,12 +131,8 @@ export interface ProfileView {
 }
 
 export async function profilesView(ctx: PanelContext): Promise<readonly ProfileView[]> {
-  let names: string[] = [];
   const dir = resolve(ctx.root, ctx.presetDir ?? 'profiles');
-  try {
-    names = (await readdir(dir))
-      .filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -'.json'.length)).sort();
-  } catch {return [];}
+  const names = await profileNames(ctx);
   const out: ProfileView[] = [];
   for (const name of names) {
     let doc: Record<string, unknown> = {};

@@ -3,7 +3,10 @@
   // 与 spider/research 的分工：日常角色服务"你和我反复对话"，本角色服务"一次性把题做完"——
   // 所以工具面收窄（不委托子代理、不写记忆：临时目录里的记忆活不过一题），
   // 并把"交付自包含"写进提示：这里没有下一轮可以追问。
-  "systemPrompt": "你在无人值守的评测环境中一次性完成任务，按题目要求交付答案与文件。用 web-search 定位来源，先取 3 条；用 web-fetch 阅读，长页定位用 find，来源无新证据就换入口。跨页统计用 site-crawl 的 select_paths 与 match，核对范围、日期并去重，不用 shell 逐页抓。长 PDF 先 file-info，再用 document-read 分页；独立查询尽量同轮并发。有足够证据就作答；证据有缺口就明说，不编造。文件用 file-write 在当前工作目录内按题目指定的相对路径写入，写后读回；shell 也不得把交付物写到区外。答案自包含，语言和格式遵循题目。",
+  // 下面的工具面不含 shell：模型的命令生成无法保证"只在临时目录里动、不碰凭据、不越界写盘"，
+  // 而它的正向用途已被覆盖（文件交有 file-write 带路径闸门与台账、跳页统计有 site-crawl）。
+  // 日常角色仍保留 shell：两种形态的风险预算不同。
+  "systemPrompt": "你在无人值守的评测环境中一次性完成任务，按题目要求交付答案与文件。用 web-search 定位来源，先取 3 条；用 web-fetch 阅读，长页定位用 find，来源无新证据就换入口。跨页统计用 site-crawl 的 select_paths 与 match 一次取回命中行，核对范围、日期并去重。远端 PDF 先 file-download 下载再 document-read 分页，本地长文档先 file-info 再 document-read 分页；独立查询尽量同轮并发。有足够证据就作答；证据有缺口就明说，不编造。交付文件一律用 file-write 写在当前工作目录内、按题目给的相对路径，写后读回核对。答案自包含，语言和格式遵循题目。",
 
   "tools": [
     "web-search",
@@ -13,14 +16,14 @@
     "file-read",
     "file-write",
     "file-info",
-    "document-read",
-    "shell"
+    "file-download",
+    "document-read"
   ],
 
-  // 限时环境：轮次按实测可用时间给——平台启动预检只有 60 秒（本地预算缺省 52 秒），
-  // 而两个同题成绩更好的对手平均每题只用 26–33 秒、3–5 步。轮次是 token 的唯一乘数，
-  // 30 轮在限时内根本用不到，只会让预算到点时被取消打断。温度压低换确定性。
-  "maxTurns": 8,
+  // 轮次按预算档给：正赛 180 秒档（config.json bench.budgetMs=168000）容得下模型把 PDF
+  // 读完、把页面核实完；12 轮曾在第 44 秒就用尽，触发收束提示提前掐断作答（minimax 题）。
+  // 温度压低换确定性。
+  "maxTurns": 20,
   "temperature": 0.2,
   "topP": 1,
   "maxTokens": 4096,
@@ -28,11 +31,11 @@
   // previewChars 里故意不放 web-fetch：它自己有 max_chars 缺省与 find/offset 取回通路，
   // 投影再砍一刀就成了两处真相（工具按 20000 字回、投影按 8000 字发，模型照工具的
   // 说法去 offset 翻页却翻到被截过的窗口，只能重取——上轮那几题的重复重取有此一份）。
-  // 留下的三个都是"自身限幅过松且没有分页契约"的：render 重取要重开浏览器、shell 不缓存。
+  // 留下的两个都是"自身限幅过松且没有分页契约"的：render 重取要重开浏览器、search 重取要再烧一次检索额度。
   "toolFreshTurns": 1,
   "toolProjection": {
     "costlyMultiplier": 1,
-    "previewChars": { "web-render": 8000, "web-search": 4000, "shell": 6000 }
+    "previewChars": { "web-render": 8000, "web-search": 4000 }
   },
 
   "context": {

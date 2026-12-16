@@ -1,13 +1,14 @@
 /**
  * context.ts —— 面板的访问上下文与会话定位
  *
- * 面板所有数据出口都从这里取两样东西：PanelContext（trace 目录、白名单根、装配素材）
- * 与"会话 id → 轨迹文件路径"的定位闸门。
+ * 面板所有数据出口都从这里取三样东西：PanelContext（trace 目录、白名单根、装配素材）、
+ * "会话 id → 轨迹文件路径"的定位闸门，以及 profiles 目录的角色名单。
  *
  * 闸门为什么在这一层：面板的 id 来自 URL 段，解码后带 `..%2f` 就能越出 traceDir 读写任意
  * `.jsonl`。收口放在不可信入口，而不是改 `resolveTracePath`——那个函数同时服务命令行的
  * 按文件定位（`dsh trace show traces/x.jsonl`），路径形态在那里是合法用法。
  */
+import { readdir } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { type ResolvedConfig } from '../config/loader.js';
 import { readTraceRecords, resolveTracePath, type TraceReadResult } from '../trace/reader.js';
@@ -47,5 +48,21 @@ export async function readTraceFileSafe(ctx: PanelContext, sessionId: string): P
     return await readTraceRecords(target);
   } catch {
     return null;
+  }
+}
+
+/**
+ * profiles 目录里的角色名（去 .json、排序）：新会话下拉与能力页共用这一段枚举，
+ * 免得两处各写一遍 readdir/filter/sort 后悄悄分叉。回退口径留给调用方——
+ * 下拉页有 config.profile 可退，能力页没有就退空，枚举本身不夹带取舍。
+ */
+export async function profileNames(ctx: PanelContext, fallback: readonly string[] = []): Promise<readonly string[]> {
+  // resolve 而非 join：presetDir 允许绝对路径，join 会把 /abs 拼到 root 之后，
+  // 静默落回 fallback 反而掩盖真正的配置错误。
+  try {
+    return (await readdir(resolve(ctx.root, ctx.presetDir ?? 'profiles')))
+      .filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -'.json'.length)).sort();
+  } catch {
+    return [...fallback];
   }
 }

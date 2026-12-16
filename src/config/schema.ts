@@ -65,6 +65,10 @@ export const userConfigSchema = z.object({
   }),
   search: z.object({
     apiKey: z.string().min(1).describe('检索 API Key（Tavily；免费额度见 tavily.com）'),
+    // 可选的第二家：填了就按 order 排到前面，没填等于不存在（不建该后端）。
+    serperKey: z.string().min(1).optional().describe('Serper 检索 Key（可选；google.serper.dev 免费额度）'),
+    order: z.array(z.enum(['serper', 'tavily', 'duckduckgo'])).min(1).optional()
+      .describe('检索后端优先级，缺省 serper→tavily→duckduckgo；前一家失败或 0 条才换下一家'),
   }),
   /** 爬取行为（可整块省略，省略时按 respect 处理） */
   crawl: z.object({

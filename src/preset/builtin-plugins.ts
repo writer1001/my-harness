@@ -12,6 +12,7 @@ import type { PluginServices } from '../plugin/sdk.js';
 import { ResponseCache } from '../implementations/cache/index.js';
 import { MemoryStore } from '../implementations/memory/store.js';
 import { proxyActiveFromEnv } from '../utils/net-error.js';
+import { diag } from '../utils/logger.js';
 import { SiteSession } from '../implementations/tools/support/site-session.js';
 import {
   createSearchProvider,
@@ -86,7 +87,13 @@ const webPlugin: ToolPlugin<MountContext> = {
       registry.register('web-search', (config) => {
         const cache = ResponseCache.fromConfig(config.cache);
         return new SearchTool({
-          provider: createSearchProvider({ apiKey: config.searchApiKey }),
+          // 兜底链的降级事实进 stderr：模型只看到结果，人看得到"这次是哪家答的、为什么换"。
+          provider: createSearchProvider({
+            apiKey: config.searchApiKey,
+            ...(config.searchSerperKey !== undefined ? { serperKey: config.searchSerperKey } : {}),
+            order: config.searchOrder,
+            onFallback: (text) => {diag('search', text);},
+          }),
           ...(cache !== undefined ? { cache } : {}),
         });
       }),

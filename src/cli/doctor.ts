@@ -21,7 +21,8 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { RETENTION } from '../core/agent-loop/fold.js';
 import { probeModels, type ModelProbeResult } from '../implementations/llm/index.js';
-import { probeProxyEndpoint } from '../bench/proxy.js';
+import { probeProxyEndpoint, runtimeProxySupported, selectProxySource } from '../bench/proxy.js';
+import { PREFERRED_BENCH_MODEL, preferPlatformModel } from '../bench/model.js';
 import { ResponseCache } from '../implementations/cache/index.js';
 import { auditArtifacts } from '../governance/audit.js';
 import { listTraces } from '../trace/reader.js';
@@ -57,6 +58,8 @@ export interface DoctorDeps {
   readonly probe?: (options: { readonly baseUrl: string; readonly apiKey: string }) => Promise<ModelProbeResult>;
   readonly probeProxy?: (raw: string, signal: AbortSignal) => Promise<void>;
   readonly root?: string;
+  /** 运行时代理 API 是否可用：真实运行取 Node 能力，测试注入覆盖两分支（版本体检不该等真机）。 */
+  readonly proxyApiSupported?: boolean;
 }
 
 /** 采集全部检查项。永不 throw：单项失败即一条 fail，其余继续——"一次看全"是本命令的意义。 */
@@ -93,10 +96,15 @@ export async function collectDoctorChecks(configPath?: string, deps: DoctorDeps 
     });
 
     const search = config.searchApiKey.trim();
+    const serper = (config.searchSerperKey ?? '').trim();
+    // 实际链路 = 顺序表里"凭据齐备"的那几家；缺凭据的条目在工厂里被跳过。
+    const chain = config.searchOrder.filter((b) => (b === 'serper' ? serper !== '' : b === 'tavily' ? search !== '' : true));
     add({
-      group: '配置', name: '检索凭据', status: search === '' ? 'warn' : 'ok',
-      fact: search === '' ? '未配置，web-search 会整轮失败' : `已配置（末 4 位 …${search.slice(-4)}）；本命令不试调用，以免消耗配额`,
-      ...(search === '' ? { fix: '在 search.apiKey 写 Tavily Key' } : {}),
+      group: '配置', name: '检索凭据', status: search === '' && serper === '' ? 'warn' : 'ok',
+      fact: search === '' && serper === ''
+        ? '未配置，web-search 会整轮失败'
+        : `按序尝试 ${chain.join(' → ') || '（无可用后端）'}（主后端末 4 位 …${(serper !== '' ? serper : search).slice(-4)}）；本命令不试调用，以免消耗配额`,
+      ...(search === '' && serper === '' ? { fix: '在 search.apiKey 写 Tavily Key，或 search.serperKey 写 Serper Key' } : {}),
     });
 
     // 角色文件的工具名是否都认识：不装配（装配有副作用），只做静态比对。
@@ -118,29 +126,41 @@ export async function collectDoctorChecks(configPath?: string, deps: DoctorDeps 
   }
 
   // —— 出口 ——
-  const envProxy = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'].map((k) => process.env[k]?.trim()).find((v) => v !== undefined && v !== '');
-  const configured = config?.networkProxy;
-  const egress = configured ?? envProxy;
-  if (egress === undefined) {
+  // 来源判定复用 selectProxySource（env 优先），与实际出口同判据。此处曾写反成 config 优先：
+  // 自检报"可达"的那台与实际走的那台不同，等于把排障方向带反。
+  const choice = selectProxySource(config?.networkProxy);
+  const egress = choice.proxy;
+  if (egress === undefined || choice.source === 'none') {
     add({ group: '出口', name: '出站代理', status: 'ok', fact: '未配置代理，按直连出网（出口即本机 IP）' });
   } else {
     const began = Date.now();
     try {
       await probeProxy(egress, AbortSignal.timeout(PROBE_TIMEOUT_MS));
-      add({ group: '出口', name: '出站代理', status: 'ok', fact: `${egress} 预检通过（${Date.now() - began}ms）${configured === undefined ? '；来自进程环境变量，非 config.network.proxy' : ''}` });
+      const from = choice.source === 'env' ? '；来自进程环境变量（Runner 注入），非 config.network.proxy' : '；来自 config.network.proxy';
+      add({ group: '出口', name: '出站代理', status: 'ok', fact: `${egress} 预检通过（${Date.now() - began}ms）${from}` });
     } catch (error: unknown) {
       const strict = config?.proxyOnUnavailable === 'fail';
-      add({
-        group: '出口', name: '出站代理', status: 'fail',
-        fact: `${egress} 预检失败：${reason(error)}`,
-        fix: strict
+      // env 那一支按契约不可绕开（绕开=平台看不见那次调用），fix 不能再说"绕过代理直连"；
+      // proxyOnUnavailable 只作用于本机 config，对 Runner 注入的那台无效。
+      const fix = choice.source === 'env'
+        ? 'Runner 注入的代理不可绕开：检查 Runner 代理是否可达。本机调试想绕开就清掉代理环境变量，改 config 不管用'
+        : strict
           ? 'proxyOnUnavailable=fail：评测不发出目标请求，直接交失败说明。要么让代理可达，要么显式改为 direct'
-          : '评测会警告后绕过代理直连，本次出口为真实 IP。要么让代理可达，要么清空 network.proxy，免得每题都白等一次预检',
-      });
+          : '评测会警告后绕过代理直连，本次出口为真实 IP。要么让代理可达，要么清空 network.proxy，免得每题都白等一次预检';
+      add({ group: '出口', name: '出站代理', status: 'fail', fact: `${egress} 预检失败：${reason(error)}`, fix });
     }
   }
-  if (configured !== undefined && envProxy !== undefined && configured !== envProxy) {
-    add({ group: '出口', name: '代理来源冲突', status: 'warn', fact: `config.network.proxy=${configured} 与环境变量 ${envProxy} 不一致`, fix: '评测以 config 为准（启动器据此导出环境变量）；别把两处当成一处' });
+  // 缺 setGlobalProxyFromEnv 只在 env 来源时是阻断：那台代理必须走，旧 Node 会在出口装配处当场抛错、
+  // 连预检的那一次模型调用都发不出去。config 来源还能按 policy 降级直连，不算硬阻断。
+  if (choice.source === 'env' && !(deps.proxyApiSupported ?? runtimeProxySupported())) {
+    add({
+      group: '出口', name: '运行时代理 API', status: 'fail',
+      fact: `当前 Node ${process.version} 缺少 http.setGlobalProxyFromEnv（Node 24+ 才有），Runner 注入的代理装配不起来`,
+      fix: '评测机升级到 Node 24+；这一条不修，预检在发出模型调用之前就会失败',
+    });
+  }
+  if (choice.configured !== undefined && choice.inherited !== undefined && choice.configured !== choice.inherited) {
+    add({ group: '出口', name: '代理来源冲突', status: 'warn', fact: `config.network.proxy=${choice.configured} 与环境变量 ${choice.inherited} 不一致`, fix: '实际以环境变量为准（Runner 注入优先），config 那份被忽略；别把两处当成一处' });
   }
 
   // —— 后端可达与模型名 ——
@@ -153,13 +173,18 @@ export async function collectDoctorChecks(configPath?: string, deps: DoctorDeps 
       }
       const names = r.names ?? [];
       const listed = names.includes(p.model);
+      // 名字不符有两种后果，处置完全不同：评测形态现场按 /models 取信（清单里有目标名就没事），
+      // 日常对话才拿配置名硬要。不分开说就等于虚警——自检报的错在评测里根本不会发生。
+      const preferred = preferPlatformModel(names) === PREFERRED_BENCH_MODEL ? PREFERRED_BENCH_MODEL : undefined;
       // 名字不符时必须把清单里真有什么说出来：只报"不含在用名"等于让人再去 curl 一次，
       // 而 doctor 的全部意义就是别再手工取证据。
       const preview = names.slice(0, 5).join(', ') + (names.length > 5 ? '…' : '');
       add({
         group: '后端', name: `#${i} ${p.type}`, status: listed ? 'ok' : 'warn',
         fact: `${names.length} 个模型可读${listed ? `，含在用名 ${p.model}` : `，但不含在用名 ${p.model}；清单给出 ${preview}`}${p.supportsTools ? '' : ' · 声明不支持原生工具调用，走文本协议兜底'}`,
-        ...(listed ? {} : { fix: `把 ${p.baseUrl} 的 model 改成上面某个名字（注意大小写与版本后缀）` }),
+        ...(listed || preferred === undefined
+          ? { ...(listed ? {} : { fix: `把 ${p.baseUrl} 的 model 改成上面某个名字（注意大小写与版本后缀）` }) }
+          : { fix: `评测形态不受此项影响（模型名取 /models，会选 ${preferred}）；但日常对话会拿 ${p.model} 去要——把 model 改成清单里的名字` }),
       });
     }
   }

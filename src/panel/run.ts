@@ -4,11 +4,9 @@
  * `dsh prompt` / `dsh continue` 的网页等价：现场装配 runtime → runAndRecord → 丢弃。
  * 面板不持长驻会话态，史实在 trace、每轮重放，所以与命令行永远一致，也不需要长连接。
  */
-import { readdir } from 'node:fs/promises';
-import { resolve } from 'node:path';
 import { type TurnViewer } from '../cli/turn-view.js';
 import { buildRuntime, runAndRecord } from '../app/runtime.js';
-import type { PanelContext } from './context.js';
+import { profileNames, type PanelContext } from './context.js';
 
 export type RunOutcome = { readonly ok: true; readonly sessionId: string } | { readonly ok: false; readonly error: string };
 
@@ -54,12 +52,6 @@ export async function runTurn(
 
 /** profile 名清单（新会话运行的下拉项）；目录缺失回退 config.profile 单项。 */
 export async function listProfiles(ctx: PanelContext): Promise<readonly string[]> {
-  try {
-    // resolve 而非 join：presetDir 允许绝对路径（装配方可直接指向 profiles 目录），
-    // join(root, '/abs/profiles') 会拼出 root/abs/profiles，静默落回 fallback 掩盖真错。
-    return (await readdir(resolve(ctx.root, ctx.presetDir ?? 'profiles')))
-      .filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -'.json'.length)).sort();
-  } catch {
-    return [ctx.config.profile];
-  }
+  // 枚举口径住在 context.ts（与能力页共用）；这里只决定回退项：目录缺失时至少能跑当前角色。
+  return profileNames(ctx, [ctx.config.profile]);
 }

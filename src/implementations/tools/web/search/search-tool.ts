@@ -35,7 +35,11 @@ export class SearchTool implements Tool {
   readonly description = '在互联网上搜索相关信息，返回标题、链接和摘要。适用于查找最新资讯、官方文档、技术问题等。';
   // 将运行时类型校验器，变成发给模型的参数说明书
   readonly parameters: JSONSchema = zodSchemaToToolParameters(searchParameters);
-  /** Tool 契约截止：provider 自身 20s 超时 + 缓存读写余量；取消另经 context.signal 直达 fetch。 */
+  /**
+   * Tool 契约截止（上限声明，不是承诺）：单后端 20s 超时 + 缓存读写余量。
+   * 配了兜底链时实际收场更早——循环按 min(本值, toolTimeoutCapMs, 剩余预算) 掐，
+   * 链里每家另受自身更紧的分钟级预算约束（见 search/factory.ts）。
+   */
   readonly timeoutMs = 60_000;
 
   private readonly provider: SearchProvider;
@@ -66,6 +70,8 @@ export class SearchTool implements Tool {
       const result = await this.provider.search(query, {
         maxResults: max_results,
         ...(context.signal !== undefined ? { signal: context.signal } : {}),
+        // 把循环算好的绝对截止交给后端：兜底链据此判断剩余时间够不够再试一家。
+        ...(context.deadlineAtMs !== undefined ? { deadlineAtMs: context.deadlineAtMs } : {}),
       });
       // ④ 排版成文本后返回成功，并写入缓存。
       const formatted = formatResults(result);
@@ -86,7 +92,7 @@ export class SearchTool implements Tool {
 
 /** 把规范化结果排版成模型可读的多行文本。 */
 function formatResults(result: SearchProviderResult): string {
-  const lines: string[] = [`搜索结果: "${result.query}"`, '---'];
+  const lines: string[] = [`搜索结果: "${result.query}"${result.source !== undefined ? `（${result.source}）` : ''}`, '---'];
 
   for (const item of result.results) {
     lines.push(`[${item.title}](${item.url})`); // Markdown 链接格式

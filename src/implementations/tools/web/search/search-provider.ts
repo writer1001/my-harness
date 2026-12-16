@@ -22,12 +22,19 @@ export interface SearchProviderResult {
   readonly query: string;                    // 原文查询词，回显用
   readonly results: readonly SearchResultItem[];
   readonly answer?: string;                  // 后端整段 AI 摘要（Tavily 支持时为可选项）
+  /** 实际交回结果的后端名（链式装配才有）：多家轮询时"哪一家答的"是可复盘的事实。 */
+  readonly source?: string;
 }
 
 /** 传给 provider.search 的选项。 */
 export interface SearchProviderOptions {
   readonly maxResults: number;   // 期望返回条数
   readonly signal?: AbortSignal; // 外部取消信号；缺省时 provider 用自身超时
+  /**
+   * 本次调用的绝对截止（毫秒时间戳，来自循环的工具硬顶/剩余预算）。
+   * 链式后端靠它决定"还剩多少时间、够不够再试下一家"；单后端忽略即可（信号已兜住超时）。
+   */
+  readonly deadlineAtMs?: number;
 }
 
 /**

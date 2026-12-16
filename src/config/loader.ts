@@ -15,7 +15,9 @@ import { resolve } from 'node:path';
 import { userConfigSchema, type UserConfig } from './schema.js';
 import { parseJsonc } from '../utils/jsonc.js';
 import { projectRoot } from '../utils/project-root.js';
-import type { CacheConfig, RobotsPolicyMode } from '../types/index.js';
+import type { CacheConfig, RobotsPolicyMode,
+  SearchBackendName,
+} from '../types/index.js';
 
 /** 人类单位与运行期单位的换算基数（配置写小时/兆，运行态用毫秒/字节）。 */
 export const HOUR_MS = 3_600_000;
@@ -78,7 +80,9 @@ export interface ResolvedConfig {
   readonly routing?: ResolvedRouting;   // 省略 = 三用途共用全序列（与分流前的行为一致）
   readonly defaults: ResolvedDefaults;
   readonly profile: string;
-  readonly searchApiKey: string;   // 检索统一走 Tavily，必填项由 schema 把关
+  readonly searchApiKey: string;   // 检索主后端（Tavily）凭据，必填项由 schema 把关
+  readonly searchSerperKey?: string;      // 可选第二后端（Serper）：省略 = 不启用
+  readonly searchOrder: readonly SearchBackendName[]; // 检索兜底顺序（缺省 serper→tavily→duckduckgo）
   readonly traceDir: string;
   readonly crawlRobots: RobotsPolicyMode;   // 缺省 respect（crawl 块省略时）
   readonly crawlCookiesPath?: string;       // 省略 = 不注入登录态
@@ -145,6 +149,9 @@ export async function loadConfig(
     },
     profile: overrides.profile ?? fromFile.profile,
     searchApiKey: fromFile.search.apiKey,
+    ...(fromFile.search.serperKey !== undefined ? { searchSerperKey: fromFile.search.serperKey } : {}),
+    // 缺省顺序：需凭据的两家排在免 Key 的 DuckDuckGo 前面（工厂会跳过没凭据的）。
+    searchOrder: fromFile.search.order ?? ['serper', 'tavily', 'duckduckgo'],
     traceDir: overrides.traceDir ?? fromFile.traceDir,
     crawlRobots: fromFile.crawl?.robots ?? 'respect',
     crawlSession: fromFile.crawl?.session ?? true,

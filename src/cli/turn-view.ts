@@ -92,7 +92,9 @@ export function summaryLine(result: AgentRunResult, elapsedMs: number): string {
     + (result.usage !== undefined
       ? ` · ↑${formatTokens(result.usage.promptTokens)} ↓${formatTokens(result.usage.completionTokens)}`
       : '');
-  const icon = result.finishReason === 'stop' ? stderrStyle.green('✓ 完成')
+  // 收束窗内交的回答（轮次到顶或只剩预留窗）不能与"自己答完了"同色：前者意味着证据没收齐。
+  const icon = result.finishReason === 'stop'
+    ? (result.finalized === true ? stderrStyle.amber('✓ 完成（收束窗内作答）') : stderrStyle.green('✓ 完成'))
     : result.finishReason === 'max_turns' ? stderrStyle.amber('⚠ 轮次上限')
       : result.finishReason === 'cancelled' ? stderrStyle.slate('⊘ 已取消')
         : stderrStyle.rose('✗ 失败');

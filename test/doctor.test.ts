@@ -11,11 +11,16 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { collectDoctorChecks, renderChecks, type DoctorCheck } from '../src/cli/doctor.js';
 
 const roots: string[] = [];
+beforeEach(() => {
+  // 出口判据改读真实进程环境后，宿主 shell 里的代理变量会决定选中哪台：先清空，用例各自再注入。
+  for (const key of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy']) {vi.stubEnv(key, '');}
+});
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(roots.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
 
@@ -100,6 +105,62 @@ describe('collectDoctorChecks（判定）', () => {
     expect(proxy.fix).toContain('真实 IP');
   });
 
+  it('出口判据与实际一致：Runner 注入的 env 代理优先于 config.network.proxy', async () => {
+    // 8cd2471 定的顺序是 env 优先；自检曾取 config 优先，于是探活的不是实际走的那台。
+    const { root, configPath } = await fixture({ proxy: 'http://127.0.0.1:9' });
+    vi.stubEnv('HTTPS_PROXY', 'http://runner-proxy.invalid:3128');
+    const checks = await collectDoctorChecks(configPath, {
+      root,
+      probe: async () => ({ names: ['m-used'] }),
+      probeProxy: async () => {/* 两台都算可达：本用例只看选中哪台 */},
+    });
+    const proxy = find(checks, '出站代理');
+    expect(proxy.fact).toContain('http://runner-proxy.invalid:3128');
+    expect(proxy.fact).toContain('Runner 注入');
+    expect(find(checks, '代理来源冲突').fix).toContain('以环境变量为准');
+  });
+
+  it('env 代理失败 = 阻断，且 fix 不说"绕过代理直连"（env 出口按契约不可绕开）', async () => {
+    const { root, configPath } = await fixture();
+    vi.stubEnv('HTTPS_PROXY', 'http://runner-proxy.invalid:3128');
+    const checks = await collectDoctorChecks(configPath, {
+      root,
+      probe: async () => ({ names: ['m-used'] }),
+      probeProxy: async () => {throw new Error('connect ECONNREFUSED');},
+    });
+    const proxy = find(checks, '出站代理');
+    expect(proxy.status).toBe('fail');
+    expect(proxy.fix).toContain('不可绕开');
+    expect(proxy.fix).not.toContain('真实 IP');
+    // 直连降级开关只作用于本机 config，对 Runner 注入的那台无效，不该出现在这里的修法里。
+    expect(proxy.fix).not.toContain('proxyOnUnavailable');
+  });
+
+  it('旧 Node + env 代理 = 阻断（缺运行时代理 API 时预检发不出模型调用）', async () => {
+    const { root, configPath } = await fixture();
+    vi.stubEnv('HTTPS_PROXY', 'http://runner-proxy.invalid:3128');
+    const checks = await collectDoctorChecks(configPath, {
+      root,
+      probe: async () => ({ names: ['m-used'] }),
+      probeProxy: async () => {/* 端点可达也救不了缺 API */},
+      proxyApiSupported: false,
+    });
+    const api = find(checks, '运行时代理 API');
+    expect(api.status).toBe('fail');
+    expect(api.fix).toContain('Node 24');
+  });
+
+  it('config 来源缺运行时代理 API 不算阻断（可按 proxyOnUnavailable 降级直连）', async () => {
+    const { root, configPath } = await fixture({ proxy: 'http://127.0.0.1:9' });
+    const checks = await collectDoctorChecks(configPath, {
+      root,
+      probe: async () => ({ names: ['m-used'] }),
+      probeProxy: async () => undefined,
+      proxyApiSupported: false,
+    });
+    expect(checks.some((c) => c.name === '运行时代理 API')).toBe(false);
+  });
+
   it('模型名不在端点清单里 = 需注意（这正是跑分前最该知道的错）', async () => {
     const { root, configPath } = await fixture();
     const checks = await collectDoctorChecks(configPath, { root, probe: async () => ({ names: ['m-someone-else'] }) });
@@ -156,6 +217,20 @@ describe('collectDoctorChecks（判定）', () => {
     const backend = find(checks, '#0 openai-chat');
     expect(backend.fact).toContain('清单给出 deepseek-reasoner, deepseek-chat-v2');
     expect(backend.fix).toContain('http://gateway.invalid/v1');
+  });
+
+  it('清单里有目标 Flash 时不报成致命错：评测形态现场取信，不吃本地这个名', async () => {
+    // 真实情形：config.llmProviders[0].model=deepseek-chat 已从网关清单消失，而评测跑的是
+    // /models 里挑出的 deepseek-v4.1-flash。不分开说就是虚警（自检报的错在评测里不会发生）。
+    const { root, configPath } = await fixture();
+    const checks = await collectDoctorChecks(configPath, {
+      root, probe: async () => ({ names: ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-v4.1-flash'] }),
+    });
+    const backend = find(checks, '#0 openai-chat');
+    expect(backend.status).toBe('warn');
+    expect(backend.fix).toContain('评测形态不受此项影响');
+    expect(backend.fix).toContain('deepseek-v4.1-flash');
+    expect(backend.fix).toContain('model');
   });
 
   it('正常项一律不带"怎么办"（挂上去会把注意力抓错地方）', async () => {

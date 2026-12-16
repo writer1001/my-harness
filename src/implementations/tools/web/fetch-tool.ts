@@ -74,6 +74,79 @@ const CHAIN_MARGIN_MS = 15_000;
 /** 命中数只报到这个上限：定位用不着知道一处还是三百处，逐处数反而白扫全文。 */
 const MATCH_REPORT_CAP = 20;
 
+/**
+ * 同一 URL 连续失败登记的 TTL。REPL 长会话里一次瞬时失败不该把该 URL 永远拦下；
+ * 限时评测单题撑不过这个窗口，等效于题内全程有效。
+ */
+const FAILURE_MEMO_TTL_MS = 120_000;
+/** 连续失败到这个次数，下一次同 URL 调用直接短路（实测：同一 403 页被连抓 10 次，烧掉 25 秒与 5 个轮次）。 */
+const FAILURE_BLOCK_THRESHOLD = 2;
+/** 登记簿上限：超出逐出最旧条目，长跑会话不致无界增长。 */
+const FAILURE_MEMO_CAP = 400;
+
+/**
+ * 仅凭 content-type 就能断定是二进制的类型前缀：这些 body 读成文本只会得到乱码。
+ * application/octet-stream 不在此列——不少 API 用它装 JSON，误杀代价比乱码更大。
+ */
+const BINARY_CONTENT_TYPE_PREFIXES: readonly string[] = [
+  'image/', 'video/', 'audio/', 'font/',
+  'application/pdf', 'application/zip', 'application/gzip',
+  'application/x-7z-compressed', 'application/x-tar',
+];
+
+/**
+ * 二进制判定：content-type 明说（decodedText 传 undefined 走这层），或解码后的正文露出
+ * 二进制指纹。魔数只认 ASCII 稳定序列（%PDF、GIF8、RIFF…WEBP、PK\u0003\u0004）——
+ * PNG/JPEG 的魔数含非 ASCII 字节，有损解码后只剩替换字符，认不出原形，由替换字符
+ * 密度兜底：文本里不该有成片的 \uFFFD 与控制字符。返回类型标签，供指引文案区分处置。
+ */
+export function classifyBinaryBody(contentType: string, decodedText: string | undefined): string | undefined {
+  const lower = (contentType.split(';')[0] ?? '').trim().toLowerCase();
+  for (const prefix of BINARY_CONTENT_TYPE_PREFIXES) {
+    if (lower.startsWith(prefix)) {return lower;}
+  }
+  if (decodedText === undefined) {return undefined;}
+  const head = decodedText.slice(0, 512);
+  if (head.startsWith('%PDF')) {return 'application/pdf';}
+  if (head.startsWith('GIF8')) {return 'image/gif';}
+  if (head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP') {return 'image/webp';}
+  if (head.startsWith('PK\u0003\u0004')) {return 'application/zip';}
+  const chars = [...head];
+  let suspect = 0;
+  for (const ch of chars) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code === 0xFFFD || (code < 0x20 && code !== 0x09 && code !== 0x0A && code !== 0x0D)) {suspect += 1;}
+  }
+  if (chars.length > 0 && suspect / chars.length > 0.05) {return lower === '' ? 'application/octet-stream' : lower;}
+  return undefined;
+}
+
+/** content-length 头 → 字节数（缺失或非法即 undefined，指引文案里就不报尺寸）。 */
+function byteSizeOf(header: string | null): number | undefined {
+  const n = Number(header ?? '');
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
+function formatByteCount(bytes: number): string {
+  if (bytes < 1024) {return `${bytes} B`;}
+  if (bytes < 1024 * 1024) {return `${(bytes / 1024).toFixed(1)} KB`;}
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** 二进制指引：说清它是什么、多大、下一步该走哪条路——模型对着乱码时的唯一出口。 */
+export function binaryNotice(kind: string, byteSize: number | undefined): string {
+  const size = byteSize !== undefined && Number.isFinite(byteSize) ? `，${formatByteCount(byteSize)}` : '';
+  if (kind.startsWith('application/pdf')) {
+    return `该响应是 PDF 二进制${size}，web-fetch 不解析 PDF 正文，读成文本只是乱码。`
+      + '需要正文：先用 file-download 下载到本地，再用 document-read 读取；只需要某个事实：改找载有该事实的网页或检索摘要。';
+  }
+  if (kind.startsWith('image/')) {
+    return `该响应是图片二进制（${kind}${size}）。web-fetch 只返回文本，读不了图；当前模型也没有视觉输入。`
+      + '需要图中信息：文字类图片可借 OCR 服务识别，或改用已载有该信息的网页文本来源。';
+  }
+  return `该响应是二进制内容（${kind}${size}），不是可读文本；不要重试或猜测其内容，请改用文本来源。`;
+}
+
 export class FetchTool implements Tool {
   readonly name = 'web-fetch';
   // 纯只读：同轮相邻调用可并行执行（AgentLoop 按本声明分组，结果按调用序写回）。
@@ -98,6 +171,8 @@ export class FetchTool implements Tool {
   private readonly maxBodyBytes: number;
   /** origin → 下次允许请求的时刻（Crawl-delay 节流；实例常驻登记簿，跨调用生效）。 */
   private readonly nextAllowedAt = new Map<string, number>();
+  /** url → 连续失败登记（熔断依据；实例常驻登记簿，跨调用生效，同 nextAllowedAt 一档）。 */
+  private readonly recentFailures = new Map<string, { count: number; lastError: string; at: number }>();
 
   constructor(options: FetchToolOptions = {}) {
     this.requestTimeoutMs = options.timeoutMs ?? 30_000;
@@ -165,11 +240,18 @@ export class FetchTool implements Tool {
       : undefined;
     const stale = cache !== undefined && cacheKey !== undefined ? await cache.entry(cacheKey) : undefined;
     if (stale !== undefined && stale.fresh) {
+      // 成功即清失败账：熔断只拦"连续失败"，缓存里有新鲜副本说明这个 URL 是活的。
+      this.recentFailures.delete(url);
       return { ok: true, data: annotateHit(stale.body, max_chars, offset, find, '本地缓存命中') };
     }
     const conditional: Record<string, string> = {};
     if (stale?.etag !== undefined) {conditional['If-None-Match'] = stale.etag;}
     else if (stale?.lastModified !== undefined) {conditional['If-Modified-Since'] = stale.lastModified;}
+
+    // 连续失败熔断：已经失败过的 URL 不再碰网络（世界遗产题实测同一 403 页连抓 10 次，
+    // 烧掉 25 秒与 5 个轮次）。缓存新鲜命中已在上方提前返回，不在此列。
+    const blocked = this.failureMemoHit(url);
+    if (blocked !== undefined) {return blocked;}
 
     let attempt = 0;
     const cancelled = { ok: false, error: '抓取已取消（用户中断或本轮预算到点），未返回内容' } as const;
@@ -221,25 +303,38 @@ export class FetchTool implements Tool {
           const why = attempt > 0 ? await excerptBody(response) : '';
           await discardBody(response);
           const note = retryable && wait > MAX_CRAWL_DELAY_WAIT_MS ? ' · 站点要求等待过久，未重试；请稍后再试或换来源' : '';
+          this.recordFailure(url, detail);
           return { ok: false, error: detail + note + (why === '' ? '' : ` · ${why}`) };
         }
 
-        // 成功：体积闸门下读 body → 按类型提取 → 超长截断 → 返回。
+        // 成功：二进制判定 → 体积闸门下读 body → 按类型提取 → 超长截断 → 返回。
         // 整读被 safe-body 拦下：超限的对方响应不该把本进程撑爆。
+        const contentType = response.headers.get('content-type') ?? '';
+        // 二进制体在 content-type 上就明说时（图片/PDF/压缩包），连读都不读：读进来也只是
+        // 把乱码字节灌进上下文（实测一张 PNG dump 出 8KB，模型还当"页面内容"接着猜）。
+        const declaredBinary = classifyBinaryBody(contentType, undefined);
+        if (declaredBinary !== undefined) {
+          await discardBody(response);
+          return { ok: false, error: binaryNotice(declaredBinary, byteSizeOf(response.headers.get('content-length'))) };
+        }
         const bodyRead = await readCappedText(response, this.maxBodyBytes);
         if (!bodyRead.ok) {return { ok: false, error: bodyRead.error };}
         const raw = bodyRead.text;
-        const contentType = response.headers.get('content-type') ?? '';
+        // 魔数兜底：content-type 自称文本、正文却是二进制（%PDF/GIF8/RIFF…WEBP/PK 都是
+        // ASCII 稳定序列，有损解码后仍在；PNG/JPEG 魔数含非 ASCII 字节，由替换字符密度兜底）。
+        const sniffed = classifyBinaryBody(contentType, raw);
+        if (sniffed !== undefined) {
+          return { ok: false, error: binaryNotice(sniffed, byteSizeOf(response.headers.get('content-length')) ?? raw.length) };
+        }
         const body = isHtmlContent(contentType, raw) ? extractReadableText(raw) : raw;
 
         // 空正文是反爬的常见成败形态：访客墙不总是回 403/432，也会回 200 但把你打发走。
         // 实测现场：微博容器接口同一会话里第二发返 200 零字节。不显式说出来的话，
         // 模型会把它当成"这个号确实没内容"——静默失效比报错难查得多。
         if (body.trim() === '') {
-          return {
-            ok: false,
-            error: `HTTP ${response.status} 但正文为空（可能是访客墙、需要登录态或接口已变）；不要据此断定该页无内容`,
-          };
+          const empty = `HTTP ${response.status} 但正文为空（可能是访客墙、需要登录态或接口已变）；不要据此断定该页无内容`;
+          this.recordFailure(url, empty);
+          return { ok: false, error: empty };
         }
 
         const truncated = windowed(body, max_chars, offset, find);
@@ -256,6 +351,8 @@ export class FetchTool implements Tool {
           }
         }
 
+        // 成功即清失败账： intermittent 的成功说明站点是活的，熔断只针对"连续失败"。
+        this.recentFailures.delete(url);
         return { ok: true, data: truncated };
       } catch (error: unknown) {
         // 安全策略拒绝：不是网络错误，原样回喂模型。
@@ -282,12 +379,44 @@ export class FetchTool implements Tool {
             attempt += 1;
             continue;
           }
+          this.recordFailure(url, `timed out after ${this.requestTimeoutMs}ms per hop`);
           return { ok: false, error: `Network Error: request timed out after ${this.requestTimeoutMs}ms per hop (retry chain budget ${this.timeoutMs}ms)` };
         }
 
+        this.recordFailure(url, reason);
         return { ok: false, error: `Network Error: ${reason}${hint === undefined ? '' : `（${hint}）`}` };
       }
     }
+  }
+
+  /**
+   * 记一次失败（连续失败登记簿，见 FAILURE_MEMO_TTL_MS）。只留最近一次错误原文，
+   * 供短路时回喂——模型需要知道"为什么被拒"才能换对路。
+   */
+  private recordFailure(url: string, error: string): void {
+    const now = Date.now();
+    const existing = this.recentFailures.get(url);
+    if (existing !== undefined && now - existing.at > FAILURE_MEMO_TTL_MS) {this.recentFailures.delete(url);}
+    const count = (this.recentFailures.get(url)?.count ?? 0) + 1;
+    this.recentFailures.set(url, { count, lastError: error.slice(0, 160), at: now });
+    while (this.recentFailures.size > FAILURE_MEMO_CAP) {
+      const oldest = this.recentFailures.keys().next();
+      if (oldest.done === true) {break;}
+      this.recentFailures.delete(oldest.value);
+    }
+  }
+
+  /** 熔断检查：同 URL 连续失败已达阈值 → 不再发网络请求，把失败史实回喂并指引换路。 */
+  private failureMemoHit(url: string): ToolResult | undefined {
+    const memo = this.recentFailures.get(url);
+    if (memo === undefined || Date.now() - memo.at > FAILURE_MEMO_TTL_MS || memo.count < FAILURE_BLOCK_THRESHOLD) {
+      return undefined;
+    }
+    return {
+      ok: false,
+      error: `该地址已连续失败 ${memo.count} 次（最近：${memo.lastError}）。重复抓同一 URL 不会更好：`
+        + '请换来源、换方法（如用 web-search 找别的页面），或如实告知用户无法访问。',
+    };
   }
 
   /**

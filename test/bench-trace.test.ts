@@ -294,4 +294,20 @@ describe('pickAnswer', () => {
     expect(answer).toContain('运行未产出答案');
     expect(answer).toContain('端点不可达');
   });
+
+  it('cancelled 且全程只有工具消息：交中止前的资料片段并如实标注（回归：卷面只剩"未产出答案"）', () => {
+    const cancelled = { text: '', turns: 7, finishReason: 'cancelled', error: '已取消', toolCallsCount: 10 } as const;
+    const lead = createToolMessage('c1', `知乎主页显示赵泠共回答了 21,477 个问题。${'x'.repeat(300)}`, false);
+    const answer = pickAnswer(cancelled, [createUserMessage('q'), lead]);
+    expect(answer).toContain('资料片段');
+    expect(answer).toContain('非最终结论');
+    expect(answer).toContain('21,477');
+  });
+
+  it('失败回执不当资料：只有错误消息时仍交失败说明', () => {
+    const cancelled = { text: '', turns: 7, finishReason: 'cancelled', error: '已取消', toolCallsCount: 10 } as const;
+    const err = createToolMessage('c1', 'Tool "web-fetch" failed:HTTP 403 Forbidden。若反复失败，请改用其他方法或直接告知用户。', true);
+    const answer = pickAnswer(cancelled, [createUserMessage('q'), err]);
+    expect(answer).toContain('运行未产出答案');
+  });
 });

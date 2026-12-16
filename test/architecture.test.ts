@@ -172,4 +172,20 @@ describe('面板安全闸门', () => {
     expect(views).toContain('Content-Security-Policy');
     expect(views).toContain("default-src 'none'");
   });
+
+  it('HTML 转义只有一处实现，且盖住单引号', async () => {
+    // 视图层曾自带一份同名的 esc()，与 sanitize.escapeHtml 差一个单引号：同一件事两处定义，
+    // 一改一漏就出现"净化层说三道闸都收在本文件"与实际不符。这类"只有一处"是全局性质，按目录测。
+    const offenders: string[] = [];
+    for (const file of await tsFiles('panel')) {
+      const source = await readFile(join(SRC, file), 'utf8');
+      const hits = (source.match(/replaceAll\('&',\s*'&amp;'\)/g) ?? []).length;
+      if (file === 'panel/sanitize.ts') {
+        expect(hits, '转义实现不得从 sanitize.ts 挪走').toBe(1);
+        expect(source).toMatch(/replaceAll\("'",\s*'&#39;'\)/);
+      } else if (hits > 0) {offenders.push(file);}
+    }
+    expect(offenders, `面板里又写了一份转义：\n${offenders.join('\n')}`).toEqual([]);
+  });
+
 });

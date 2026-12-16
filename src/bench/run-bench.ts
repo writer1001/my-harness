@@ -30,6 +30,7 @@ import { collectOutputs, snapshotFiles, writtenPaths } from './outputs.js';
 import { redact, secretValues } from './redact.js';
 import { RESULT_OPEN, RESULT_CLOSE, TRACE_FILE_NAME, MAX_TRACE_BYTES, CAP_LEVELS, SUBMIT_CAPS, MIRROR_CAPS, type TraceCaps } from './contract.js';
 import { mirrorRun } from './mirror.js';
+import { PREFERRED_BENCH_MODEL, preferPlatformModel } from './model.js';
 import { attachmentMask } from './attachments.js';
 import { ProxyUnavailableError, selectBenchProxy, type BenchEgress, type BenchEgressSource } from './proxy.js';
 
@@ -109,7 +110,9 @@ export async function runBench(request: BenchRequest): Promise<void> {
   const killer = setTimeout(() => {controller.abort();}, Math.max(0, workDeadline - performance.now()));
 
   // 敏感值集合：本题 key + 本地所有已配凭据（工具报错可能回显配置内容，宁可多滤）。
-  const secrets = secretValues([request.key, cfg.searchApiKey, ...cfg.llmProviders.map((p) => p.apiKey)]);
+  // 脱敏名单必须跟着凭据走：检索后端多一家，就多一把可能被错误文案原样带回的 Key。
+  const secrets = secretValues([request.key, cfg.searchApiKey, cfg.searchSerperKey,
+    ...cfg.llmProviders.map((p) => p.apiKey)]);
   // 两道过滤合成一个 clean：凭据一律替换，而题面自己给出的附件签名链接换成附件编号——
   // 后者是平台文档的硬要求（"轨迹中只保留附件编号，省略带签名的链接"），不是卫生偏好。
   // 只遮题面给过的那几条 URL，不按"看着像签名"猜：误伤会把答案的证据一起抹掉。
@@ -273,6 +276,7 @@ async function mirrorOrFail(args: {
           outputCount: outputs.length,
           omittedOutputs: omitted,
           retriedWithoutImages: run.attempt === 'text-after-image-rejection',
+          ...(run.result.finalized === true ? { finalized: true } : {}),
           ...(run.result.usage !== undefined ? { usage: run.result.usage } : {}),
           ...(run.result.error !== undefined ? { error: clean(run.result.error).slice(0, 300) } : {}),
         },
@@ -297,15 +301,11 @@ export function benchScopedConfig(config: ResolvedConfig, workdir: string): Reso
   return { ...config, traceDir: join(workdir, 'traces'), traceAutoTitle: false, cache: { ...config.cache, readOnly: true } };
 }
 
+export { PREFERRED_BENCH_MODEL, preferPlatformModel } from './model.js';
+
 /** 模型清单探测上限：它只决定"用哪个模型名"，不到就回退配置名，不能让辅助信息吃掉题预算。 */
 const MODEL_PROBE_MS = 4_000;
 
-const PREFERRED_BENCH_MODEL = 'deepseek-v4.1-flash';
-
-/** 清单有目标 DeepSeek Flash 时优先选它；不按模糊的版本号猜模型家族。 */
-export function preferPlatformModel(names: readonly string[]): string | undefined {
-  return names.find((name) => name.toLowerCase() === PREFERRED_BENCH_MODEL) ?? names[0];
-}
 
 /**
  * 模型名三级取信（平台参数不含模型名——这是契约里唯一必须现场决策的缺口）：
@@ -339,8 +339,9 @@ async function resolveModel(
  * 不能简单倒着找第一段有内容的话：预算到点时最后那条几乎总是**带工具调用的意图句**
  * （"现在我来生成 answer.txt"），把它当最终答案交上去，等于用半截话冒充结论。
  * 判据用结构事实而不是措辞猜测——带 toolCalls 的助手消息是"我打算做"，不带的才是"我做完了"。
- * 只剩意图句时交出去但如实标注；一句都没有时交失败说明（空 answer 与"失败：原因"判分同为零，
- * 后者至少让人能审计这一题死在哪）。
+ * 只剩意图句时交出去但如实标注；连一句助手话都没有时（模型全程工具调用、最后一次生成被
+ * 时限掐断——实测两题这样死掉），退到中止前成功取回的资料片段，同样如实标注；一无所有
+ * 才交失败说明（空 answer 与"失败：原因"判分同为零，后者至少让人能审计这一题死在哪）。
  */
 export function pickAnswer(result: AgentRunResult, history: readonly Message[]): string {
   if (result.finishReason === 'stop' && result.text !== '') {return result.text;}
@@ -354,8 +355,37 @@ export function pickAnswer(result: AgentRunResult, history: readonly Message[]):
     if (intentFallback === '') {intentFallback = text;}
   }
   if (intentFallback !== '') {return `（本轮未收束，以下为中止前的过程叙述，非最终结论）\n${intentFallback}`;}
+  // 最后的兜底：中止前成功取回的资料片段是本轮仅有的核实过的事实。判分看见线索还可能
+  // 给分；失败说明永远是零分——但必须如实标注"非最终结论"，不拿资料冒充答案。
+  const leads = compileToolLeads(history);
+  if (leads !== '') {
+    const reason = result.error !== undefined ? `（${result.finishReason}：${result.error.slice(0, 120)}）` : `（${result.finishReason}）`;
+    return `本轮未收束${reason}；以下为中止前成功取回的资料片段，仅供线索参考，非最终结论：\n${leads}`;
+  }
   const reason = result.error !== undefined ? `：${result.error.slice(0, 200)}` : '';
   return `运行未产出答案（${result.finishReason}${reason}）`;
+}
+
+/**
+ * 中止前的资料片段：倒着取最近两条"像正文"的工具结果，各截 600 字。
+ * 工具消息的内容在 tool_result 部件里（extractText 只取 text 部件，对工具消息恒为空），
+ * 故直接读部件；isError 回执与"未命中/纯 HTTP 码"这类不含可核实事实的短回执不当线索
+ * ——把它们当资料交上去就是拿报错冒充答案。
+ */
+function compileToolLeads(history: readonly Message[]): string {
+  const leads: string[] = [];
+  for (const message of [...history].reverse()) {
+    if (leads.length >= 2) {break;}
+    if (message.role !== 'tool') {continue;}
+    for (const part of message.content) {
+      if (part.type !== 'tool_result' || part.isError) {continue;}
+      const text = part.content.trim();
+      if (text.length < 200 || /^(?:\[未命中\]|Tool "|被 robots|HTTP \d{3})/.test(text)) {continue;}
+      leads.push(text.slice(0, 600));
+      break; // 一条消息只取一段，不把整页正文都倒进答案
+    }
+  }
+  return leads.reverse().join('\n\n———\n\n');
 }
 
 /**

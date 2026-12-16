@@ -9,9 +9,15 @@ export type { SearchToolArgs, SearchToolOptions } from './search-tool.js';
 
 export { TavilySearchProvider } from './tavily-provider.js';
 export type { TavilySearchProviderOptions } from './tavily-provider.js';
+export { SerperSearchProvider } from './serper-provider.js';
+export type { SerperSearchProviderOptions } from './serper-provider.js';
+export { DuckDuckgoSearchProvider } from './duckduckgo-provider.js';
+export type { DuckDuckgoSearchProviderOptions } from './duckduckgo-provider.js';
+export { FallbackSearchProvider } from './fallback-provider.js';
+export type { SearchBackend, FallbackSearchProviderOptions } from './fallback-provider.js';
 
-export { createSearchProvider } from './factory.js';
-export type { SearchProviderConfig } from './factory.js';
+export { createSearchProvider, DEFAULT_SEARCH_ORDER, SEARCH_BACKENDS } from './factory.js';
+export type { SearchBackendName, SearchProviderConfig } from './factory.js';
 
 export type {
   SearchProvider,

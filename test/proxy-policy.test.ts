@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ProxyUnavailableError, proxyLabel, selectBenchProxy } from '../src/bench/proxy.js';
+import { ProxyUnavailableError, proxyLabel, selectBenchProxy, selectProxySource } from '../src/bench/proxy.js';
 
 /**
  * 回归：运行时代理 API 缺失（Node 24 之前）时，出口选择必须服从 policy，
@@ -90,5 +90,47 @@ describe('selectBenchProxy：Runner 注入的代理不可被绕开', () => {
     expect(label).not.toContain('pass');
     expect(label).not.toContain('user');
     expect(label).toBe('http://proxy.internal:8080');
+  });
+});
+
+/**
+ * 来源判定是纯函数，`dsh doctor` 与实际出口共用它——判错一次两边同时错。
+ * 最该钉的是"只有 config"那一支：inherited 缺席时不得判成 env，否则本机配置
+ * 被当成平台注入（env 一支不许降级），一个死代理就能把整场跑分锁住。
+ */
+describe('selectProxySource：env / config / none 三态', () => {
+  const bare = (): void => {for (const key of ENV_KEYS) {delete process.env[key];}};
+
+  it('只有环境变量：判 env，并把实际地址交出去', () => {
+    bare();
+    process.env.HTTPS_PROXY = 'http://proxy.internal:8080';
+    expect(selectProxySource(undefined)).toEqual({ proxy: 'http://proxy.internal:8080', source: 'env', inherited: 'http://proxy.internal:8080' });
+  });
+
+  it('只有配置：判 config（env 那一支不许降级，误判会锁死本机调试）', () => {
+    bare();
+    expect(selectProxySource('http://127.0.0.1:9')).toEqual({ proxy: 'http://127.0.0.1:9', source: 'config', configured: 'http://127.0.0.1:9' });
+  });
+
+  it('两者都有且不同：env 胜出，两路都报出来供冲突提示', () => {
+    bare();
+    process.env.HTTP_PROXY = 'http://proxy.internal:8080';
+    expect(selectProxySource('http://127.0.0.1:9')).toEqual({
+      proxy: 'http://proxy.internal:8080', source: 'env', inherited: 'http://proxy.internal:8080', configured: 'http://127.0.0.1:9',
+    });
+  });
+
+  it('两者同串：按 config 处理（本机 shell 残留），降级政策仍可用', () => {
+    bare();
+    process.env.HTTPS_PROXY = 'http://127.0.0.1:9';
+    expect(selectProxySource('http://127.0.0.1:9')).toEqual({
+      proxy: 'http://127.0.0.1:9', source: 'config', inherited: 'http://127.0.0.1:9', configured: 'http://127.0.0.1:9',
+    });
+  });
+
+  it('两者皆无（或只有空串）：判 none', () => {
+    bare();
+    process.env.HTTPS_PROXY = '   ';
+    expect(selectProxySource(undefined)).toEqual({ source: 'none' });
   });
 });

@@ -91,6 +91,15 @@ export interface AgentRunResult {
   readonly toolCallsCount: number;
   /** 末次发送时被折叠的工具调用 id（"模型所见"水位，落 trace 供审计/跨进程验证）。 */
   readonly folded?: readonly string[];
+  /**
+   * 答案是在**收束窗**内交回的：轮次已到顶，或剩余工作时间已跌进 toolResultReserveMs——
+   * 那一刻起循环停止供给工具，模型只能在已有证据上作答。
+   *
+   * 没有这个字段，被截断的作答与自然收束同形（都是 finishReason:'stop'），而两者含义相反：
+   * 前者说明"检索没做完就被迫收口"，是限时跑分里最该知道的失败模式。上一轮实测 6 题里
+   * 5 题 turns 恰好等于 maxTurns，复盘时看不出这层，只能靠猜。
+   */
+  readonly finalized?: boolean;
 }
 
 /** 单次工具调用冲刺的四档结局：正常返回 / 抛异常（视为 bug 但仍回喂）/ 挂钟截止 / 外部取消。后三档文案是常量拼名，确定性同 stub。 */
@@ -113,6 +122,22 @@ interface CallResult {
   readonly cancelled: boolean;
   readonly events: readonly AgentEvent[];
 }
+
+/**
+ * 一次 run 的累加账本：两个入口共用，收场字段因此在 result() 里只拼装一次。
+ * 可变是刻意的——循环里逐项累加，交给 helper 时不必再传四个并列参数。
+ */
+interface LoopLedger {
+  usage?: TokenUsage;
+  toolCalls: number;
+  folded: readonly string[];
+}
+
+/** 收束窗那一轮的闸门结论（finalizing 为真时本轮不再供给工具）。 */
+type GoGate = { readonly kind: 'go'; readonly finalizing: boolean; readonly modelSignal?: AbortSignal };
+
+/** 轮首闸门：继续本轮，还是取消/工作窗耗尽即收场。 */
+type TurnGate = { readonly kind: 'out' } | GoGate;
 
 export class AgentLoop {
   private readonly llm: LLMProvider;
@@ -143,6 +168,14 @@ export class AgentLoop {
     this.toolResultReserveMs = options.toolResultReserveMs ?? 0;
   }
 
+  /**
+   * 非流式一轮到底。与 runStream 的差别只剩"怎么取回这轮的助手消息"：
+   * 轮首闸门、失败分流、答案判定、工具回合收场、结果拼装全部走同一批私有方法。
+   *
+   * 为什么必须共用：这两段此前各自 ~90 行、逐条复刻同一套收场判定。取消语义、收束窗判据、
+   * 用量累加任何一条改在一处而漏另一处，就会得到"流式与非流式跑分不同形"——那正是最贵的一类
+   * 差异（本地测的是一条路，交卷走的是另一条）。
+   */
   async run(
     userInput: string | MessageContent,
     maxTurns: number = this.defaultMaxTurns,
@@ -150,77 +183,43 @@ export class AgentLoop {
     signal?: AbortSignal,
   ): Promise<AgentRunResult> {
     this.session.append(createUserMessage(userInput));
+    const ledger: LoopLedger = { toolCalls: 0, folded: [] };
     let text = '';
-    let usageTotal: TokenUsage | undefined;
-    let toolCallsCount = 0;
-    let lastFoldedIds: readonly string[] = [];
 
     for (let turn = 1; turn <= maxTurns; turn += 1) {
-      if (aborted(signal) || (this.remainingWorkMs?.() ?? Infinity) <= 0) {
-        return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
-      }
-      const finalizing = this.toolResultReserveMs > 0
-        && (turn === maxTurns || (this.remainingWorkMs?.() ?? Infinity) <= this.toolResultReserveMs);
-      const modelSignal = this.modelSignal(signal, finalizing);
-      const llmStart = Date.now();
-      let response: ChatResponse;
+      const gate = this.beginTurn(signal, turn, maxTurns);
+      if (gate.kind === 'out') {return this.finishCancelled(turn, ledger);}
+      const began = Date.now();
       // 发送前投影：旧工具结果折叠为 stub；id 清单持续覆盖，留下的即末次发送所见。
       const plan = projectForModel(this.session.getHistory(), this.freshTurns, this.toolProjection);
-      lastFoldedIds = plan.foldedIds;
+      ledger.folded = plan.foldedIds;
 
+      let response: ChatResponse;
       try {
-        response = await this.llm.chat(this.modelInput(plan.messages, finalizing), this.chatOptions(modelSignal, finalizing));
+        response = await this.llm.chat(this.modelInput(plan.messages, gate.finalizing), this.chatOptions(gate.modelSignal, gate.finalizing));
       } catch (error: unknown) {
-        if (aborted(signal)) {
-          return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
-        }
-        if (!finalizing && aborted(modelSignal) && turn < maxTurns) {continue;}
-        return {
-          text: '', turns: turn, finishReason: 'error',
-          error: error instanceof Error ? error.message : String(error),
-          toolCallsCount,
-          ...(usageTotal !== undefined ? { usage: usageTotal } : {}),
-          ...(lastFoldedIds.length > 0 ? { folded: lastFoldedIds } : {}),
-        };
+        const failed = this.modelFailure(error, gate, turn, maxTurns, signal, ledger);
+        if (failed.kind === 'result') {return failed.result;}
+        continue;
       }
-      const turnUsage = response.usage;
-      if (turnUsage !== undefined) {usageTotal = addUsage(usageTotal, turnUsage);}
+      this.tally(ledger, response.usage);
 
       const assistantMessage = response.message;
       this.session.append(assistantMessage);
       text = extractText(assistantMessage);
-
       const toolCalls = assistantMessage.toolCalls ?? [];
       onEvent?.({
-        type: 'llm-done', turn, ms: Date.now() - llmStart,
-        ...(turnUsage !== undefined ? { usage: turnUsage } : {}),
+        type: 'llm-done', turn, ms: Date.now() - began,
+        ...(response.usage !== undefined ? { usage: response.usage } : {}),
         toolCallCount: toolCalls.length,
       });
 
-      if (toolCalls.length === 0) {
-        if (response.finishReason === 'length' && text.length === 0) {
-          throw new Error('Model output truncated by length limit');
-        }
-        return {
-          text, turns: turn, finishReason: 'stop',
-          toolCallsCount,
-          ...(usageTotal !== undefined ? { usage: usageTotal } : {}),
-          ...(lastFoldedIds.length > 0 ? { folded: lastFoldedIds } : {}),
-        };
-      }
-
-      const batch = await this.runToolCalls(toolCalls, turn, finalizing, onEvent, signal);
-      toolCallsCount += batch.count;
-      // cancel 已由 runToolCalls 给剩余调用补好回执，配对完整后收场。
-      if (batch.cancelled) {return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);}
-      if (finalizing) {return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);}
+      const answered = this.answered(text, response.finishReason, toolCalls, turn, ledger, gate.finalizing);
+      if (answered !== undefined) {return answered;}
+      const closed = await this.toolRound(toolCalls, turn, gate, signal, ledger, onEvent);
+      if (closed !== undefined) {return closed;}
     }
-    return {
-      text, turns: maxTurns, finishReason: 'max_turns',
-      toolCallsCount,
-      ...(usageTotal !== undefined ? { usage: usageTotal } : {}),
-      ...(lastFoldedIds.length > 0 ? { folded: lastFoldedIds } : {}),
-    };
+    return this.result('max_turns', text, maxTurns, ledger);
   }
 
   async runStream(
@@ -231,30 +230,23 @@ export class AgentLoop {
     signal?: AbortSignal,
   ): Promise<AgentRunResult> {
     this.session.append(createUserMessage(userInput));
-
+    const ledger: LoopLedger = { toolCalls: 0, folded: [] };
     let lastText = '';
-    let usageTotal: TokenUsage | undefined;
-    let toolCallsCount = 0;
-    let lastFoldedIds: readonly string[] = [];
 
     for (let turn = 1; turn <= maxTurns; turn += 1) {
-      if (aborted(signal) || (this.remainingWorkMs?.() ?? Infinity) <= 0) {
-        return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
-      }
-      const finalizing = this.toolResultReserveMs > 0
-        && (turn === maxTurns || (this.remainingWorkMs?.() ?? Infinity) <= this.toolResultReserveMs);
-      const modelSignal = this.modelSignal(signal, finalizing);
-      const llmStart = Date.now();
+      const gate = this.beginTurn(signal, turn, maxTurns);
+      if (gate.kind === 'out') {return this.finishCancelled(turn, ledger);}
+      const began = Date.now();
       let text = '';
       let finishReason: string | undefined;
       let turnUsage: TokenUsage | undefined;
       const pending = new Map<number, { id: string; name: string; argumentsRaw: string }>();
       // 发送前投影（与 run 同机制）：旧工具结果折叠为 stub。
       const plan = projectForModel(this.session.getHistory(), this.freshTurns, this.toolProjection);
-      lastFoldedIds = plan.foldedIds;
+      ledger.folded = plan.foldedIds;
 
       try {
-        const stream = this.llm.chatStream(this.modelInput(plan.messages, finalizing), this.chatOptions(modelSignal, finalizing));
+        const stream = this.llm.chatStream(this.modelInput(plan.messages, gate.finalizing), this.chatOptions(gate.modelSignal, gate.finalizing));
         for await (const chunk of stream) {
           if (chunk.type === 'text-delta') {
             text += chunk.delta;
@@ -269,24 +261,15 @@ export class AgentLoop {
               existing.argumentsRaw += chunk.argumentsDelta;
             }
           } else if (chunk.type === 'usage') {
+            // 用量在流里就到齐，此处直接进账本（不像 run 那样在轮末再 tally 一次，否则会翻倍）。
             turnUsage = addUsage(turnUsage, chunk.usage);
-            usageTotal = addUsage(usageTotal, chunk.usage);
+            ledger.usage = addUsage(ledger.usage, chunk.usage);
           } else if (chunk.type === 'end') {finishReason = chunk.finishReason;}
         }
       } catch (error: unknown) {
-        if (aborted(signal)) {
-          // 流式半途取消：未成形的 assistant 不进窗口（历史里没有"半句话"可补配），
-          // user 消息孤立存在是合法形态。
-          return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);
-        }
-        if (!finalizing && aborted(modelSignal) && turn < maxTurns) {continue;}
-        return {
-          text: '', turns: turn, finishReason: 'error',
-          error: error instanceof Error ? error.message : String(error),
-          toolCallsCount,
-          ...(usageTotal !== undefined ? { usage: usageTotal } : {}),
-          ...(lastFoldedIds.length > 0 ? { folded: lastFoldedIds } : {}),
-        };
+        const failed = this.modelFailure(error, gate, turn, maxTurns, signal, ledger);
+        if (failed.kind === 'result') {return failed.result;}
+        continue;
       }
 
       const toolCalls: ToolCall[] = [...pending.entries()]
@@ -299,36 +282,90 @@ export class AgentLoop {
       lastText = text;
       this.session.append(createAssistantMessage(text, toolCalls.length > 0 ? toolCalls : undefined));
       onEvent?.({
-        type: 'llm-done', turn, ms: Date.now() - llmStart,
+        type: 'llm-done', turn, ms: Date.now() - began,
         ...(turnUsage !== undefined ? { usage: turnUsage } : {}),
         toolCallCount: toolCalls.length,
       });
 
-      if (toolCalls.length === 0) {
-        if (finishReason === 'length' && text.length === 0) {
-          throw new Error('Model output truncated by length limit');
-        }
-        return {
-          text, turns: turn, finishReason: 'stop',
-          toolCallsCount,
-          ...(usageTotal !== undefined ? { usage: usageTotal } : {}),
-          ...(lastFoldedIds.length > 0 ? { folded: lastFoldedIds } : {}),
-        };
-      }
-      const batch = await this.runToolCalls(toolCalls, turn, finalizing, onEvent, signal);
-      toolCallsCount += batch.count;
-      if (batch.cancelled) {return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);}
-      if (finalizing) {return this.finishCancelled(turn, usageTotal, toolCallsCount, lastFoldedIds);}
+      const answered = this.answered(text, finishReason, toolCalls, turn, ledger, gate.finalizing);
+      if (answered !== undefined) {return answered;}
+      const closed = await this.toolRound(toolCalls, turn, gate, signal, ledger, onEvent);
+      if (closed !== undefined) {return closed;}
     }
+    return this.result('max_turns', lastText, maxTurns, ledger);
+  }
+
+  /**
+   * 轮首那道共用的闸门。
+   *
+   * 收束窗的判据只在这里定义一次：**轮次到顶**或**剩余工作窗只剩预留量**，都从本轮起停止给
+   * 模型工具（见 modelInput/chatOptions）。此前这条式子在两个入口各抄一遍，"限时到点先收口再
+   * 交卷"这个行为要改就得同时改两处。
+   */
+  private beginTurn(signal: AbortSignal | undefined, turn: number, maxTurns: number): TurnGate {
+    if (aborted(signal) || (this.remainingWorkMs?.() ?? Infinity) <= 0) {return { kind: 'out' };}
+    const finalizing = this.toolResultReserveMs > 0
+      && (turn === maxTurns || (this.remainingWorkMs?.() ?? Infinity) <= this.toolResultReserveMs);
+    const modelSignal = this.modelSignal(signal, finalizing);
+    return { kind: 'go', finalizing, ...(modelSignal !== undefined ? { modelSignal } : {}) };
+  }
+
+  /**
+   * 模型请求失败后的分流（两个入口共用）：外部取消即收场；收束窗外的中途掐断另起一轮重试；
+   * 其余作为 error 交回。返回 retry 时调用方 continue。
+   */
+  private modelFailure(
+    error: unknown, gate: GoGate, turn: number, maxTurns: number, signal: AbortSignal | undefined, ledger: LoopLedger,
+  ): { readonly kind: 'retry' } | { readonly kind: 'result'; readonly result: AgentRunResult } {
+    if (aborted(signal)) {return { kind: 'result', result: this.finishCancelled(turn, ledger) };}
+    // 非收束窗的那次掐断来自 modelSignal 的工具边界超时：本轮还没产出，重试不重复计费答案。
+    if (!gate.finalizing && aborted(gate.modelSignal) && turn < maxTurns) {return { kind: 'retry' };}
+    const reason = error instanceof Error ? error.message : String(error);
+    return { kind: 'result', result: this.result('error', '', turn, ledger, reason) };
+  }
+
+  /** 无工具调用即视为答案；空正文配 length 是截断不是收束，按 bug 抛出（与抽取前一致）。 */
+  private answered(
+    text: string, finishReason: string | undefined, toolCalls: readonly ToolCall[],
+    turn: number, ledger: LoopLedger, finalizing: boolean,
+  ): AgentRunResult | undefined {
+    if (toolCalls.length > 0) {return undefined;}
+    if (finishReason === 'length' && text.length === 0) {
+      throw new Error('Model output truncated by length limit');
+    }
+    return { ...this.result('stop', text, turn, ledger), ...(finalizing ? { finalized: true } : {}) };
+  }
+
+  /** 本轮工具的回合：执行、入账，返回 undefined 表示继续下一轮，返回值即收场结论。 */
+  private async toolRound(
+    toolCalls: readonly ToolCall[], turn: number, gate: GoGate, signal: AbortSignal | undefined,
+    ledger: LoopLedger, onEvent?: AgentEventHandler,
+  ): Promise<AgentRunResult | undefined> {
+    const batch = await this.runToolCalls(toolCalls, turn, gate.finalizing, onEvent, signal);
+    ledger.toolCalls += batch.count;
+    // cancel 已由 runToolCalls 给剩余调用补好回执，配对完整后收场；
+    // 收束窗内工具一律被拒（finishToolWindow），同样在此收场。
+    return batch.cancelled || gate.finalizing ? this.finishCancelled(turn, ledger) : undefined;
+  }
+
+  /** 本轮用量进账本（流式路径在 chunk 里直接入账，不走这里）。 */
+  private tally(ledger: LoopLedger, usage: TokenUsage | undefined): void {
+    if (usage !== undefined) {ledger.usage = addUsage(ledger.usage, usage);}
+  }
+
+  /** 收场结果的唯一拼装处：缺席字段不进对象。 */
+  private result(
+    finishReason: AgentFinishReason, text: string, turns: number, ledger: LoopLedger, error?: string,
+  ): AgentRunResult {
     return {
-      text: lastText, turns: maxTurns, finishReason: 'max_turns',
-      toolCallsCount,
-      ...(usageTotal !== undefined ? { usage: usageTotal } : {}),
-      ...(lastFoldedIds.length > 0 ? { folded: lastFoldedIds } : {}),
+      text, turns, finishReason, toolCallsCount: ledger.toolCalls,
+      ...(ledger.usage !== undefined ? { usage: ledger.usage } : {}),
+      ...(ledger.folded.length > 0 ? { folded: ledger.folded } : {}),
+      ...(error !== undefined ? { error } : {}),
     };
   }
 
-  /** Stop a search-phase model request at the tool boundary, not inside the reserved final turn. */
+  /** Stop a search-phase model request at the tool boundary, not inside the reserved final turn. */  /** Stop a search-phase model request at the tool boundary, not inside the reserved final turn. */
   private modelSignal(signal: AbortSignal | undefined, finalizing: boolean): AbortSignal | undefined {
     const remaining = this.remainingWorkMs?.() ?? Infinity;
     if (finalizing || this.toolResultReserveMs <= 0 || !Number.isFinite(remaining)) {return signal;}
@@ -338,7 +375,7 @@ export class AgentLoop {
 
   private modelInput(messages: readonly Message[], finalizing: boolean): readonly Message[] {
     return finalizing
-      ? [...messages, createUserMessage('工具阶段已结束。现在直接用已核实的信息回答原题；如无法确定，请交代已找到的证据和未解决之处。不要再请求工具。')]
+      ? [...messages, createUserMessage('工具阶段已结束。现在直接用已核实的信息回答原题：给出你最有把握的答案并简述依据；确实无法确定时，再交代已找到的证据和未解决之处。不要再请求工具。')]
       : messages;
   }
 
@@ -534,14 +571,8 @@ export class AgentLoop {
     return { count, cancelled };
   }
 
-  private finishCancelled(
-    turn: number, usageTotal: TokenUsage | undefined, toolCallsCount: number, folded: readonly string[],
-  ): AgentRunResult {
-    return {
-      text: '', turns: turn, finishReason: 'cancelled', error: '已取消', toolCallsCount,
-      ...(usageTotal !== undefined ? { usage: usageTotal } : {}),
-      ...(folded.length > 0 ? { folded } : {}),
-    };
+  private finishCancelled(turn: number, ledger: LoopLedger): AgentRunResult {
+    return { ...this.result('cancelled', '', turn, ledger), error: '已取消' };
   }
 
   private toolNames(): string {return this.tools.map((tool) => tool.name).join(', ') || 'none';}

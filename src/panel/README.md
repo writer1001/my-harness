@@ -7,7 +7,7 @@
 | 文件 | 职责 |
 |---|---|
 | `api.ts` | 出口（barrel）：路由与视图只从这里取数，领域文件再拆也不改引用 |
-| `context.ts` | `PanelContext` 与会话定位闸门：面板只认会话 id 不认路径，越界 id 在这层就挡 |
+| `context.ts` | `PanelContext`、会话定位闸门（只认 id 不认路径）、profiles 目录枚举（`profileNames`） |
 | `paging.ts` | 列表分页契约（会话/产物/缓存共用一份） |
 | `sessions.ts` | 会话列表、时间线、改名删除、任务清单、导出 Markdown |
 | `files.ts` | 产物账本、输入素材、文件白名单闸门、带区间的流式响应、文本/DOCX 预览 |
@@ -15,7 +15,7 @@
 | `run.ts` | 面板内跑一轮：现场装配运行时 → runAndRecord → 丢弃 |
 | `settings.ts` | `config.json` 的显示与局部回写（先全校验再落笔，未触碰字节原样不动） |
 | `dashboard.ts` | 工作台统计与角色能力视图（治理判定在 `src/governance`） |
-| `views.ts` | 服务端模板，样式与增强脚本内联在同一文件里 |
+| `views.ts` | 服务端模板，样式与增强脚本内联在同一文件里；转义一律用 `sanitize.escapeHtml` |
 | `server.ts` | 路由与请求校验 |
 | `sanitize.ts` | 把模型写的 Markdown 变成可以安全入页的 HTML |
 

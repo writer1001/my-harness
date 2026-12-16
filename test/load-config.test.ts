@@ -205,6 +205,18 @@ describe('loadConfig', () => {
     });
   });
 
+  it('检索兜底链：order 省略取缺序，serperKey 未填时键缺席（缺省写在配置层，不埋在工具里）', async () => {
+    const bare = await loadConfig(await writeConfig(FULL));
+    expect(bare.searchOrder).toEqual(['serper', 'tavily', 'duckduckgo']);
+    expect('searchSerperKey' in bare).toBe(false);
+
+    const tuned = await loadConfig(await writeConfig({
+      ...FULL, search: { apiKey: 'tvly-test', serperKey: 'sp-1', order: ['tavily', 'duckduckgo'] },
+    }));
+    expect(tuned.searchSerperKey).toBe('sp-1');
+    expect(tuned.searchOrder).toEqual(['tavily', 'duckduckgo']);
+  });
+
   it('缓存单位换算的四个函数互为逆运算，且装载结果与它们一致', async () => {
     // 装载层与面板设置页共用这组函数：这里钉住换算本身，面板就无从漂移。
     expect(hoursToMs(6)).toBe(21_600_000);

@@ -4,6 +4,7 @@
 .DS_Store
 *.log
 config.json
+bench-180s.json
 .idea/
 
 # 依赖与构建产物
@@ -26,3 +27,5 @@ harness-bench
 # 临时工作文件与评测交卷产物（运行期生成，不入库）
 .tmp-*
 hb-trace.jsonl
+# 评测附件与运行截图（平台资产，非本项目产物；曾误提交过一次）
+runner-preflight.png

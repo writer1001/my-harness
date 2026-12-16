@@ -179,7 +179,7 @@ async function configFixture(): Promise<{ config: ResolvedConfig; traceDir: stri
   const config: ResolvedConfig = {
     llmProviders: [{ type: 'openai-chat', baseUrl: 'https://x.test', model: 'm', apiKey: '', supportsVision: false, supportsTools: true, cacheControl: false }],
     defaults: { maxTurns: 8, temperature: 0, topP: 1, maxTokens: 64, toolFreshTurns: 1, toolTimeoutMs: 600_000, maxParallelTools: 8 },
-    profile: 'boss', searchApiKey: 'k', traceDir,
+    profile: 'boss', searchApiKey: 'k', searchOrder: ['serper', 'tavily', 'duckduckgo'], traceDir,
     crawlRobots: 'ignore', crawlSession: true, traceAutoTitle: false, pluginDirs: [],
     memoryDir: 'memory', memoryIndexMaxChars: 3000,
     bench: { platformLimitMs: 600_000, toolResultReserveMs: 12_000, profile: 'bench', budgetMs: 500_000, toolCapMs: 120_000, providerIndex: 0, finalizeReserveMs: 30_000, persist: false, persistDir: 'bench-runs' },

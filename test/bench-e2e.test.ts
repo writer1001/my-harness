@@ -175,7 +175,9 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
   });
 
   it('首轮请求只声明评测角色保留的工具，仍能读文档和写产物', () => {
-    expect(wireTools).toEqual(['web-search', 'web-fetch', 'web-render', 'site-crawl', 'file-read', 'file-write', 'file-info', 'document-read', 'shell']);
+    // file-download 是 12-16 复盘后加的：minimax 题撞上一份 1.4MB 的 hkexnews PDF，
+    // web-fetch 的二进制指引让它去下载再读，但工具面里没有 file-download——指引成了死胡同。
+    expect(wireTools).toEqual(['web-search', 'web-fetch', 'web-render', 'site-crawl', 'file-read', 'file-write', 'file-info', 'file-download', 'document-read']);
   });
 
   it('三字段齐备且形状合法：answer 含 42、outputs 有 answer.txt、trace 为绝对 .jsonl', () => {

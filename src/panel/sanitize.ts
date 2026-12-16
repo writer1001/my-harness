@@ -17,13 +17,19 @@
 import { Marked } from 'marked';
 import type { Tokens } from 'marked';
 
-/** HTML 文本与属性值通用转义（& < > "）。 */
+/**
+ * HTML 文本与属性值通用转义（& < > " '）。
+ *
+ * 单引号必须一起转：模板里属性有用单引号包住的写法，漏掉它等于给属性闭合留了口子。
+ * 转义只此一份实现——视图层曾自带一份同名的，两处一改一漏，"三道闸都收敛在本文件"就成了假话。
+ */
 export function escapeHtml(value: string): string {
   return value
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
 }
 
 /** 剥掉控制符与空白后再判协议：`JaVa\tScRiPt:` 之类写法同样落网。 */

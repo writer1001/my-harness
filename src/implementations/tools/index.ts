@@ -72,11 +72,19 @@ export type { BilibiliArgs, BilibiliToolOptions } from './sites/bilibili-tool.js
 
 export {
   createSearchProvider,
+  DEFAULT_SEARCH_ORDER,
+  DuckDuckgoSearchProvider,
+  FallbackSearchProvider,
   SearchTool,
+  SEARCH_BACKENDS,
   searchParameters,
+  SerperSearchProvider,
   TavilySearchProvider,
 } from './web/search/index.js';
 export type {
+  FallbackSearchProviderOptions,
+  SearchBackend,
+  SearchBackendName,
   SearchProvider,
   SearchProviderConfig,
   SearchProviderOptions,

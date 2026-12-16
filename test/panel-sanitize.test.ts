@@ -86,4 +86,7 @@ describe('escapeHtml', () => {
   it('转义 & < > "', () => {
     expect(escapeHtml('<a href="x">&</a>')).toBe('&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;');
   });
+  it('单引号也转义（属性用单引号包住时，漏它就是属性闭合口子）', () => {
+    expect(escapeHtml("it's <b>'x'</b>")).toBe('it&#39;s &lt;b&gt;&#39;x&#39;&lt;/b&gt;');
+  });
 });

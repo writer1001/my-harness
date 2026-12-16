@@ -1,0 +1,108 @@
+/**
+ * fallback-provider.ts —— 按优先级依次尝试多家检索后端
+ *
+ * 要解决的问题很具体：限时评测里"检索挂了一次"不等于"这道题做不完"。此前 web-search 只有一个
+ * 后端，Tavily 额度用尽、被限流或返回 0 条时，工具直接把错误交回模型，模型通常再重试一次——
+ * 两轮就没了。多家轮询把"单点故障"降级成"换一家继续"。
+ *
+ * 三条纪律：
+ * - **成功才停**：抛错与"0 条结果"都算这家没帮上忙（空结果对模型无用，与失败等价）。
+ * - **预算优先于轮询**：每家的尝试时间取 min(单家上限, 剩余预算)。剩余不足一个最小尝试就整体
+ *   收手，而不是"再试一家然后一起被超时掐掉"——评测里单次工具调用被硬顶封顶，链尾那几次
+ *   根本跑不完，白等。
+ * - **外部取消不吞**：调用方的信号已触发就不再换下一家，直接把取消交回上层。
+ *
+ * 失败原因逐家留下并拼进最终错误：只说"搜索失败"无法区分"没网"与"额度用尽"，而这两件事的
+ * 处置完全不同（前者重试无用，后者该换配置）。
+ */
+import { aborted } from '../../../../utils/abort.js';
+import type {
+  SearchProvider,
+  SearchProviderOptions,
+  SearchProviderResult,
+} from './search-provider.js';
+
+/** 链上的一节：后端实例 + 这一家能给的时间上限。 */
+export interface SearchBackend {
+  readonly provider: SearchProvider;
+  readonly timeoutMs?: number;
+}
+
+export interface FallbackSearchProviderOptions {
+  readonly backends: readonly SearchBackend[];
+  /** 单家缺省上限：8 秒。评测形态另有工具级硬顶，两者取紧的那个。 */
+  readonly perBackendMs?: number;
+  /** 降级播报口（不传则沉默）：换了几家、为什么换，是跑分复盘要看的事实。 */
+  readonly onFallback?: (text: string) => void;
+}
+
+/** 剩多少时间才算"还够再试一家"：低于此值开了也是被掐，不如直接把结论交回模型。 */
+const MIN_ATTEMPT_MS = 1_500;
+const DEFAULT_BACKEND_MS = 8_000;
+
+export class FallbackSearchProvider implements SearchProvider {
+  readonly name: string;
+
+  private readonly backends: readonly SearchBackend[];
+  private readonly perBackendMs: number;
+  private readonly onFallback: ((text: string) => void) | undefined;
+
+  constructor(options: FallbackSearchProviderOptions) {
+    const usable = options.backends.filter((b) => b.provider !== undefined);
+    if (usable.length === 0) {throw new Error('FallbackSearchProvider：至少需要一个可用检索后端');}
+    this.backends = usable;
+    this.perBackendMs = options.perBackendMs ?? DEFAULT_BACKEND_MS;
+    this.onFallback = options.onFallback;
+    // 名字进日志与诊断：单一后端时沿用它的名字，链才报"serper→tavily"这样的实际形态。
+    this.name = usable.length === 1 ? (usable[0]?.provider.name ?? 'search') : usable.map((b) => b.provider.name).join('→');
+  }
+
+  /** 实际会试哪几家（按优先级）：工厂据此在配置层判断"要不要建这条链"。 */
+  order(): readonly string[] {return this.backends.map((b) => b.provider.name);}
+
+  async search(query: string, options: SearchProviderOptions): Promise<SearchProviderResult> {
+    const failures: string[] = [];
+    for (const [index, backend] of this.backends.entries()) {
+      const budget = this.attemptBudget(options.deadlineAtMs, backend.timeoutMs ?? this.perBackendMs);
+      if (budget !== undefined && budget < MIN_ATTEMPT_MS) {
+        failures.push(`${backend.provider.name}：剩余预算 ${Math.max(0, Math.round(budget))}ms 不足以再试一家`);
+        break;
+      }
+      if (aborted(options.signal)) {throw new Error('检索已取消');}
+      try {
+        const result = await backend.provider.search(query, this.attemptOptions(options, budget));
+        if (result.results.length > 0 || (result.answer !== undefined && result.answer.trim() !== '')) {
+          if (index > 0) {this.onFallback?.(`检索降级到 ${backend.provider.name}（前面 ${index} 家未成）`);}
+          return { ...result, source: backend.provider.name };
+        }
+        failures.push(`${backend.provider.name}：0 条结果`);
+      } catch (error: unknown) {
+        if (aborted(options.signal)) {throw error;} // 外层取消：不换家，原样交回
+        failures.push(`${backend.provider.name}：${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    throw new Error(`检索全部失败（${this.name}）：${failures.join('；').slice(0, 400)}`);
+  }
+
+  /** 这一家能给多久：单家上限与剩余预算取紧的那个；拿不到预算就只用自己的上限。 */
+  private attemptBudget(deadlineAtMs: number | undefined, own: number): number | undefined {
+    if (deadlineAtMs === undefined) {return own;}
+    const left = deadlineAtMs - Date.now();
+    return Math.min(own, left);
+  }
+
+  /**
+   * 给下一家的选项：自己的时间帽 + 外层取消信号。
+   * AbortSignal.timeout 与外部信号合并——任一触发即中断这次请求，不依赖后端自觉。
+   */
+  private attemptOptions(options: SearchProviderOptions, budgetMs: number | undefined): SearchProviderOptions {
+    const timers = budgetMs !== undefined ? [AbortSignal.timeout(Math.max(1, Math.round(budgetMs)))] : [];
+    const signals = [...timers, ...(options.signal !== undefined ? [options.signal] : [])];
+    const signal = signals.length === 0 ? undefined : signals.length === 1 ? signals[0] : AbortSignal.any(signals);
+    return {
+      maxResults: options.maxResults,
+      ...(signal !== undefined ? { signal } : {}),
+      // 下游不再需要绝对截止：本层已把它折成本次请求的超时信号。
+    };
+  }
+}

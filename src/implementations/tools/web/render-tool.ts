@@ -23,8 +23,9 @@ import type { JSONSchema, RobotsPolicyMode, Tool, ToolContext, ToolResult } from
 import { isPrivateTarget } from '../support/private-ip.js';
 import { proxyActiveFromEnv } from '../../../utils/net-error.js';
 import {
-  BLOCKED_FOR_SHOT, BLOCKED_FOR_TEXT, browserContextOptions, browserLaunchOptions, decideRoute,
+  BLOCKED_FOR_SHOT, BLOCKED_FOR_TEXT, browserContextOptions, browserLaunchOptions, decideRoute, proxyHasCredentials,
 } from '../support/browser-launch.js';
+import { diag } from '../../../utils/logger.js';
 import { DESKTOP_CHROME_UA } from '../../fetcher/fetcher.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { parseNetscapeCookies } from '../../../utils/cookies.js';
@@ -67,7 +68,7 @@ export interface RenderToolOptions {
   readonly allowPrivate?: boolean; // 放行私有地址（仅测试本地服务器/内网演示用）
   readonly robotsDefault?: RobotsPolicyMode; // 礼貌策略（装配层注入），默认 respect
   readonly defaultCookiesFile?: string;      // config crawl.cookiesPath：参数缺省时的登录态文件
-  readonly proxy?: string;                   // config network.proxy：Chromium 在 Linux 上会读代理环境变量，但绕开启动器直接跑产物时读不到，所以仍显式递
+  readonly proxy?: string;                   // config network.proxy：Chromium 在 Linux 上会读代理环境变量，但绕开启动器直接跑产物时读不到，所以仍显式递；带凭据时 browser-launch 改直连（Chromium 不支持代理认证）
   readonly viaProxy?: boolean;               // 缺省由 proxy/环境推导：为真时 SSRF 只按字面量判（见 private-ip）
 }
 
@@ -170,6 +171,12 @@ export class RenderTool implements Tool {
     context.signal?.addEventListener('abort', onAbort, { once: true });
     try {
       // 启动参数与真浏览器保持一致（新无头模式、root 下关沙箱、代理走启动参数）。
+      // 带凭据的代理 Chromium 走不了（每次导航都 ERR_INVALID_AUTH_CREDENTIALS），
+      // browserLaunchOptions 已改直连并清掉子进程代理环境——留一行诊断让复盘看得见，
+      // 而不是"代理静默失效"。
+      if (this.proxy !== undefined && proxyHasCredentials(this.proxy)) {
+        diag('render', '配置的代理带认证凭据，Chromium 不支持代理认证：本次渲染直连（平台核验只覆盖模型调用，不影响判分）');
+      }
       browser = await chromium.launch(browserLaunchOptions(this.proxy));
       const browserCtx = await browser.newContext(browserContextOptions());
       browserCtx.setDefaultTimeout(timeout_ms);

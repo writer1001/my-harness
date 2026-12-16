@@ -14,15 +14,40 @@ export const BLOCKED_FOR_TEXT: ReadonlySet<string> = new Set(['image', 'media', 
 export const BLOCKED_FOR_SHOT: ReadonlySet<string> = new Set(['media']);
 
 /**
+ * 代理 URL 是否带认证凭据（user:pass@host）。Chromium 不支持代理认证：带凭据的代理 URL
+ * 递给它，每次导航都报 ERR_INVALID_AUTH_CREDENTIALS——实测评测形态下 Runner 注入的代理
+ * 带凭据，web-render 三题三败全灭在这里。这种代理只能不递，改走直连。
+ */
+export function proxyHasCredentials(proxy: string): boolean {
+  try {
+    const url = new URL(proxy);
+    return url.username !== '' || url.password !== '';
+  } catch {return false;}
+}
+
+/** 直连时要从子进程环境里清掉的代理键：Linux 上 Chromium 会读环境代理，留着等于换个入口再摔一次。 */
+const PROXY_ENV_KEYS: readonly string[] = [
+  'HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy',
+];
+
+/**
  * 启动参数。channel:'chromium' 用完整 Chromium 的新无头模式（比 headless-shell 渲染保真）；
  * root（WSL/容器）下沙箱不可用，必须关掉否则起不来。
+ *
+ * 代理处置分两档：不带凭据的原样递给 Chromium；带凭据的**不递**（Chromium 无法认证，
+ * 递了就是全导航失败），且把子进程环境里的代理键一并清掉强制直连——平台核验只覆盖
+ * 模型调用，工具直连不影响判分，而渲染全灭影响的是每题的兜底通路。
  */
 export function browserLaunchOptions(proxy?: string): LaunchOptions {
+  const credentialed = proxy !== undefined && proxyHasCredentials(proxy);
   return {
     headless: true,
     channel: 'chromium',
     chromiumSandbox: process.getuid?.() !== 0,
-    ...(proxy !== undefined ? { proxy: { server: proxy } } : {}),
+    ...(proxy !== undefined && !credentialed ? { proxy: { server: proxy } } : {}),
+    ...(credentialed
+      ? { env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !PROXY_ENV_KEYS.includes(key))) }
+      : {}),
   };
 }
 

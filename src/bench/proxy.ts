@@ -49,6 +49,38 @@ export interface BenchEgressChoice {
   readonly source: BenchEgressSource;
 }
 
+/** 只看"会选中哪台代理、来自哪"的结果，无副作用。 */
+export interface ProxySourceChoice {
+  readonly proxy?: string;
+  readonly source: BenchEgressSource;
+  readonly inherited?: string;   // 进程环境变量里的代理（Runner 注入）
+  readonly configured?: string;  // config.network.proxy（本机自配）
+}
+
+/**
+ * 出口来源判定：env 优先于 config，两者同串视为 config。
+ *
+ * 抽成纯函数是为了让 `dsh doctor` 与实际出口共用一份判据。曾经 doctor 取 `configured ?? env`、
+ * selectBenchProxy 取 `inherited ?? configured`：自检探活的是 config 那台，跑分走的是 env 那台，
+ * 两个方向相反的结论同时摆出来，排障时只会把人带偏。顺序与"同串视为本机残留"的例外只此一处。
+ */
+export function selectProxySource(configured: string | undefined): ProxySourceChoice {
+  const inherited = PROXY_KEYS.map((key) => process.env[key]?.trim()).find(Boolean);
+  const selected = inherited ?? configured;
+  if (selected === undefined) {return { source: 'none' };}
+  const source: BenchEgressSource = inherited !== undefined && inherited !== configured ? 'env' : 'config';
+  return {
+    proxy: selected, source,
+    ...(inherited !== undefined ? { inherited } : {}),
+    ...(configured !== undefined ? { configured } : {}),
+  };
+}
+
+/** 当前 Node 能否装配运行时代理：版本体检与实际出口共用同一判据，避免各说各话。 */
+export function runtimeProxySupported(): boolean {
+  return typeof http.setGlobalProxyFromEnv === 'function';
+}
+
 /**
  * 只判定"代理端点通不通"，不改动本进程任何环境。
  *
@@ -89,15 +121,11 @@ export function proxyLabel(raw: string): string {
 export async function selectBenchProxy(
   configured: string | undefined, policy: 'fail' | 'direct', bypassHosts: readonly string[], signal: AbortSignal,
 ): Promise<BenchEgressChoice> {
-  const inherited = PROXY_KEYS.map((key) => process.env[key]?.trim()).find(Boolean);
-  const selected = inherited ?? configured;
-  if (selected === undefined) {return { egress: 'none', source: 'none' };}
-  // 例外：环境里的代理与我自己在配置里写的**完全同一个串**。这时它更可能是我本机 shell 泄下来的
-  // 残留（而不是 Runner 注入的平台代理），走 config 那套政策，否则本地调试会被一个死代理锁死。
-  // 平台注入的代理带随机凭据，不可能等于我手写的本地地址，两者不会混为一谈。
-  const fromEnv = inherited !== undefined && inherited !== configured;
-  const source: BenchEgressSource = fromEnv ? 'env' : 'config';
-  const install = typeof http.setGlobalProxyFromEnv === 'function' ? http.setGlobalProxyFromEnv : undefined;
+  // 来源判定与 dsh doctor 共用 selectProxySource：env 优先，与本机配置同串时按 config 处理
+  // （那更像 shell 泄下来的残留，不是平台注入；否则本地调试会被一个死代理锁死）。
+  const { proxy: selected, source } = selectProxySource(configured);
+  if (selected === undefined || source === 'none') {return { egress: 'none', source: 'none' };}
+  const install = runtimeProxySupported() ? http.setGlobalProxyFromEnv : undefined;
 
   if (source === 'env') {
     if (install === undefined) {throw new ProxyUnavailableError('当前 Node 不支持运行时代理配置，请升级 Node（平台的预检要求模型调用经过它的代理）');}

@@ -13,15 +13,11 @@
  */
 import { cacheHitText, cacheWriteText, formatBytes, formatCount, formatTokens } from '../utils/format.js';
 import { contextReviewRows } from '../observability/context-review.js';
-import { safeHref } from './sanitize.js';
+import { escapeHtml as esc, safeHref } from './sanitize.js';
 import type {
   CacheRow, ConfigView, FileRow, GovernancePreview, InputFileRow, OverviewStats, Paged,
   ProfileView, SessionSummary, Timeline, TimelineItem, ToolPill,
 } from './api.js';
-
-export function esc(s: string): string {
-  return s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
-}
 
 function fmtTime(iso: string): string {
   const d = new Date(iso);

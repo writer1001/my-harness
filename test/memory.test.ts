@@ -237,7 +237,7 @@ describe('装配层注入：记忆索引进系统提示末尾', () => {
     return {
       llmProviders: [{ type: 'openai-chat', baseUrl: 'https://x.test', model: 'm', apiKey: '', supportsVision: false, supportsTools: true, cacheControl: false }],
       defaults: { maxTurns: 4, temperature: 0, topP: 1, maxTokens: 64, toolFreshTurns: 1, toolTimeoutMs: 600_000, maxParallelTools: 8 },
-      profile: 'mem', searchApiKey: 'k', traceDir: join(dir, 'traces'),
+      profile: 'mem', searchApiKey: 'k', searchOrder: ['serper', 'tavily', 'duckduckgo'], traceDir: join(dir, 'traces'),
       crawlRobots: 'ignore', crawlSession: true, traceAutoTitle: false, pluginDirs: [],
       memoryDir: 'memory', memoryIndexMaxChars: 3000,
       bench: { platformLimitMs: 600_000, toolResultReserveMs: 12_000, profile: 'bench', budgetMs: 500_000, toolCapMs: 120_000, providerIndex: 0, finalizeReserveMs: 30_000, persist: false, persistDir: 'bench-runs' },

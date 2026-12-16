@@ -31,6 +31,11 @@ export interface RunSummary {
   readonly prompt: string;
   readonly finishReason: string;
   readonly turns: number;
+  /**
+   * 答案是在收束窗内交回的：轮次到顶，或剩余工作窗已跌进 toolResultReserveMs。
+   * 此时 finishReason 仍是 'stop'——不记这一笔，"检索没做完被迫收口"与"自然答完"在留痕里同形。
+   */
+  readonly finalized?: boolean;
   readonly toolCalls: number;
   readonly outputCount: number;
   readonly omittedOutputs: number;
