@@ -429,7 +429,7 @@ export async function runAndRecord(
   // 只是一句 stderr 提示，不烧任何调用——自动复盘得额外发一轮模型请求，而多数轮确实无东西可记。
   if (runtime.memory !== undefined && runtime.memory.writtenCount() === 0
     && settled.finishReason === 'stop' && settled.turns >= 4) {
-    viewer.note('本轮未写长期记忆：若有跨会话有用的结论（验证过的做法、踩过的坑），值得 memory-write 记一条');
+    viewer.note('本轮未写长期记忆：存在跨会话有价值的结论（验证过的方法、已知问题与绕法）时，可用 memory-write 记录一条');
   }
 
   // 首轮成功且开启 autoTitle：AI 总结标题追加为 meta（覆盖默认名的显示）。

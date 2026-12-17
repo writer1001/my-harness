@@ -1,11 +1,11 @@
 /**
  * bilibili.ts —— B 站适配器（第一个平台适配器）
  *
- * 为什么先做它：实测（docs/measurements.md）显示 B 站的公开接口在**匿名 HTTP** 下即可取到结构化
+ * B 站的公开接口在匿名 HTTP 下即可返回结构化数据，
  * JSON（视频详情、投稿列表），既不需要登录态也不需要浏览器，是七个候选站里唯一"零成本可及"的。
  * 微博的访客票据要执行页面脚本，知乎/小红书要真身份，X 需要游客 cookie 且随时收紧。
  *
- * 一条反直觉的实测结论决定了这里的取用方式：**不带游客 cookie 反而能过**。带上首页种下的设备
+ * 该接口不带游客 cookie 时可正常访问；带上入口页下发的设备指纹后可能被风控拒绝，
  * 指纹后，投稿列表接口从 biz=0 变成 412 风控拒绝。所以本适配器不注入站点浏览态，走冷通道——
  * 这不是特例 hack，而是契约允许每级通道自己决定是否带浏览态（见 fetcher.ts）。
  *
@@ -74,7 +74,7 @@ type Unwrapped<TData> =
 /** HTTP 层与业务层两道都要过，任一不过都是失败，且失败原因要带上业务码。 */
 function unwrap<TData>(content: FetchContent): Unwrapped<TData> {
   if (content.status !== 200) {
-    // 412/403 在 B 站语境里就是风控拦截（实测：投稿列表对某些账号直接 412），说白比只报状态码有用。
+    // 412/403 在此接口上表示风控拦截，故在状态码之外明确说明。
     const wall = content.status === 412 || content.status === 403
       ? '（B 站风控拦截，该接口对部分账号或高频请求不可用）'
       : '';
@@ -84,7 +84,7 @@ function unwrap<TData>(content: FetchContent): Unwrapped<TData> {
   try {
     parsed = JSON.parse(content.body) as BiliEnvelope<TData>;
   } catch {
-    // 风控页会以 200 + HTML 的形式回来（实测 412 变体），这正是要避免被当成"无内容"的现场。
+    // 风控页可能以 200 加 HTML 的形式返回，须显式识别，避免被当作"无内容"。
     return failure(`接口未返回 JSON（疑似风控页或接口变更），前 80 字节：${content.body.replace(/\s+/g, ' ').slice(0, 80)}`);
   }
   if (parsed.code !== 0) {
@@ -174,10 +174,9 @@ export class BilibiliAdapter {
   /**
    * 某 UP 主的投稿列表（新→旧）。
    *
-   * 实测定性（docs/measurements.md）：这条能过，但**限流极严**——同一 IP 上第一次 code=0、
-   * 紧接着就 -799，而对另一些账号直接 412。所以它是"一次任务里调一次可用"的性质，
+   * 该接口限流严格，同一 IP 短时间内重复请求会被拒绝，因此每次任务至多调用一次。
    * 不适合批量遍历。走不带签名的老接口：B 站随时可能收紧，届时这里会拿到 412 或非 JSON，
-   * unwrap 把"接口变了"如实报出来，而不是返回一个空列表骗过模型。
+   * unwrap 如实报告接口变更，不以空结果冒充正常响应。
    */
   async posts(mid: string, limit: number, signal?: AbortSignal): Promise<AdapterResult<BiliPost[]>> {
     const size = Math.max(1, Math.min(30, limit));

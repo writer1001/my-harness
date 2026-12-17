@@ -1,19 +1,5 @@
 /**
  * doctor.ts —— 适配器自检（`dsh doctor`）
- *
- * 存在理由：这个 harness 的失败大多不是"报错"，而是**静默降级**，只有真跑一次才暴露——
- * 评测里有一轮 5 题全零、总共只花 18.7 秒，原因是配置里那个代理端点根本不在线，而当时
- * 没有任何命令能在开跑之前告诉我这件事。同一类坑还有：模型名与网关不一致、角色文件写了
- * 不存在的工具名、本地预算大于平台硬限、产物账实漂移、历史里有坏行。
- * 本命令把这些"要到用时才知道"的事实一次摊开：每项给状态、一句实测结论、以及怎么办。
- *
- * 三条纪律：
- * 1. **只读**：不写盘、不改环境、不装全局代理、不删任何东西、不留临时文件。因此代理探测
- *    复用 `bench/proxy.ts` 抽出的 `probeProxyEndpoint`（只判端点通不通），而不是
- *    `selectBenchProxy`（它会改动本进程的出站配置）——诊断命令必须没有副作用。
- * 2. **不烧额度**：只做 `GET /models` 这类元数据往返与 TCP/TLS 预检；任何会产生 token 或
- *    消耗供应商配额的调用都不做。宁可少一项检查，也不让"跑个自检"变成一次消费。
- * 3. **采集与呈现分离**：`collectDoctorChecks` 只出事实（测试直接断言它），`renderChecks` 只排版。
  */
 import { spawnSync } from 'node:child_process';
 import { access, constants, readFile, stat } from 'node:fs/promises';
@@ -37,11 +23,15 @@ export type DoctorStatus = 'ok' | 'warn' | 'fail';
 export type DoctorGroup = '配置' | '出口' | '后端' | '存储' | '依赖';
 
 export interface DoctorCheck {
+  /** 检查所属类别，用于分组呈现。 */
   readonly group: DoctorGroup;
+  /** 检查项名称。 */
   readonly name: string;
   readonly status: DoctorStatus;
-  readonly fact: string;      // 实测结论，不是"应该没问题"
-  readonly fix?: string;      // 仅在非 ok 时出现：下一步做什么
+  /** 检查观察到的现状。 */
+  readonly fact: string;
+  /** 未通过时的处置建议；通过时省略。 */
+  readonly fix?: string;
 }
 
 const PROBE_TIMEOUT_MS = 3_000;
@@ -55,8 +45,11 @@ const reason = (error: unknown): string => (error instanceof Error ? error.messa
  * root 决定角色文件与产物账本的盘点位置（缺省项目根），测试据此指向临时目录。
  */
 export interface DoctorDeps {
+  /** 模型清单探测；缺省走真实网络。 */
   readonly probe?: (options: { readonly baseUrl: string; readonly apiKey: string }) => Promise<ModelProbeResult>;
+  /** 代理端点探测；缺省走真实网络。 */
   readonly probeProxy?: (raw: string, signal: AbortSignal) => Promise<void>;
+  /** 角色文件与产物账本的盘点根目录；缺省项目根。 */
   readonly root?: string;
   /** 运行时代理 API 是否可用：真实运行取 Node 能力，测试注入覆盖两分支（版本体检不该等真机）。 */
   readonly proxyApiSupported?: boolean;
@@ -126,8 +119,7 @@ export async function collectDoctorChecks(configPath?: string, deps: DoctorDeps 
   }
 
   // —— 出口 ——
-  // 来源判定复用 selectProxySource（env 优先），与实际出口同判据。此处曾写反成 config 优先：
-  // 自检报"可达"的那台与实际走的那台不同，等于把排障方向带反。
+  // 与实际出口共用来源判定，自检结论才与运行行为一致。
   const choice = selectProxySource(config?.networkProxy);
   const egress = choice.proxy;
   if (egress === undefined || choice.source === 'none') {
@@ -146,7 +138,7 @@ export async function collectDoctorChecks(configPath?: string, deps: DoctorDeps 
         ? 'Runner 注入的代理不可绕开：检查 Runner 代理是否可达。本机调试想绕开就清掉代理环境变量，改 config 不管用'
         : strict
           ? 'proxyOnUnavailable=fail：评测不发出目标请求，直接交失败说明。要么让代理可达，要么显式改为 direct'
-          : '评测会警告后绕过代理直连，本次出口为真实 IP。要么让代理可达，要么清空 network.proxy，免得每题都白等一次预检';
+          : '评测会警告后绕过代理直连，本次出口为真实 IP。请使代理可达，或清空 network.proxy 以直连';
       add({ group: '出口', name: '出站代理', status: 'fail', fact: `${egress} 预检失败：${reason(error)}`, fix });
     }
   }
@@ -252,7 +244,7 @@ export async function collectDoctorChecks(configPath?: string, deps: DoctorDeps 
   return out;
 }
 
-/** 目录存在性与写权限。不实际落盘：诊断命令留下临时文件本身就是缺陷。 */
+/** 目录存在性与写权限 */
 async function checkWritable(out: DoctorCheck[], name: string, dir: string): Promise<void> {
   if (!existsSync(dir)) {
     out.push({ group: '存储', name, status: 'ok', fact: `${dir} 尚不存在（首次使用时创建）` });
@@ -307,7 +299,7 @@ export function renderChecks(checks: readonly DoctorCheck[]): string {
   });
   const tally = (s: DoctorStatus): number => checks.filter((c) => c.status === s).length;
   const summary = `合计 ${checks.length} 项 · ${stdoutStyle.green(`${tally('ok')} 正常`)} · ${stdoutStyle.amber(`${tally('warn')} 需注意`)} · ${stdoutStyle.rose(`${tally('fail')} 阻断`)}`;
-  return `—— 适配器自检（只读：不写盘、不改代理、不烧额度）——\n\n${blocks.join('\n\n')}\n\n${summary}\n先看"阻断"项：它意味着一次真实运行会在某个环节静默失败。`;
+  return `—— 适配器自检（只读）——\n\n${blocks.join('\n\n')}\n\n${summary}\n先看"阻断"项：它意味着一次真实运行会在某个环节静默失败。`;
 }
 
 /** 命令入口：采集 → 呈现 → 退出码（有 fail 即 1，便于脚本与 CI 判定）。 */

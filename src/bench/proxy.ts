@@ -60,8 +60,7 @@ export interface ProxySourceChoice {
 /**
  * 出口来源判定：env 优先于 config，两者同串视为 config。
  *
- * 抽成纯函数是为了让 `dsh doctor` 与实际出口共用一份判据。曾经 doctor 取 `configured ?? env`、
- * selectBenchProxy 取 `inherited ?? configured`：自检探活的是 config 那台，跑分走的是 env 那台，
+ * 抽成纯函数，使 `dsh doctor` 与实际出口使用同一份来源判定，自检结论与运行行为一致。
  * 两个方向相反的结论同时摆出来，排障时只会把人带偏。顺序与"同串视为本机残留"的例外只此一处。
  */
 export function selectProxySource(configured: string | undefined): ProxySourceChoice {
@@ -107,8 +106,7 @@ export function proxyLabel(raw: string): string {
  *
  * **环境里的代理优先于配置里的**。Runner 注入的那台是平台唯一能核验的出口（文档："仅通过代理
  * 完成一次平台模型调用并返回合规输出后，才能通过启动预检；代理无法检查未经过它的直连"），
- * 而我本机配的那台在评测机上根本不存在。旧版取的是 configured ?? env，顺序写反过一次：
- * 本地死代理盖住了平台代理，预检失败后又把环境删干净，平台永远看不见这次调用。
+ * 本机配置的代理在评测机上通常不存在，故环境代理优先；评测机上只有本机配置代理时才按其策略降级。
  *
  * 因而两种来源的待遇不同：
  * - **env**：继承即不改动——不预检、不绕开、不重写 NO_PROXY（平台自己设过）、不删任何键。
@@ -150,8 +148,7 @@ export async function selectBenchProxy(
     }
     for (const key of PROXY_KEYS) {delete process.env[key];}
     delete process.env.NODE_USE_ENV_PROXY;
-    // 上一版这句只说"预检失败"，把真正的死因（连不上 / 超时 / 证书不认）弄丢了——
-    // 而三者处置完全不同，现在把它写进去。
+    // 错误文案保留具体原因，区分连接失败、超时与证书错误。
     diag('bench', `${error.code}：本地配置的代理 ${proxyLabel(selected)} 预检失败（${error.message.replace(/^PROXY_UNAVAILABLE：[^（]*（/, '').replace(/）。*$/, '')}），已绕过代理直连；本次出口为真实 IP。`
       + '（注意：平台启动预检要求模型调用经过它的代理，自行绕开会让预检看不到这次调用）');
     return { egress: 'direct', source };

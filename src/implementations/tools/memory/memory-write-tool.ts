@@ -46,7 +46,7 @@ export class MemoryWriteTool implements Tool, MemoryUsage {
   readonly name = 'memory-write';
   readonly description =
     '把**跨会话仍然有用**的结论写进长期记忆（下次运行时会以索引形式出现在你的系统提示里）。\n'
-    + '该记：验证过的方法与参数（某站点的可用接口、有效选择器、必须携带的头）、踩过的坑与绕法、'
+    + '应记：验证过的方法与参数（站点的可用接口、有效选择器、必需请求头）、已知问题与绕法、'
     + '用户对格式/语言/风格的明确偏好、项目里既有的约定与位置。\n'
     + '不该记：一次性的事实（"本次搜到 3 篇论文"）、能随手重查的东西、大段原文、任何密钥或 cookie 值'
     + '（记忆目录会进版本库，最多写"凭据在 config.json 的 search.apiKey"这类位置描述）。\n'

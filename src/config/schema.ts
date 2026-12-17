@@ -59,7 +59,7 @@ export const userConfigSchema = z.object({
     // 单次工具调用的挂钟截止（毫秒）：超时回喂错误继续循环，不依赖工具自觉；
     // 工具自带 timeoutMs 优先于本值，长任务工具（批量/外部下载器）靠那层声明豁免。
     toolTimeoutMs: z.number().int().min(0).default(600_000)
-      .describe('缺省 10 分钟；0=不限（不推荐：一个卡死的外部动作会拖住整轮）'),
+      .describe('缺省 10 分钟；0 表示不限，可能导致外部动作占用整轮时间'),
     maxParallelTools: z.number().int().min(1).max(64).default(8)
       .describe('同轮并发工具调用上限；缺省 8，按此值分批执行，防止一轮打爆接口级限流与本地句柄'),
   }),
@@ -117,7 +117,7 @@ export const userConfigSchema = z.object({
   /** 评测适配（可整块省略 = 取下列缺省）。启动形态由平台契约规定：
    * `dsh --baseurl <地址> --key <凭据> prompt "<题目>"`，每题在独立临时目录里跑一轮。
    * 这里只放"跑之前可能要拧的旋钮"；协议细节（<hb_result> 标记、trace 行形状、产物盘点）
-   * 写死在 src/bench/，不做成配置——契约没有可调项，留旋钮只会调出不被平台认可的成绩。
+   * 这些细节写在 src/bench/ 中；协议契约不提供配置项。
    */
   bench: z.object({
     profile: z.string().min(1)
@@ -131,7 +131,7 @@ export const userConfigSchema = z.object({
     supportsTools: z.boolean().optional()
       .describe('平台端点是否支持原生 tool_calls；未写时继承指定 provider，false 时套文本协议兜底'),
     platformLimitMs: z.number().int().positive().max(3_600_000)
-      .describe('数据集的题目硬限时；Runner 不传，默认依据 websearch-bench@v1 实测'),
+      .describe('题目硬限时；Runner 不传时采用预置默认值'),
     budgetMs: z.number().int().min(10_000).max(3_600_000)
       .describe('本地整题挂钟预算，含收尾，须低于数据集硬限时'),
     toolResultReserveMs: z.number().int().min(1_000).max(300_000)

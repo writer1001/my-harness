@@ -2,7 +2,7 @@
  * factory.ts —— 检索后端装配：把配置里的选型信息变成具体后端实例
  *
  * 选型集中在这一步，不散落在工具或别处。多家时套一条 FallbackSearchProvider（按优先级轮询），
- * 只有一家可用时直接交那一家——不给单后端套无谓的壳，`provider.name` 因此要么是这家本身，
+ * 只有一家可用时直接返回该实例，不额外包装；`provider.name` 因此是这一家本身，
  * 要么是 `a→b` 这样的实际链路。
  *
  * 顺序与取凭据都在这里定，工具层与模型层都不感知：**模型看到的 web-search 契约一字不改**，
@@ -51,7 +51,7 @@ export function createSearchProvider(config: SearchProviderConfig): SearchProvid
     }
   }
   if (built.length === 0) {
-    // 一个后端都建不起来 = 配置错误，死在装配期而不是拖到对话中途（同单后端时代的行为）。
+    // 没有可用后端说明配置有误，在装配期即报错，避免拖延到运行时。
     throw new Error(
       '配置错误：未提供检索 API Key（配置项 search.apiKey；Tavily 免费额度见 tavily.com，'
       + '或填 search.serperKey 走 Serper）',

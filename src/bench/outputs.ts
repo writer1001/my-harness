@@ -57,7 +57,7 @@ async function walk(workdir: string, relDir: string, out: Map<string, number>): 
 
 /**
  * 列出新增或改动的文件并配一句非空简介；简介里的凭据同样被替换。
- * 上限 30 是因为 Runner 会真读每个文件；选哪 30 个由题目决定而不是只由新旧决定：
+ * 上限由 Runner 实际读取成本决定；入选文件按题目相关性排序，而非仅按时间新旧：
  * 模型先写 answer.txt 再批量产中间文件时，单纯取最新会把被判分的那一个挤出去。
  */
 export async function collectOutputs(

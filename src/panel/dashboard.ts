@@ -88,7 +88,7 @@ export async function overviewStats(ctx: PanelContext): Promise<OverviewStats> {
  *
  * 这里曾有第二份独立实现，其中侧车名切片写成 `slice(0, -'.todo.json.length')`
  * （`.length` 误入引号，求值成 NaN），使"在册会话"判定恒假，`0=全清` 会删掉
- * 正在使用的会话清单。教训：删除范围规则重复一遍，就给了它漂移的机会。
+ * 正在使用的会话清单。删除范围的判定只保留一处定义，避免不同路径各自解释。
  */
 export interface GovernancePreview {
   readonly keepDays: number;

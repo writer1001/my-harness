@@ -79,7 +79,7 @@ const MATCH_REPORT_CAP = 20;
  * 限时评测单题撑不过这个窗口，等效于题内全程有效。
  */
 const FAILURE_MEMO_TTL_MS = 120_000;
-/** 连续失败到这个次数，下一次同 URL 调用直接短路（实测：同一 403 页被连抓 10 次，烧掉 25 秒与 5 个轮次）。 */
+/** 同一 URL 连续失败达此次数后，后续调用直接短路而不发网络请求。 */
 const FAILURE_BLOCK_THRESHOLD = 2;
 /** 登记簿上限：超出逐出最旧条目，长跑会话不致无界增长。 */
 const FAILURE_MEMO_CAP = 400;
@@ -248,8 +248,7 @@ export class FetchTool implements Tool {
     if (stale?.etag !== undefined) {conditional['If-None-Match'] = stale.etag;}
     else if (stale?.lastModified !== undefined) {conditional['If-Modified-Since'] = stale.lastModified;}
 
-    // 连续失败熔断：已经失败过的 URL 不再碰网络（世界遗产题实测同一 403 页连抓 10 次，
-    // 烧掉 25 秒与 5 个轮次）。缓存新鲜命中已在上方提前返回，不在此列。
+    // 连续失败的 URL 不再发起网络请求；新鲜缓存命中已在上方提前返回。
     const blocked = this.failureMemoHit(url);
     if (blocked !== undefined) {return blocked;}
 
@@ -270,8 +269,7 @@ export class FetchTool implements Tool {
           fetchImpl: this.doFetch, allowPrivate: this.allowPrivate, viaProxy: this.viaProxy, session: this.session,
         });
 
-        // 访客墙（432/401/403/跳登录）：先走一次入口页建立游客态再重试——实测这是微博、
-        // 小红书一类站的唯一匿名通路。markWarmed 保证每主机只试一次，不会反复挠门。
+        // 访客墙（432/401/403/跳登录）：先取入口页建立游客态再重试。markWarmed 确保每个主机只预热一次。
         if (method === 'GET' && !response.ok
           && this.session.shouldWarmUp(url, response.status, response.url)) {
           this.session.markWarmed(url);
@@ -310,8 +308,7 @@ export class FetchTool implements Tool {
         // 成功：二进制判定 → 体积闸门下读 body → 按类型提取 → 超长截断 → 返回。
         // 整读被 safe-body 拦下：超限的对方响应不该把本进程撑爆。
         const contentType = response.headers.get('content-type') ?? '';
-        // 二进制体在 content-type 上就明说时（图片/PDF/压缩包），连读都不读：读进来也只是
-        // 把乱码字节灌进上下文（实测一张 PNG dump 出 8KB，模型还当"页面内容"接着猜）。
+        // content-type 已表明是二进制体（图片/PDF/压缩包）时不读响应：文本内容提取对它们没有意义。
         const declaredBinary = classifyBinaryBody(contentType, undefined);
         if (declaredBinary !== undefined) {
           await discardBody(response);
@@ -328,9 +325,7 @@ export class FetchTool implements Tool {
         }
         const body = isHtmlContent(contentType, raw) ? extractReadableText(raw) : raw;
 
-        // 空正文是反爬的常见成败形态：访客墙不总是回 403/432，也会回 200 但把你打发走。
-        // 实测现场：微博容器接口同一会话里第二发返 200 零字节。不显式说出来的话，
-        // 模型会把它当成"这个号确实没内容"——静默失效比报错难查得多。
+        // 访客墙也可能返回 200 加空正文；必须显式报错，否则模型会误判为页面无内容。
         if (body.trim() === '') {
           const empty = `HTTP ${response.status} 但正文为空（可能是访客墙、需要登录态或接口已变）；不要据此断定该页无内容`;
           this.recordFailure(url, empty);
@@ -499,8 +494,7 @@ function windowed(body: string, maxChars: number, offset: number, find?: string)
 
 /**
  * 把模型的查找串编成"逐词宽容"的正则：词与词之间允许出现至多 FIND_GAP 个空白或标点，
- * 因为提取后的正文里同一句话常被换行、括号、引号拆开——实测 "recall (3% of tokens)" 用
- * 严格空白匹配就命中不了，模型只能退回反复重取整页，正是本参数要消灭的行为。
+ * 因为提取后的正文常把同一句话拆到多行或用标点隔开；严格匹配会漏掉命中，迫使调用方重复取整页。
  * 间隔有上限，是为了不在两段无关正文之间制造假命中。所有词内元字符转义：
  * 这里收的是原话，不是正则语法。
  */

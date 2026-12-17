@@ -33,10 +33,14 @@ export const mbToBytes = (mb: number): number => mb * MB_BYTES;
 export const bytesToMb = (bytes: number): number => bytes / MB_BYTES;
 
 export interface ResolvedLLMProvider {
+  /** 接口方言标识，如 openai-chat。 */
   readonly type: string;
+  /** 服务端点地址。 */
   readonly baseUrl: string;
+  /** 模型名。 */
   readonly model: string;
-  readonly apiKey: string;    // 空串 = 未配，fail-at-use
+  /** 凭据；空串表示未配置，在使用时报错。 */
+  readonly apiKey: string;
   readonly supportsVision: boolean;  // 缺省 false（当作文本模型）
   readonly supportsTools: boolean;   // 缺省 true；false 时工厂套文本协议兜底
   readonly cacheControl: boolean;    // 缺省 false；仅 Anthropic 方言据此打显式缓存断点
@@ -44,15 +48,22 @@ export interface ResolvedLLMProvider {
 
 /** 按用途分流的后端序列（llmProviders 下标）；缺项 = 回退全序列。 */
 export interface ResolvedRouting {
+  /** 主任务可用的后端下标序列。 */
   readonly task?: readonly number[];
+  /** 标题生成可用的后端下标序列。 */
   readonly title?: readonly number[];
+  /** 摘要压缩可用的后端下标序列。 */
   readonly summarize?: readonly number[];
 }
 
 export interface ResolvedDefaults {
+  /** 单次任务的最大模型轮数。 */
   readonly maxTurns: number;
+  /** 采样温度。 */
   readonly temperature: number;
+  /** 核采样概率阈值。 */
   readonly topP: number;
+  /** 单次生成的 token 上限。 */
   readonly maxTokens: number;
   readonly toolFreshTurns: number;   // 折叠投影：保留全文的最近工具轮数（0=关闭）
   readonly toolTimeoutMs: number;    // 单次工具调用挂钟截止（0=不限），工具自带值优先
@@ -63,7 +74,8 @@ export interface ResolvedDefaults {
 export interface ResolvedBench {
   readonly profile: string;        // bench 模式的角色名
   readonly providerIndex: number;  // 继承哪一项 provider 的能力声明
-  readonly platformLimitMs: number; // 数据集实测限时；Runner 不传
+  /** 题目硬限时；Runner 不传时取配置的默认值。 */
+  readonly platformLimitMs: number;
   readonly toolResultReserveMs: number; // 工具停止后留给模型收束
   readonly budgetMs: number;       // 整题挂钟预算（到点取消收场，留收尾时间）
   readonly finalizeReserveMs: number;

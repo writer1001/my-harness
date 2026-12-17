@@ -1,9 +1,8 @@
 /**
  * net-error.ts —— 连接类网络错误的出口提示与代理判定
  *
- * 两件事，都源于一次实测：配了出站代理而代理不可用时，每个后端与每个抓取工具都只报
- * `fetch failed`——字面完全看不出这跟代理有关，而实测里这些端点本可直连（同一时刻直连
- * deepseek 返 401、modelscope 返 200，都是正常答复；经死代理两者一起挂）。
+ * 出站代理不可用时，连接层失败常只表现为 `fetch failed`，无法从字面判断与代理有关。
+ * 本模块为这类错误补上代理提示，并提供统一的环境代理判定。
  *
  * 本模块只在"连接根本没建立起来"这类错误上补一句代理提示。服务端明确答复的错误
  * （401/429/500）一律不加——那些恰好说明路是通的，加提示就是把人往错的方向引。
@@ -29,6 +28,17 @@ function proxyFromEnv(): string {
     if (value !== '') {return value;}
   }
   return '';
+}
+
+/**
+ * 可安全念出的代理身份：只留协议与主机端口，丢掉 user:pass 与路径。
+ * 代理 URL 常带认证凭据，念进模型上下文就是泄密——所有提示文案一律走这里。
+ */
+export function proxyFromEnvSafe(): string {
+  const raw = proxyFromEnv();
+  if (!URL.canParse(raw)) {return '';}
+  const url = new URL(raw);
+  return `${url.protocol}//${url.host}`;
 }
 
 /**

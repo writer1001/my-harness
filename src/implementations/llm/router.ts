@@ -5,8 +5,8 @@
  * 或缺凭据时换下一个，全部失败才抛最后一个错误。流式调用一旦开始吐出内容就不再
  * 切换——中途换后端会让用户看到重复输出，宁可报错也不重复。
  *
- * 冷却：某后端失败后记一个短窗口，窗口内的后续调用把仍在冷却的后端排到末尾。
- * 否则首选后端持续故障时，每一轮 LLM 调用都要先白烧一次必然失败的请求（延迟 + 费用）。
+ * 冷却：某后端失败后记一个短窗口，窗口内的后续调用把仍在冷却的后端排到末尾，
+ * 避免首选后端持续故障时每轮都先发起一次注定失败的请求。
  * 冷却中的后端并未出局，仍作为兜底参与本轮尝试，因此"全部失败抛最后一个错误"的
  * 终局不变；窗口过期自然恢复原位。这是纯内部调度状态，不触碰发给模型的任何内容，
  * 也不影响前缀缓存。
@@ -77,8 +77,7 @@ export class LLMProviderRouter implements LLMProvider {
   async chat(history: readonly Message[], options: ChatOptions = {}): Promise<ChatResponse> {
     let lastError: unknown;
     for (const attempt of this.attempts()) {
-      // 取消信号已起效就不再碰任何后端：signal 对所有后端同样生效，轮换只是白烧
-      // 几次调用与日志。"调用方停手了"与"这个后端坏了"是两件事。
+      // 取消信号已起效就不再访问后端：轮换无法改变取消状态，只会产生多余的调用与日志。
       if (aborted(options.signal)) {throw new Error('LLM 调用已取消');}
       try {
         const response = await attempt.provider.chat(history, options);

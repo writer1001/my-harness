@@ -279,8 +279,18 @@ follow, because a document that reads like a diff of annotations is not a docume
 
 ## Comment convention
 
-- Explain why and what problem is solved; never restate what the code says.
-- Define a term in plain words at first use.
+Comments and documentation describe the current contract, not how the code got here. Use the
+following rules for every comment, JSDoc block and prose paragraph.
+
+- Explain what a thing is, what it guarantees, and why the design is that way. State the
+  invariant or trade-off in the present tense. Do not narrate earlier versions, particular incidents,
+  dates, run measurements, specific counts, or what a previous implementation did wrong.
+- Prefer declarative sentences over parenthetical asides. At most one bracket pair per line; an
+  explanation long enough to be a clause belongs in the sentence.
+- Define a term in plain words at its first use. Every public interface field carries a JSDoc line
+  stating its meaning; a short trailing note is acceptable only when the name is already clear.
+- Use one vocabulary across comments, docs and diagnostics. Name concepts by their contract terms,
+  not by metaphors or case-specific phrasing. Do not hard-code counts that change with later commits.
 - Formal, precise wording. Compact one-line bodies when the work is short.
 
 ## Extension point: adding a tool plugin

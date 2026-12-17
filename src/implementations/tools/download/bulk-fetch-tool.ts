@@ -55,7 +55,7 @@ export class BulkFetchTool implements Tool {
   constructor(options: BulkFetchToolOptions = {}) {
     this.root = resolve(options.root ?? projectRoot());
     this.budgetMs = options.budgetMs ?? 600_000;
-    this.timeoutMs = this.budgetMs + 480_000;  // 预算在条目间自查，这里只兜"单条卡死在预算边界"的尾账
+    this.timeoutMs = this.budgetMs + 480_000;  // 总预算由条目自查，此处为单条下载超出预算边界留出余量
     this.downloader = new FileDownloadTool({
       root: this.root,
       robotsDefault: options.robotsDefault ?? 'respect',

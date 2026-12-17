@@ -23,7 +23,7 @@ function collectViewer(): TurnViewer & { readonly notes: readonly string[] } {
 
 /**
  * 跑一轮任务 = `dsh prompt` / `dsh continue` 的网页等价：现场装配 runtime → runAndRecord → 丢弃。
- * 不持长驻会话态——史实在 trace，每轮重放（continue 同源路径），面板与 CLI 永远一致。
+ * 不持有长驻会话状态；事实记录于 trace，每轮重放，使面板与命令行行为一致。
  * 同会话并发双跑由路由层的忙碌集拦截（这里不管）；signal 来自请求断开，用户关页即弃本轮。
  */
 export async function runTurn(

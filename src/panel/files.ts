@@ -26,7 +26,7 @@ export interface FileRow extends ManifestEntry {
 
 const DOCX_EXT = new Set(['.docx', '.doc']);
 
-/** 文本预览上限：整份读进内存再渲染，不设防则点开一个几十兆日志会把面板拖死。 */
+/** 文本预览的字符上限；全文读入内存后渲染，超出时截断以保护面板响应。 */
 const TEXT_PREVIEW_MAX_BYTES = 1024 * 1024;
 
 /**

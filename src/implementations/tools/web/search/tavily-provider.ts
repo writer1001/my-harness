@@ -1,8 +1,7 @@
 /**
  * tavily-provider.ts —— 需 Key 的检索后端（免费额度）
  *
- * 走 Tavily 的 REST 接口。缺凭据在构造期就抛错——
- * 配置错误死在装配阶段，不拖到对话中途才炸。
+ * 通过 Tavily 的 REST 接口检索。缺少凭据时在构造期报错，使配置错误尽早暴露。
  */
 import type {
   SearchProvider,

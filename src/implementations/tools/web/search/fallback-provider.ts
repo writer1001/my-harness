@@ -9,18 +9,34 @@
  * - **成功才停**：抛错与"0 条结果"都算这家没帮上忙（空结果对模型无用，与失败等价）。
  * - **预算优先于轮询**：每家的尝试时间取 min(单家上限, 剩余预算)。剩余不足一个最小尝试就整体
  *   收手，而不是"再试一家然后一起被超时掐掉"——评测里单次工具调用被硬顶封顶，链尾那几次
- *   根本跑不完，白等。
+ *   则无法在时限内完成，不应发起。
  * - **外部取消不吞**：调用方的信号已触发就不再换下一家，直接把取消交回上层。
  *
  * 失败原因逐家留下并拼进最终错误：只说"搜索失败"无法区分"没网"与"额度用尽"，而这两件事的
  * 处置完全不同（前者重试无用，后者该换配置）。
  */
 import { aborted } from '../../../../utils/abort.js';
+import { proxyHint } from '../../../../utils/net-error.js';
 import type {
   SearchProvider,
   SearchProviderOptions,
   SearchProviderResult,
 } from './search-provider.js';
+
+/**
+ * 出口级故障的文本特征：超时与连接失败。与"额度用尽/限流/键无效"这类该换家的错误相反，
+ * 这几类错误通常出自所有后端共用的出站通路；继续轮换只会重复等待同一个故障。
+ */
+const EGRESS_FAILURE = /timeout|timed out|aborted due to|fetch failed|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network error/i;
+
+function isEgressFailure(error: unknown): boolean {
+  if (!(error instanceof Error)) {return false;}
+  const cause = (error as Error & { cause?: { code?: string; message?: string } }).cause;
+  return EGRESS_FAILURE.test(`${error.name} ${error.message} ${cause?.code ?? ''} ${cause?.message ?? ''}`);
+}
+
+/** 连续出口故障达到阈值即判定通路不可用，不再轮换后端。 */
+const EGRESS_STREAK_LIMIT = 2;
 
 /** 链上的一节：后端实例 + 这一家能给的时间上限。 */
 export interface SearchBackend {
@@ -62,7 +78,13 @@ export class FallbackSearchProvider implements SearchProvider {
 
   async search(query: string, options: SearchProviderOptions): Promise<SearchProviderResult> {
     const failures: string[] = [];
+    let egressStreak = 0;
     for (const [index, backend] of this.backends.entries()) {
+      // 连续出口故障已达阈值：再换一家也是同一条坏路，提前收手（省一个完整超时窗口）。
+      if (egressStreak >= EGRESS_STREAK_LIMIT) {
+        failures.push(`${backend.provider.name}：出口连续故障，未再尝试`);
+        break;
+      }
       const budget = this.attemptBudget(options.deadlineAtMs, backend.timeoutMs ?? this.perBackendMs);
       if (budget !== undefined && budget < MIN_ATTEMPT_MS) {
         failures.push(`${backend.provider.name}：剩余预算 ${Math.max(0, Math.round(budget))}ms 不足以再试一家`);
@@ -79,9 +101,12 @@ export class FallbackSearchProvider implements SearchProvider {
       } catch (error: unknown) {
         if (aborted(options.signal)) {throw error;} // 外层取消：不换家，原样交回
         failures.push(`${backend.provider.name}：${error instanceof Error ? error.message : String(error)}`);
+        egressStreak = isEgressFailure(error) ? egressStreak + 1 : 0;
       }
     }
-    throw new Error(`检索全部失败（${this.name}）：${failures.join('；').slice(0, 400)}`);
+    const egressDown = egressStreak >= EGRESS_STREAK_LIMIT;
+    const hint = egressDown ? (proxyHint(new Error(failures.join(' '))) ?? '') : '';
+    throw new Error(`检索全部失败（${this.name}${egressDown ? '，出口连续故障' : ''}）：${failures.join('；').slice(0, 400)}${hint === '' ? '' : ` · ${hint}`}`);
   }
 
   /** 这一家能给多久：单家上限与剩余预算取紧的那个；拿不到预算就只用自己的上限。 */

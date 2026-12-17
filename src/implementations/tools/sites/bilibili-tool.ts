@@ -33,8 +33,7 @@ export interface BilibiliToolOptions {
 export class BilibiliTool implements Tool {
   readonly name = 'bilibili';
   // 纯只读：同轮相邻调用可并行执行（AgentLoop 按本声明分组，结果按调用序写回）。
-  // 刻意不声明并发：实测投稿列表接口在同轮连发时第二次就被拒（见 docs/measurements.md），
-  // 并行只会把"一次能成"变成"两次都废"。
+  // 刻意不声明并发：投稿列表接口在同轮连发时后续请求会被拒绝。
   readonly description =
     '读取 B 站（bilibili）的结构化信息：给 BV 号或视频链接返回标题、UP 主、发布日期、时长、播放与弹幕数、'
     + '简介、分 P 列表；给 UID 或空间链接返回该 UP 主最新投稿列表（标题/BV/日期/播放）。'
@@ -49,7 +48,7 @@ export class BilibiliTool implements Tool {
   private readonly adapter: BilibiliAdapter;
 
   constructor(options: BilibiliToolOptions = {}) {
-    // 不注入站点浏览态：实测带游客 cookie 打 B 站接口反而被 412 拒（见 adapters/bilibili.ts）。
+    // 不注入站点浏览态：带游客 cookie 访问该接口可能被风控拒绝。
     this.adapter = new BilibiliAdapter(options.fetcher ?? new HttpFetcher());
   }
 

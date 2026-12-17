@@ -159,7 +159,7 @@ export class SiteCrawlTool implements Tool {
     }
 
     // 内部预算与运行级截止取更早者。被编排层 race 放弃等于丢掉已抓到的每一页，
-    // 而在截止前 1 秒自行收轮能把部分结果交回去——"部分交付优于全丢"要靠这一步才成立。
+    // 在截止前留出余量自行收轮，以便交回已获取的部分结果。
     const internalEnd = Date.now() + this.budgetMs;
     const capEnd = context.deadlineAtMs === undefined ? Number.POSITIVE_INFINITY : context.deadlineAtMs - 250;
     const deadline = Math.min(internalEnd, capEnd);
@@ -186,8 +186,7 @@ export class SiteCrawlTool implements Tool {
       const itemOrigin = new URL(item.url).origin;
       if (item.depth > 0) {
         const pacePolicy = this.robotsDefault === 'respect' ? await getPolicy(itemOrigin) : undefined;
-        // 节流基线取"本轮记录"与"浏览态记录"的较近者：后者跨调用存活，所以上一回合刚扫过这个站、
-        // 这一回合接着扫时仍会被拦一下——逐轮局部记录做不到这件事。
+        // 节流基线取本轮记录与浏览态记录中较晚者；后者跨调用存活，保证连续多轮抓取仍遵守站点间隔。
         const remembered = this.session.lastHitAt(item.url);
         if (remembered !== undefined && remembered > (lastHitAt.get(itemOrigin) ?? 0)) {lastHitAt.set(itemOrigin, remembered);}
         const delayMs = Math.max(delay_ms, (pacePolicy?.crawlDelaySec ?? 0) * 1_000);

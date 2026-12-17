@@ -95,7 +95,7 @@ export interface TokenUsage {
   /**
    * 写入提示缓存的输入 token 数（Anthropic `cache_creation_input_tokens`）。
    * 显式缓存断点要付写入溢价，它不是命中数的子集、也不是免费的一次性动作；
-   * 与 cachedTokens 一起才能判断"开断点到底划不划算"（命中率低时写溢价会反噬）。
+   * 与 cachedTokens 一起才能评估缓存断点的收益；命中率低时额外开销会超过收益。
    * 只有需要显式断点的方言上报，其余厂商不报就缺席，绝不伪造 0。
    */
   readonly cacheCreationTokens?: number;

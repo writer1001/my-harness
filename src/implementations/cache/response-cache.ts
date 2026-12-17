@@ -1,18 +1,14 @@
 /**
  * response-cache.ts —— 文本响应的磁盘缓存
  *
- * 一次调研里同一个页面常被反复取回：换个措辞再问、失败重试、多轮追问，每次都发
- * 真请求，既慢又白烧额度。本模块把文本响应按命名空间加请求要素哈希成键，一条一个
- * JSON 文件存盘，有效期内命中直接返回，一个包都不发。文件形态沿用运行记录的取向，
- * 出问题时人能直接翻。
+ * 同一页面在一次调研中常被再次取回。本模块以命名空间与请求要素的哈希为键，把文本响应
+ * 逐条存成 JSON 文件；有效期内的请求直接命中本地副本，不再发起网络请求。
  *
  * 新鲜度两级：期内直接用；过期但存过服务器指纹时发条件请求，对岸答"没变"就用
  * 极小流量确认复用旧副本并刷新时间窗——这是增量重爬的正解；再验证本身失败也退回
  * 旧副本，旧数据胜过没数据。
  *
- * 两条边界定调。什么能进：只有 GET、成功、文本类的响应；二进制走下载落盘，那本身
- * 就是持久化。失败去哪：这里的任何异常都降级为未命中，绝不打断主流程——缓存是
- * 加速器，不许变成故障源。
+ * 这里的任何异常都降级为未命中，不打断主流程——缓存是加速器，不变成故障源。
  */
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
@@ -21,28 +17,43 @@ import type { CacheConfig } from '../../types/index.js';
 import { diag } from '../../utils/logger.js';
 
 interface CacheRecord {
+  /** 请求要素的哈希，作为条目文件名。 */
   readonly key: string;
-  readonly label: string;      // 人类可读的键来源（URL 或查询词），仅供排查
-  readonly storedAt: number;   // Unix 毫秒
+  /** 键对应的原始请求，供人工排查。 */
+  readonly label: string;
+  /** 写入时刻，Unix 毫秒。 */
+  readonly storedAt: number;
+  /** 过期时刻，Unix 毫秒。 */
   readonly expiresAt: number;
+  /** 缓存的响应正文。 */
   readonly body: string;
-  readonly etag?: string;      // 服务器指纹（响应头 ETag）
-  readonly lastModified?: string; // 备用指纹 Last-Modified
+  /** 响应头 ETag，用于条件请求再验证。 */
+  readonly etag?: string;
+  /** 响应头 Last-Modified，ETag 缺席时的备用指纹。 */
+  readonly lastModified?: string;
 }
 
-/** 查询结果：body + 新鲜度 + 可再验证信息。 */
+/** 缓存查询结果：正文、新鲜度与再验证所需的服务器指纹。 */
 export interface CacheEntry {
+  /** 缓存的响应正文。 */
   readonly body: string;
+  /** 是否仍在有效期内，可直接复用。 */
   readonly fresh: boolean;
+  /** 响应头 ETag，过期时用于条件请求。 */
   readonly etag?: string;
+  /** 响应头 Last-Modified，ETag 缺席时的备用指纹。 */
   readonly lastModified?: string;
 }
 
 interface FileRow {
+  /** 缓存条目的文件名（不含扩展名）。 */
   readonly name: string;
+  /** 文件修改时刻，Unix 毫秒。 */
   readonly mtime: number;
+  /** 文件字节数。 */
   readonly size: number;
 }
+
 
 /** 可缓存的内容类型：文本类；二进制（image/audio/video/zip/octet-stream）不缓存。 */
 export function isCacheableContentType(contentType: string): boolean {
@@ -56,7 +67,7 @@ export function isCacheableContentType(contentType: string): boolean {
 
 /**
  * 缓存键的形状：32 位小写十六进制（sha256 切片的结果）。
- * 全仓唯一判定点——路由层拿它定 400 语义，本模块拿它在 pathFor 单点闸住
+ * 全仓统一判定点——路由层拿它定 400 语义，本模块拿它在 pathFor 单点闸住
  * 一切"键→文件路径"的拼接；两处共用一个谓词，形状定义不会漂移。
  */
 export function isCacheKey(key: string): boolean {return /^[0-9a-f]{32}$/.test(key);}
@@ -82,8 +93,7 @@ export class ResponseCache {
 
   /**
    * 键 → 文件路径的唯一出口：形状不合的键根本变不成路径（含 `..`、斜杠、空字节等
-   * 一切越目录形态）。调用方拿到 undefined 就当"无此条目"处理，不抛错——本模块
-   * 的失败姿势一律是降级。
+   * 一切越目录形态）。调用方拿到 undefined 就当"无此条目"处理。
    */
   private pathFor(key: string): string | undefined {
     if (!isCacheKey(key)) {return undefined;}

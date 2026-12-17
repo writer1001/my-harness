@@ -13,12 +13,16 @@ import { zodSchemaToToolParameters } from '../../../../utils/zod-to-schema.js';
 import { projectRoot } from '../../../../utils/project-root.js';
 import { withinRootDir } from '../../support/path-safety.js';
 import { parseToolArgs } from '../../support/tool-args.js';
+import { proxyActiveFromEnv, proxyFromEnvSafe } from '../../../../utils/net-error.js';
 import type { CommandExecutor, CommandResult } from './executor.js';
+
+/** curl/wget 的连接失败特征（它们在退出码 + stderr 里报，不走异常）。 */
+const CURL_CONNECT_FAILURE = /Failed to connect to|couldn't connect|could not connect|Connection refused|Proxy Connection failed|timed out/i;
 
 export const shellParameters = z.object({
   command: z.string().min(1).describe('要执行的 shell 命令'),
   cwd: z.string().optional().describe('工作目录（相对项目根，"." 或省略 = 项目根）'),
-  timeout_ms: z.number().int().min(1000).max(300_000).default(30_000).optional().describe('超时（毫秒），默认 30000'),
+  timeout_ms: z.number().int().min(1000).max(60_000).default(30_000).optional().describe('超时（毫秒），默认 30000，上限 60000；需要更长请拆分命令'),
 });
 
 export type ShellToolArgs = z.infer<typeof shellParameters>;
@@ -39,8 +43,8 @@ export class ShellTool implements Tool {
   private readonly executor: CommandExecutor;
   private readonly defaultCwd: string;
   private readonly maxOutputChars: number;
-  /** Tool 契约截止：参数 timeout_ms 上限 300s + 强杀与回喂余量；不靠它兜底，进程层自己先杀。 */
-  readonly timeoutMs = 360_000;
+  /** Tool 契约截止：参数上限 60s + 强杀与回喂余量；不靠它兜底，进程层自己先杀。 */
+  readonly timeoutMs = 90_000;
 
   constructor(options: ShellToolOptions) {
     this.executor = options.executor;
@@ -78,6 +82,13 @@ function formatResult(result: CommandResult, maxChars: number): string {
   ];
   if (result.stderr !== '') {
     lines.push(`stderr:\n${truncateText(result.stderr.trimEnd(), maxChars)}`);
+  }
+  // curl/wget 的代理失败以退出码和 stderr 返回，不经异常路径，故在排版层补提示。
+  // 仅在环境已配置代理且输出含连接失败特征时提示。
+  if (!result.timedOut && result.aborted !== true && proxyActiveFromEnv()
+    && CURL_CONNECT_FAILURE.test(`${result.stderr} ${result.stdout}`)) {
+    const label = proxyFromEnvSafe();
+    lines.push(`提示：这看起来是出站代理${label === '' ? '' : ` ${label}`}不可达；网络命令可加 --noproxy '*' 直连验证，或确认代理是否在运行。`);
   }
   return lines.join('\n');
 }

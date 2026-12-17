@@ -9,7 +9,7 @@
  * 代价要如实标注两条：调用信息以纯文本形态过一遍模型，遵守度低于原生通道（所以解析
  * 失败一律 fail-open 当最终回答，绝不硬猜）；流式模式下无法边看边判定，只能缓冲到
  * 结束再吐，该后端的流式体验降级为"一次性"。supportsTools=false 的端点本就稀有，
- * 这两条换"能力存在"是划算的。
+ * 这两处以约束换取能力可用。
  */
 import { randomUUID } from 'node:crypto';
 import type { ChatOptions, ChatResponse, LLMProvider, Message, StreamChunk, Tool } from '../../types/index.js';

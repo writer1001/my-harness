@@ -82,7 +82,7 @@ async function main(): Promise<void> {
   }
 
   if (parsed.type === 'trace') {
-    // trace 族不读 config（历史教训：纯文件操作免密钥依赖）；目录由 --outputdir 定。
+    // trace 族只做文件操作，不读配置，也不依赖密钥；目录由 --outputdir 指定。
     await runTraceCommand(parsed);
     return;
   }

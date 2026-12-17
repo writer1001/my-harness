@@ -83,9 +83,13 @@ export interface AgentLoopOptions {
 export type AgentFinishReason = 'stop' | 'max_turns' | 'error' | 'cancelled';
 
 export interface AgentRunResult {
+  /** 本轮最终文本。 */
   readonly text: string;
+  /** 实际执行的模型轮数。 */
   readonly turns: number;
+  /** 收场原因。 */
   readonly finishReason: AgentFinishReason;
+  /** 出错时的原因；正常收场时省略。 */
   readonly error?: string;
   readonly usage?: TokenUsage;
   readonly toolCallsCount: number;
@@ -96,8 +100,7 @@ export interface AgentRunResult {
    * 那一刻起循环停止供给工具，模型只能在已有证据上作答。
    *
    * 没有这个字段，被截断的作答与自然收束同形（都是 finishReason:'stop'），而两者含义相反：
-   * 前者说明"检索没做完就被迫收口"，是限时跑分里最该知道的失败模式。上一轮实测 6 题里
-   * 5 题 turns 恰好等于 maxTurns，复盘时看不出这层，只能靠猜。
+   * 前者表示工作未完成就被迫收口，与自然结束的含义不同，须在结果里可区分。
    */
   readonly finalized?: boolean;
 }
@@ -298,9 +301,7 @@ export class AgentLoop {
   /**
    * 轮首那道共用的闸门。
    *
-   * 收束窗的判据只在这里定义一次：**轮次到顶**或**剩余工作窗只剩预留量**，都从本轮起停止给
-   * 模型工具（见 modelInput/chatOptions）。此前这条式子在两个入口各抄一遍，"限时到点先收口再
-   * 交卷"这个行为要改就得同时改两处。
+   * 收束窗的判据只在这里定义一次：轮次到顶，或剩余工作窗只剩预留量。两种情况下本轮起不再向模型提供工具。
    */
   private beginTurn(signal: AbortSignal | undefined, turn: number, maxTurns: number): TurnGate {
     if (aborted(signal) || (this.remainingWorkMs?.() ?? Infinity) <= 0) {return { kind: 'out' };}

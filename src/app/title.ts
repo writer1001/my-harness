@@ -3,7 +3,7 @@
  *
  * 市面做法（ChatGPT/Claude 同款）：首轮结束后由框架单独发一次小调用总结标题，
  * 而不是让主模型调工具——工具路线看模型心情（忘调就没名）、污染工具契约、
- * 多占一轮对话；harness 路线每会话必得名，代价仅一次 ~100 token 调用。
+ * 每会话额外产生一次模型调用以取得名称。
  * 失败策略同 manifest 取向：静默保留默认名 session_N，绝不打断对话。
  */
 import { createMessage } from '../implementations/session/index.js';

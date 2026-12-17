@@ -124,7 +124,7 @@ export async function runBench(request: BenchRequest): Promise<void> {
   try {
     diag('bench', `平台模型主机 ${clean(host)} · 平台限时 ${bench.platformLimitMs}ms · 本地预算 ${bench.budgetMs}ms（含落盘 ${bench.finalizeReserveMs}ms、模型收束 ${bench.toolResultReserveMs}ms）· 单调用硬顶 ${bench.toolCapMs}ms${attachments.count > 0 ? ` · 题面含 ${attachments.count} 个附件链接，轨迹与答案里换成附件编号` : ''}`);
     if (bench.platformLimitMs > 60_000) {
-      // 启动预检只有 60 秒（实测 image-001 题），而正式数据集是 180 秒。两者同一个命令行，
+      // 启动预检与正式数据集的限时不同，而两者共用同一条命令行。
       // 平台又不传限时，只能由配置表态。把这一点在 stderr 说破：超 60s 的配置若拿去跑预检会被强杀。
       diag('bench', '提醒：若这次跑的是启动预检（限时 60s），把 bench.platformLimitMs/budgetMs 压到 60000/52000 以内，否则会在交卷前被强杀');
     }
@@ -154,8 +154,7 @@ export async function runBench(request: BenchRequest): Promise<void> {
       await writeFile(tracePath, submitTrace, 'utf8'); // 先落盘再打印，与其它交卷路径同一条铁律
       const block = resultBlock(answer, [], tracePath);
       writeAnswerSync(block);
-      // 交完卷再留痕：镜像失败绝不影响成绩，但不留痕就等于这题在本地从没发生过——
-      // 上一轮 0 分正是只能靠平台倒推，因为这条路径一行都不写。
+      // 交卷后再写本地镜像；镜像失败不影响成绩，但不留痕会使本题在本地无从复查。
       if (bench.persist) {
         try {
           await mirrorRun({
@@ -202,9 +201,7 @@ export async function runBench(request: BenchRequest): Promise<void> {
       return { runtime, result, usedImages: typeof content !== 'string', prompt: request.text, attempt: retried ? 'text-after-image-rejection' : 'first' };
     };
 
-    // 视觉开关真接线：省略时继承所选 provider 的声明，都不给就不发图。
-    // 此前这里写死 true，配置写 false 也照样发——"必须开"的注释其实不管事，
-    // 而且发给不支持图片的端点要靠一次 400 才发现，白烧一轮。
+    // 视觉开关：省略时继承所选 provider 的声明，都不给就不发送图片。
     const vision = cfg.bench.supportsVision ?? template.supportsVision ?? false;
     let run = await attempt(vision, false);
     // 视觉兼容面在真实网关上是赌注：不少兼容端点只收内联字节，见 URL 就 400。
@@ -339,9 +336,8 @@ async function resolveModel(
  * 不能简单倒着找第一段有内容的话：预算到点时最后那条几乎总是**带工具调用的意图句**
  * （"现在我来生成 answer.txt"），把它当最终答案交上去，等于用半截话冒充结论。
  * 判据用结构事实而不是措辞猜测——带 toolCalls 的助手消息是"我打算做"，不带的才是"我做完了"。
- * 只剩意图句时交出去但如实标注；连一句助手话都没有时（模型全程工具调用、最后一次生成被
- * 时限掐断——实测两题这样死掉），退到中止前成功取回的资料片段，同样如实标注；一无所有
- * 才交失败说明（空 answer 与"失败：原因"判分同为零，后者至少让人能审计这一题死在哪）。
+ * 只剩意图句时交出去并标明未收束；没有助手话时退到中止前成功取回的工具结果，同样标明；
+ * 两者都无才交失败说明，使未产出答案的一轮仍可审计。
  */
 export function pickAnswer(result: AgentRunResult, history: readonly Message[]): string {
   if (result.finishReason === 'stop' && result.text !== '') {return result.text;}
@@ -355,8 +351,7 @@ export function pickAnswer(result: AgentRunResult, history: readonly Message[]):
     if (intentFallback === '') {intentFallback = text;}
   }
   if (intentFallback !== '') {return `（本轮未收束，以下为中止前的过程叙述，非最终结论）\n${intentFallback}`;}
-  // 最后的兜底：中止前成功取回的资料片段是本轮仅有的核实过的事实。判分看见线索还可能
-  // 给分；失败说明永远是零分——但必须如实标注"非最终结论"，不拿资料冒充答案。
+  // 已核实的事实优先于失败说明，但须标明非最终结论，不冒充答案。
   const leads = compileToolLeads(history);
   if (leads !== '') {
     const reason = result.error !== undefined ? `（${result.finishReason}：${result.error.slice(0, 120)}）` : `（${result.finishReason}）`;

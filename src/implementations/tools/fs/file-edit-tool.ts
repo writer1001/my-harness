@@ -22,7 +22,7 @@ import { secretWriteNote } from '../support/secret-path.js';
 import { applyPatch } from '../support/text-patch.js';
 import { parseToolArgs } from '../support/tool-args.js';
 
-/** 编辑目标文件的体积上限：整读进内存再改，不设防则一个巨型文件就能拖死进程。 */
+/** 编辑目标文件的体积上限；全文读入内存后再修改，过大时拒绝以保护进程内存。 */
 const MAX_EDIT_BYTES = 2 * 1024 * 1024;
 
 export const fileEditParameters = z.object({

@@ -78,6 +78,39 @@ describe('FallbackSearchProvider：换家与止损', () => {
   it('空链在构造期就拒：配置错不该拖到第一次检索', () => {
     expect(() => new FallbackSearchProvider({ backends: [] })).toThrow(/至少需要一个可用检索后端/);
   });
+
+  it('连续两次出口故障即止损：第三家不再尝试（回归：同一条死代理烧两次完整超时）', async () => {
+    const calls: string[] = [];
+    const timeout = (name: string): SearchProvider => ({
+      name,
+      async search(): Promise<SearchProviderResult> {
+        calls.push(name);
+        throw new Error(`${name}：The operation was aborted due to timeout`);
+      },
+    });
+    const chain = new FallbackSearchProvider({
+      backends: [{ provider: timeout('a') }, { provider: timeout('b') }, { provider: stub('c', 'ok') }],
+    });
+    await expect(chain.search('q', { maxResults: 3 })).rejects.toThrow(/出口连续故障/);
+    expect(calls).toEqual(['a', 'b']); // c 没起跑，省下一个完整超时窗口
+  });
+
+  it('额度/服务类错误不触发出口止损：照常换家直到成功', async () => {
+    const calls: string[] = [];
+    const quota = (name: string): SearchProvider => ({
+      name,
+      async search(): Promise<SearchProviderResult> {
+        calls.push(name);
+        throw new Error(`${name}：quota exceeded`);
+      },
+    });
+    const chain = new FallbackSearchProvider({
+      backends: [{ provider: quota('a') }, { provider: quota('b') }, { provider: stub('c', 'ok') }],
+    });
+    const result = await chain.search('q', { maxResults: 3 });
+    expect(result.source).toBe('c');
+    expect(calls).toEqual(['a', 'b']);
+  });
 });
 
 describe('createSearchProvider：按凭据组装顺序', () => {

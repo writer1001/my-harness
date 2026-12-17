@@ -26,7 +26,7 @@ export function safeRelativeFilename(describeText: string) {
  */
 export function resolveWithin(baseDir: string, filename: string): string | undefined {
   // 基准目录自己也要归一：传相对路径时（"."、"output"）不归一会让下面的前缀比对恒假，
-  // 表现为"所有合法路径都被判越界"——错得彻底反而好查，但这是无谓的坑。
+  // 该错误会使所有合法路径被判越界，属于应当避免的配置问题。
   const base = resolve(baseDir);
   const target = resolve(base, filename);
   return target.startsWith(`${base}${sep}`) ? target : undefined;

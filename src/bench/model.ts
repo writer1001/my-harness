@@ -8,18 +8,17 @@
  */
 
 /**
- * 平台统一签发、且实测出现在其 `/models` 清单里的答题模型。
+ * 平台签发并在 `/models` 清单中使用的答题模型。
  *
- * 只认这个**精确**名字：不做 `4.1`/`flash` 之类的模糊匹配——上一版模糊匹配会把
- * `deepseek-v4-flash`（不同模型）也一并选中，而清单顺序本身没有语义。
+ * 按精确名称匹配，不做模糊匹配，以免选中名称相近的其他模型。
  */
 export const PREFERRED_BENCH_MODEL = 'deepseek-v4.1-flash';
 
 /**
  * 从平台 `/models` 清单里挑答题模型：命中目标名就用它，否则退回清单首项。
  *
- * 平台参数不带模型名，这是契约里唯一必须现场决策的缺口；而"首项"没有保证（实测首项是
- * deepseek-flash 时它会选错），所以显式点名优先。返回 undefined 表示清单为空。
+ * 平台参数不带模型名，这是契约中需在运行时决策的缺口；清单顺序无保证，故优先按名称匹配。
+ * 返回 undefined 表示清单为空。
  */
 export function preferPlatformModel(names: readonly string[]): string | undefined {
   return names.find((name) => name.toLowerCase() === PREFERRED_BENCH_MODEL) ?? names[0];

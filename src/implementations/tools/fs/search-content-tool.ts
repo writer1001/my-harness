@@ -142,7 +142,7 @@ export class SearchContentTool implements Tool {
     try {
       content = await readFile(full, 'utf8');
     } catch {return;}   // 二进制误判或读权限问题：少搜一个文件，不该中断整次搜索
-    if (content.includes('\u0000')) {return;}   // 含 NUL 视为二进制，即使扩展名骗过了判定
+    if (content.includes('\u0000')) {return;}   // 含 NUL 即视为二进制，不受扩展名影响
 
     const rel = relative(this.root, full);
     const lines = content.replace(/\r\n/g, '\n').split('\n');

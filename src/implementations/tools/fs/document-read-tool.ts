@@ -95,8 +95,7 @@ export class DocumentReadTool implements Tool {
     //
     // 再加一道**解析前**的门槛：PDF 抽取是同步 CPU 活（JS 单线程里谁也打断不了它），运行级
     // 取消与挂钟截止都要等事件循环空出来才生效。所以只能在这里拦——超过门槛且模型没指定
-    // 页码范围（即"整本都要"）时拒绝一次，并把分页出路讲清楚：让模型改成分段读，而不是
-    // 让它把限时环境耗死在一个人质式的解析调用上。
+    // 未指定页码范围时拒绝并提示分段读取：整本解析耗时且占用内存。
     const info = await stat(loc.target).catch(() => undefined);
     if (info !== undefined && ext === '.pdf' && page_from === undefined && page_to === undefined
       && this.fullParseBytes > 0 && info.size > this.fullParseBytes) {
@@ -147,8 +146,8 @@ export class DocumentReadTool implements Tool {
 }
 
 /**
- * PDF → 逐页文本数组（未拼页界标记）；扫描检测在拼标记**之前**对真实页内容做——
- * 标记本身含"第/页"汉字，拼完再判永不为空（A1 回归）。选页在调用层，此处只交原料。
+ * PDF → 逐页文本数组，不含页界标记。扫描检测在拼接标记之前对真实页内容进行，避免标记本身干扰判定。
+ * 页选择在调用层完成，此处只提供原始文本。
  */
 async function extractPdfPages(buffer: Buffer): Promise<{ texts: string[]; totalPages: number }> {
   const { text: pages, totalPages } = await extractText(new Uint8Array(buffer));
