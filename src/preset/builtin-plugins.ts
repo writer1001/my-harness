@@ -22,6 +22,7 @@ import {
   BulkFetchTool, ListDirTool, LocalCommandExecutor, SearchFileTool, ShellTool, TodoWriteTool,
   TaskTool, BilibiliTool,
 } from '../implementations/tools/index.js';
+import { SearchRouter } from '../implementations/tools/web/search/search-router.js';
 import type { ToolPlugin } from './plugin.js';
 import type { Disposer, ToolRegistry } from './registry.js';
 
@@ -64,6 +65,10 @@ const webPlugin: ToolPlugin<MountContext> = {
     let session: SiteSession | undefined;
     const sessionFor = (config: ResolvedConfig): SiteSession =>
       session ??= new SiteSession({ enabled: config.crawlSession });
+    // 检索路由同理共用一份：web-fetch 抓取成功时要把功劳记给当初给出该 URL 的那家后端，
+    // 两边各建一份就成了各记各的账。
+    let router: SearchRouter | undefined;
+    const routerFor = (): SearchRouter => router ??= new SearchRouter();
 
     const disposers: Disposer[] = [
       // 缓存按工厂入参 config 现建（ToolPlugin.mount 只收 registry，不得改签名）；
@@ -74,6 +79,8 @@ const webPlugin: ToolPlugin<MountContext> = {
           robotsDefault: config.crawlRobots,
           viaProxy: proxyKnown(config),
           session: sessionFor(config),
+          router: routerFor(),
+          maxCalls: config.bench.maxWebFetchCalls,
           ...(cache !== undefined ? { cache } : {}),
         });
       }),
@@ -89,16 +96,17 @@ const webPlugin: ToolPlugin<MountContext> = {
         return new SearchTool({
           // 兜底链的降级事实进 stderr：模型只看到结果，人看得到"这次是哪家答的、为什么换"。
           provider: createSearchProvider({
-            apiKey: config.searchApiKey,
-            ...(config.searchSerperKey !== undefined ? { serperKey: config.searchSerperKey } : {}),
+            keys: config.searchKeys,
             order: config.searchOrder,
+            router: routerFor(),
             onFallback: (text) => {diag('search', text);},
           }),
           ...(cache !== undefined ? { cache } : {}),
+          maxCalls: config.bench.maxWebSearchCalls,
         });
       }),
       registry.register('web-crawl', (config) =>
-        new CrawlTool({ apiKey: config.searchApiKey }),
+        new CrawlTool({ apiKey: config.searchKeys.tavily ?? '' }),
       ),
       registry.register('site-crawl', (config) => {
         const cache = ResponseCache.fromConfig(config.cache);

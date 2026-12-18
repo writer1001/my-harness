@@ -1,11 +1,8 @@
 /**
- * models.ts —— 模型清单探测（"这个端点里有哪些模型"的唯一接触面）
+ * models.ts —— 模型清单探测（"探测这个端点里有哪些模型"）
  *
- * 存在理由：Harness Bench 的启动参数只有地址与凭据，没有模型名，而模型名是发请求
- * 必填的。适配层需要一条不猜的通路：GET {baseurl}/models（OpenAI 方言的清单端点）。
- * 报文形状的知识必须留在本层——core/cli/bench 里出现 wire 字段就是分层违约（AGENTS.md）。
- * 探测失败不是错误而是"信息缺失"：结果以 error 字段回给调用方自行决定回退顺序，
- * 绝不抛穿——清单端点未开放是常见形态（401/404），为它炸启动流程本末倒置。
+ * Harness Bench 的启动参数只有地址与凭据，没有模型名，而模型名是发请求必填的。
+ * GET {baseurl}/models（OpenAI 方言的清单端点）。
  */
 import { z } from 'zod';
 import { endpointUrl } from './endpoint.js';
@@ -30,7 +27,7 @@ export interface ModelProbeResult {
   readonly error?: string;
 }
 
-/** 探测模型清单。永不 throw：所有失败都归入 error 字段。 */
+/** 探测模型清单。所有失败归入 error 字段。 */
 export async function probeModels(options: ModelProbeOptions): Promise<ModelProbeResult> {
   const doFetch = options.fetchImpl ?? fetch;
   try {

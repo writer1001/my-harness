@@ -192,7 +192,7 @@ describe('运行级取消', () => {
     expect(result.text).toBe('以现有资料作答');
   });
 
-  it('收束轮不声明工具；即使模型仍请求工具也只补回执，不再发下一轮', async () => {
+  it('收束轮不声明工具；模型仍请求工具时补一次无工具收束调用，仍只补回执不发下一轮', async () => {
     const session = new Session();
     let requests = 0;
     let offeredTools: ChatOptions['tools'];
@@ -203,17 +203,23 @@ describe('运行级取消', () => {
         requests += 1;
         offeredTools = options?.tools;
         askedToFinalize = messages.at(-1)?.role === 'user' && JSON.stringify(messages.at(-1)).includes('工具阶段已结束');
-        return { message: buildAssistantMessage('', [buildToolCall('hang', {}, 'final-call')]) };
+        // 第一次仍要工具；补的那次收束调用给真答案。
+        return requests === 1
+          ? { message: buildAssistantMessage('', [buildToolCall('hang', {}, 'final-call')]) }
+          : { message: buildAssistantMessage('以已有证据作答') };
       },
       async *chatStream() {yield { type: 'end' };},
     };
     const loop = new AgentLoop({ llm, session, tools: [blocker('hang', false)], maxTurns: 4,
       remainingWorkMs: () => 20, toolResultReserveMs: 25 });
-    expect((await loop.run('q')).finishReason).toBe('cancelled');
-    expect(requests).toBe(1);
+    const result = await loop.run('q');
+    expect(result.finishReason).toBe('stop');
+    expect(result.finalized).toBe(true);
+    expect(result.text).toBe('以已有证据作答');
+    expect(requests).toBe(2);
     expect(offeredTools).toBeUndefined();
     expect(askedToFinalize).toBe(true);
-    expect(session.getHistory().map((m) => m.role)).toEqual(['user', 'assistant', 'tool']);
+    expect(session.getHistory().map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant']);
   });
 
   it('采集中的模型请求跨线时取消它，仍给最终请求单独的信号和窗口', async () => {

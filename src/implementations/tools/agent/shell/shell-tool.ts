@@ -73,6 +73,7 @@ export class ShellTool implements Tool {
       return { ok: false, error: `Shell Error: ${reason}` };
     }
   }
+
 }
 
 function formatResult(result: CommandResult, maxChars: number): string {

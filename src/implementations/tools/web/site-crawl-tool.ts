@@ -49,7 +49,8 @@ export const siteCrawlParameters = z.object({
 export type SiteCrawlToolArgs = z.infer<typeof siteCrawlParameters>;
 
 export interface SiteCrawlToolOptions {
-  readonly timeoutMs?: number;       // 整次爬取总时限（Tool.timeoutMs 让给单次网络请求的含义，故内部叫 budgetMs），默认 120 秒
+  /** 整次爬取的总时限；内部称为 budgetMs，与单跳网络请求的 timeoutMs 区分。 */
+  readonly timeoutMs?: number;
   readonly robotsDefault?: RobotsPolicyMode; // 与 config crawl.robots 对齐
   readonly allowPrivate?: boolean;   // 仅供测试/内网演示
   readonly viaProxy?: boolean;       // 已知走代理：SSRF 只按字面量判（见 private-ip）
@@ -208,8 +209,8 @@ export class SiteCrawlTool implements Tool {
         response = await safeFetch(item.url, {
           method: 'GET',
           headers: { 'User-Agent': AGENT_UA, Accept: 'text/html' },
-          // 单跳下限与收轮余量同源：留 1 秒下限会让最后一跳正好跨过运行级截止，
-        // 工具刚要把部分结果交回去就被编排层放弃，等于白爬。
+          // 单跳下限与收轮余量同源：下限须小于收轮余量，否则最后一跳会跨过运行级截止，
+        // 工具来不及交回部分结果就被编排层放弃。
         signal: deadlineSignal(Math.min(30_000, Math.max(250, deadline - Date.now())), context.signal),
         }, {
           fetchImpl: this.doFetch, allowPrivate: this.allowPrivate, viaProxy: this.viaProxy, session: this.session,

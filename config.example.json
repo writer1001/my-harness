@@ -1,62 +1,66 @@
 {
+  // 模型后端列表：按数组顺序尝试，失联自动切下一个。
   "llmProviders": [
     {
       "type": "openai-chat",
       "baseUrl": "https://api.deepseek.com",
       "model": "deepseek-chat",
+      // 凭据；空串或省略都可，真正发请求时才校验。
       "apiKey": "填你的 Key",
+      // 该模型能否看图（如 Qwen-VL）；缺省 false（文本模型收到图片会降级为占位文字）。
       "supportsVision": true,
+      // 该端点是否支持原生函数调用；缺省 true，false 时框架套文本协议兜底。
       "supportsTools": true
-      // 可选：显式提示缓存断点（当前仅 anthropic 方言生效；缺省 false）。
-      // 开启后在稳定的 system + 工具定义前缀上打 ephemeral 断点，用运行播报里的
-      // "缓存命中 N%" 验证是否真的省钱；OpenAI/DeepSeek/Gemini 自动缓存，无需开启。
+      // 是否插入显式提示缓存断点（仅 Anthropic 方言生效，缺省 false）。
       // "cacheControl": true
     }
   ],
-  // 可选：按用途分流后端（下标指 llmProviders）；省略 = 三用途共用同一序列
-  // "routing": { "title": [0], "summarize": [0] },
-  // maxParallelTools：同轮并发工具调用上限（缺省 8，按此值分批执行）。站点限流是接口级的，
-  "defaults": { "maxTurns": 10, "temperature": 0.7, "topP": 1, "maxTokens": 4096, "toolFreshTurns": 1, "maxParallelTools": 8 },
-  "search": { "apiKey": "在这里填你的 Tavily Key" },
-  "crawl": { "robots": "respect", "cookiesPath": "input/cookies.txt", "session": true },
-  // 可省略：站点浏览态（缺省开）。维持游客 cookie、Referer 链，并在撞上访客墙（432/401/403/跳登录）
-  // 时先走一次入口页再重试。只记站点下发的游客态，不读用户凭据文件，也不落盘（重启即重走）。
-  // 注意它不是万能钥匙：实测能解锁 X 的游客内容，解锁不了微博（那边需要执行 JS，属协议逆向，不做）。
-  // 关掉后每个请求都是冷请求，相当一部分站会直接拒。
-  // 检索后端按顺序兜底：前一家抛错或返回 0 条才换下一家，缺凭据的直接跳过。
-  // 单家时间帽 8s（DuckDuckGo 6s），且不超过本题该次工具调用的剩余预算——评测硬顶之下不会失控。
-  // DuckDuckGo 免 Key 但**不是 API**：机房 IP 下常见限流与人机校验，只当最后一条退路。
-  // "search": { "apiKey": "tvly-…", "serperKey": "可选", "order": ["serper", "tavily", "duckduckgo"] },
-  // 可选：出站代理。需经 ./dsh（或 pnpm dsh）启动才会作用于全局 fetch——Node 只在
-  // 进程启动前读代理环境变量，启动器据此导出；浏览器与外部下载器另由装配层显式传参。
-  // WSL 里地址用宿主机网关 IP（ip route 看到的 default via），不是 WLAN IP；代理软件需开“允许局域网连接”。
-  // 只收 http(s)：socks 会被运行时取回能力静默忽略，故装载期就拒。
-  // 日常 llmProviders 端点可直连；平台模型请求必须经过 Runner 代理，才能核验调用并统计用量。
-  // Runner 注入代理时原样继承；仅本机配置的代理会预检失败后按 proxyOnUnavailable 处理。
-  // 缺省 direct：警告后直连，出口为真实 IP；需保住出口身份时设 fail。
-  // "network": { "proxy": "http://127.0.0.1:7897", "proxyOnUnavailable": "direct" },
-  "trace": { "autoTitle": true },
-  // 可省略：评测适配层（Harness Bench）旋钮。启动形态：dsh --baseurl <地址> --key <凭据> prompt "<题目>"。
-  // 协议细节（<hb_result> 标记、trace 行形状）写死在 src/bench/，不在此配置；详见 src/bench/README.md。
-  // "bench": {
-  //   "profile": "bench",        // 评测角色（profiles/bench.json）
-  //   "platformLimitMs": 180000, // websearch-bench@v1 实测；Runner 不传，换数据集先核对并覆盖
-  //   "budgetMs": 168000,        // 本地整题预算（包含下列预留，低于平台限时）
-  //   "finalizeReserveMs": 12000, // 落盘与交卷预留
-  //   "toolResultReserveMs": 25000, // 工作窗口末尾禁止再用工具，供模型读结果和作答
-  //   "persist": true,             // 本地留痕开关（默认开）
-  //   "persistDir": "bench-runs",    // 仓库根下的单级目录名
-  //   "supportsVision": true,    // 平台模型能看图时必须开，否则省略或设 false
-  //   "providerIndex": 0,        // 从 llmProviders 第几项继承能力声明（地址与凭据不吃本地配置）
-  //   "toolCapMs": 45000,       // 单次工具调用硬顶（连长任务工具的自声明豁免也封顶）
-  //   "model": "填模型名",       // 平台参数不含模型名；缺省试 GET /models（目标 Flash 优先），再退配置默认名
-  //   "supportsTools": true      // 端点无原生 tool_calls 时改 false（文本协议兜底）
+
+  // 按用途分流后端（下标指 llmProviders）；省略 = 三用途共用全序列。
+  // "routing": {
+  //   "task": [0],        // 主对话
+  //   "title": [0],       // 会话命名（小调用）
+  //   "summarize": [0]    // 上下文压缩摘要（小调用）
   // },
+
+  "defaults": {
+    "maxTurns": 16,          // 单次任务最大模型轮数
+    "temperature": 0.7,      // 采样温度
+    "topP": 1,               // 核采样概率阈值
+    "maxTokens": 4096,       // 生成 token 上限
+    "toolFreshTurns": 3,     // 发送时保留全文的最近工具轮数（0=关闭折叠）
+    "maxParallelTools": 8    // 同轮并发工具调用上限
+  },
+
+  // 检索后端。按后端名填 Key，缺 Key 的后端自动跳过；DuckDuckGo 免 Key，会自动排在最后兜底。
+  // order 省略时按 serper → tavily → duckduckgo 顺序，前一家失败或 0 条才换下一家。
+  "search": {
+    "keys": {
+      "tavily": "在这里填你的 Tavily Key",
+      "serper": "在这里填你的 Serper Key"
+    },
+    "order": ["serper", "tavily", "duckduckgo"]
+  },
+
+  // 爬取行为。
+  "crawl": {
+    "robots": "respect",              // respect=遵守 robots.txt；ignore=跳过检查（个人使用）
+    "cookiesPath": "input/cookies.txt", // 可选：Netscape cookies 文件，web-render 登录态注入
+    "session": true                   // 站点浏览态（游客 cookie + Referer 链 + 访客墙预热）；缺省开
+  },
+
+  // 出站代理（可选）。需经 ./dsh 启动才作用于全局 fetch；浏览器与外部下载器由装配层另传。
+  // WSL 里地址用宿主机网关 IP，不是 WLAN IP。
+  // "network": {
+  //   "proxy": "http://127.0.0.1:7897",
+  //   "proxyOnUnavailable": "direct"   // direct=代理不可用时直连；fail=严格保住出口
+  // },
+
+  "trace": { "autoTitle": true },
   "cache": { "enabled": true, "ttlHours": 6, "maxEntries": 500, "maxMb": 64, "dir": ".cache/web" },
   "profile": "spider",
-  // 可省略：外部插件目录（相对项目根）。留空 = 不装载，这就是信任开关：
-  // 插件代码与框架同权限（可读项目文件、发任意请求、起子进程），不沙箱。
-  // 目录下的每个一级子目录为一个插件，入口 index.ts|js|plugin.ts|js。详见 plugins/README.md。
-  // "pluginDirs": ["plugins"],
   "traceDir": "traces"
+
+  // 外部插件目录（可选，相对项目根）。留空 = 不装载；插件与框架同权限，不沙箱。
+  // "pluginDirs": ["plugins"]
 }

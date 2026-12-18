@@ -115,22 +115,22 @@ describe('FallbackSearchProvider：换家与止损', () => {
 
 describe('createSearchProvider：按凭据组装顺序', () => {
   it('只有 Tavily：链为 tavily→duckduckgo（DuckDuckGo 免 Key 排在最后）', () => {
-    const provider = createSearchProvider({ apiKey: 'tvly-x' });
+    const provider = createSearchProvider({ keys: { tavily: 'tvly-x' } });
     expect(provider.name).toBe('tavily→duckduckgo');
   });
 
   it('两家 Key 都有：按缺省顺序 serper 领先', () => {
-    expect(createSearchProvider({ apiKey: 'tvly-x', serperKey: 'sp-y' }).name)
+    expect(createSearchProvider({ keys: { tavily: 'tvly-x', serper: 'sp-y' } }).name)
       .toBe(['serper', 'tavily', 'duckduckgo'].join('→'));
   });
 
   it('显式 order 生效，缺凭据的条目被跳过', () => {
-    expect(createSearchProvider({ apiKey: '', serperKey: 'sp-y', order: ['tavily', 'serper', 'duckduckgo'] }).name)
+    expect(createSearchProvider({ keys: { serper: 'sp-y' }, order: ['tavily', 'serper', 'duckduckgo'] }).name)
       .toBe('serper→duckduckgo');
   });
 
   it('一个后端都建不起来 = 装配期报错（与单后端时代同形）', () => {
-    expect(() => createSearchProvider({ apiKey: '  ', order: ['tavily'] })).toThrow(/配置错误：未提供检索 API Key/);
+    expect(() => createSearchProvider({ keys: { tavily: '  ' }, order: ['tavily'] })).toThrow(/配置错误：未提供检索 Key/);
   });
 
   it('缺省顺序与契约层的取值汇一致（漂移即失败）', () => {

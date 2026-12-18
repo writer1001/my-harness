@@ -13,7 +13,7 @@ export interface WelcomeInfo {
   readonly model: string;
   /** 当前载入的预设名。 */
   readonly preset: string;
-  /** 本轮已挂载的工具名，按注册顺序列出。 */
+  /** 本轮已挂载的工具名；欢迎框只展示数量，不逐条列出。 */
   readonly tools: readonly string[];
 }
 
@@ -32,6 +32,7 @@ export function renderWelcome(info: WelcomeInfo): void {
   const infoLines: readonly string[] = [
     `模型   ${info.model}`,
     `预设   ${info.preset}`,
+    `工具   ${info.tools.length} 个`,
     '',
     '输入你想问的，即刻开始对话',
     `${stdoutStyle.bold('/help')} 帮助 · ${stdoutStyle.bold('/exit')} 退出`,

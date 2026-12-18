@@ -12,6 +12,7 @@ import { TavilySearchProvider } from './tavily-provider.js';
 import { SerperSearchProvider } from './serper-provider.js';
 import { DuckDuckgoSearchProvider } from './duckduckgo-provider.js';
 import { FallbackSearchProvider, type SearchBackend } from './fallback-provider.js';
+import { SearchRouter } from './search-router.js';
 import type { SearchBackendName } from '../../../../types/index.js';
 import type { SearchProvider } from './search-provider.js';
 
@@ -27,16 +28,23 @@ const BACKEND_MS: Record<SearchBackendName, number> = { serper: 8_000, tavily: 8
 
 /** 工厂入参：由配置层映射而来，tools 层不感知 ResolvedConfig 的形状。 */
 export interface SearchProviderConfig {
-  readonly apiKey: string;                              // Tavily（历史必填项）
-  readonly serperKey?: string;                          // Serper，省略 = 不启用
+  readonly keys: Readonly<Partial<Record<SearchBackendName, string>>>; // 各后端凭据，缺 Key 的跳过
   readonly order?: readonly SearchBackendName[];        // 省略 = DEFAULT_SEARCH_ORDER
   readonly onFallback?: (text: string) => void;         // 降级播报（诊断口）
+  /** 自适应开关：开启后按实际表现重排后端并给故障后端冷却；缺省开。 */
+  readonly adaptive?: boolean;
+  /**
+   * 外部注入的路由实例。web-fetch 与 web-search 必须共用同一份：抓取命中要归因给
+   * 当初给出该 URL 的那家后端，两边各建一份就会各记各的账。
+   */
+  readonly router?: SearchRouter;
 }
 
 export function createSearchProvider(config: SearchProviderConfig): SearchProvider {
   const order = config.order ?? DEFAULT_SEARCH_ORDER;
-  const tavilyKey = config.apiKey.trim();
-  const serperKey = config.serperKey?.trim() ?? '';
+  const keys = config.keys;
+  const tavilyKey = (keys.tavily ?? '').trim();
+  const serperKey = (keys.serper ?? '').trim();
 
   const built: SearchBackend[] = [];
   for (const name of order) {
@@ -53,8 +61,8 @@ export function createSearchProvider(config: SearchProviderConfig): SearchProvid
   if (built.length === 0) {
     // 没有可用后端说明配置有误，在装配期即报错，避免拖延到运行时。
     throw new Error(
-      '配置错误：未提供检索 API Key（配置项 search.apiKey；Tavily 免费额度见 tavily.com，'
-      + '或填 search.serperKey 走 Serper）',
+      '配置错误：未提供检索 Key（配置项 search.keys.tavily / search.keys.serper），'
+      + '或启用免 Key 的 DuckDuckGo',
     );
   }
   const only = built[0];
@@ -62,5 +70,8 @@ export function createSearchProvider(config: SearchProviderConfig): SearchProvid
   return new FallbackSearchProvider({
     backends: built,
     ...(config.onFallback !== undefined ? { onFallback: config.onFallback } : {}),
+    ...(config.adaptive === false
+      ? {}
+      : { router: config.router ?? new SearchRouter() }),
   });
 }

@@ -16,7 +16,7 @@ import { aborted } from '../../utils/abort.js';
 import { annotateNetworkError } from '../../utils/net-error.js';
 import { diag } from '../../utils/logger.js';
 
-/** 冷却窗口：缺省 30 秒；0 = 关闭（退回"每轮从头试"的旧行为）。 */
+/** 失败后重新参与调度的冷却窗口；0 表示关闭冷却。 */
 const DEFAULT_COOLDOWN_MS = 30_000;
 
 export interface LLMProviderRouterOptions {

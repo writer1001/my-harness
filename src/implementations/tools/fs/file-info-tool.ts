@@ -30,7 +30,8 @@ export type FileInfoArgs = z.infer<typeof fileInfoParameters>;
 export interface FileInfoToolOptions {
   readonly root?: string;
   readonly ffprobePath?: string;   // 默认 'ffprobe'（走 PATH）
-  readonly timeoutMs?: number;     // ffprobe 单次时限，默认 20 秒
+  /** ffprobe 单次调用的时限；缺省取构造函数的默认值。 */
+  readonly timeoutMs?: number;
 }
 
 /** 文件头魔数 → 类型名（与 MIME 声明不符时以魔数为准，那才是文件的真实身份）。 */

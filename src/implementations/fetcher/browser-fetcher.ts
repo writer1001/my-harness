@@ -22,7 +22,7 @@ export interface BrowserFetcherOptions {
   readonly allowPrivate?: boolean;
   readonly viaProxy?: boolean;
   readonly proxy?: string;
-  /** 单次取回的挂钟，默认 45 秒（比 HTTP 通道宽：要等脚本执行与网络静默）。 */
+  /** 单次取回的挂钟，缺省取构造函数的默认值；比 HTTP 通道宽以容纳脚本执行与网络静默。 */
   readonly timeoutMs?: number;
   /** 网络静默等待上限：SPA 水合后还会继续拉数据，拿不到不算失败。 */
   readonly quietMs?: number;

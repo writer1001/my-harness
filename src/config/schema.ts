@@ -61,15 +61,16 @@ export const userConfigSchema = z.object({
     toolTimeoutMs: z.number().int().min(0).default(600_000)
       .describe('缺省 10 分钟；0 表示不限，可能导致外部动作占用整轮时间'),
     maxParallelTools: z.number().int().min(1).max(64).default(8)
-      .describe('同轮并发工具调用上限；缺省 8，按此值分批执行，防止一轮打爆接口级限流与本地句柄'),
+      .describe('同轮并发工具调用上限；按此值分批执行，防止一轮打爆接口级限流与本地句柄'),
   }),
   search: z.object({
-    apiKey: z.string().min(1).describe('检索 API Key（Tavily；免费额度见 tavily.com）'),
-    // 可选的第二家：填了就按 order 排到前面，没填等于不存在（不建该后端）。
-    serperKey: z.string().min(1).optional().describe('Serper 检索 Key（可选；google.serper.dev 免费额度）'),
+    keys: z.object({
+      tavily: z.string().min(1).optional().describe('Tavily 检索 Key'),
+      serper: z.string().min(1).optional().describe('Serper 检索 Key'),
+    }).optional(),
     order: z.array(z.enum(['serper', 'tavily', 'duckduckgo'])).min(1).optional()
       .describe('检索后端优先级，缺省 serper→tavily→duckduckgo；前一家失败或 0 条才换下一家'),
-  }),
+  }).optional(),
   /** 爬取行为（可整块省略，省略时按 respect 处理） */
   crawl: z.object({
     robots: robotsPolicySchema.describe('robots.txt：respect=遵守（含 Crawl-delay）；ignore=个人使用跳过检查'),
@@ -125,7 +126,7 @@ export const userConfigSchema = z.object({
     providerIndex: z.number().int().min(0).optional()
       .describe('继承 llmProviders 中哪一项的视觉/工具能力声明，缺省 0'),
     model: z.string().min(1).optional()
-      .describe('模型名覆盖；平台参数不含模型名，缺省依次试 GET /models → llmProviders[providerIndex].model'),
+      .describe('模型名覆盖；平台参数不含模型名，缺省由 GET /models 决定；探测失败直接报错，不回退日常配置名'),
     supportsVision: z.boolean().optional()
       .describe('平台模型能否看图；未写时继承指定 provider 的声明，视觉题必须确认并开启'),
     supportsTools: z.boolean().optional()
@@ -140,6 +141,10 @@ export const userConfigSchema = z.object({
       .describe('预算末尾留给轨迹/产物/镜像/结果块的时间，预算不足时不再开新轮'),
     toolCapMs: z.number().int().min(1_000).max(600_000)
       .describe('单次工具调用硬顶：连"工具自声明优先"的豁免也封顶——限时环境里一个长下载能吃光整题预算'),
+    maxWebFetchCalls: z.number().int().min(0).max(100).optional()
+      .describe('单题真实网页抓取次数上限（缺省 6，0=不限）；缓存命中不计数，用尽后工具回 [budget] 拒绝执行'),
+    maxWebSearchCalls: z.number().int().min(0).max(100).optional()
+      .describe('单题真实检索次数上限（缺省 12，0=不限）；缓存命中不计数，用尽后工具回 [budget] 拒绝执行'),
     persist: z.boolean().default(true)
       .describe('是否把本题材料镜像到持久目录，缺省开'),
     persistDir: z.string().min(1).max(120).default('bench-runs')
@@ -151,9 +156,9 @@ export const userConfigSchema = z.object({
   }).optional(),
   /** 网络响应缓存（可整块省略，省略=开启且取下列默认值；关闭请写 enabled: false） */
   cache: cacheConfigSchema.extend({
-    ttlHours: z.number().min(0.01).default(6).describe('缺省 6 小时'),
-    maxEntries: z.number().int().positive().default(500).describe('缺省 500 条'),
-    maxMb: z.number().positive().default(64).describe('缺省 64 MB'),
+    ttlHours: z.number().min(0.01).default(6).describe('缓存有效时长（小时）'),
+    maxEntries: z.number().int().positive().default(500).describe('缓存条目上限'),
+    maxMb: z.number().positive().default(64).describe('缓存体积上限（MB）'),
     dir: z.string().min(1).default('.cache/web').describe('缺省 .cache/web'),
   }).partial().optional(),
   profile: z.string().min(1),

@@ -29,7 +29,7 @@ export function createPluginServices(config: ResolvedConfig, _options: CreateSer
   const viaProxy = config.networkProxy !== undefined || proxyActiveFromEnv();
   const fetcher = new HttpFetcher({
     viaProxy,
-    // 单次取回默认 20 秒：插件的挂钟仍由工具自己的 timeoutMs 与编排层兜底，这里只是内部节流。
+    // 单次取回有内部节流上限：插件的挂钟仍由工具自身的 timeoutMs 与编排层决定。
     defaultTimeoutMs: 20_000,
   });
 

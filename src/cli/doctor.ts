@@ -85,19 +85,20 @@ export async function collectDoctorChecks(configPath?: string, deps: DoctorDeps 
     add({
       group: '配置', name: '模型凭据', status: noKey.length === 0 ? 'ok' : noKey.length === config.llmProviders.length ? 'fail' : 'warn',
       fact: noKey.length === 0 ? `${config.llmProviders.length} 个后端都有凭据` : `缺凭据：#${noKey.join(' #')}`,
-      ...(noKey.length === 0 ? {} : { fix: '写 llmProviders[].apiKey（空串留到真正发请求时才失败，是刻意的 fail-at-use）' }),
+      ...(noKey.length === 0 ? {} : { fix: '写 llmProviders[].apiKey（空串在真正发请求时才失败）' }),
     });
 
-    const search = config.searchApiKey.trim();
-    const serper = (config.searchSerperKey ?? '').trim();
+    const keys = config.searchKeys;
+    const search = (keys.tavily ?? '').trim();
+    const serper = (keys.serper ?? '').trim();
     // 实际链路 = 顺序表里"凭据齐备"的那几家；缺凭据的条目在工厂里被跳过。
     const chain = config.searchOrder.filter((b) => (b === 'serper' ? serper !== '' : b === 'tavily' ? search !== '' : true));
     add({
       group: '配置', name: '检索凭据', status: search === '' && serper === '' ? 'warn' : 'ok',
       fact: search === '' && serper === ''
         ? '未配置，web-search 会整轮失败'
-        : `按序尝试 ${chain.join(' → ') || '（无可用后端）'}（主后端末 4 位 …${(serper !== '' ? serper : search).slice(-4)}）；本命令不试调用，以免消耗配额`,
-      ...(search === '' && serper === '' ? { fix: '在 search.apiKey 写 Tavily Key，或 search.serperKey 写 Serper Key' } : {}),
+        : `按序尝试 ${chain.join(' → ') || '（无可用后端）'}（主后端末 4 位 …${(serper !== '' ? serper : search).slice(-4)}）；本命令不试调用`,
+      ...(search === '' && serper === '' ? { fix: '在 search.keys.tavily 或 search.keys.serper 写检索 Key' } : {}),
     });
 
     // 角色文件的工具名是否都认识：不装配（装配有副作用），只做静态比对。
@@ -105,7 +106,7 @@ export async function collectDoctorChecks(configPath?: string, deps: DoctorDeps 
     // 再维护第二份工具清单——两处清单迟早漂移。
     const profile = config.profile;
     try {
-      const doc = parseJsonc(await readFile(join(resolve(root, 'profiles'), `${profile}.json`), 'utf8')) as { tools?: unknown };
+      const doc = parseJsonc(await readFile(join(resolve(root, 'profiles'), `${profile}.json`), 'utf8')) as { tools? : unknown };
       const tools = Array.isArray(doc.tools) ? doc.tools.filter((t): t is string => typeof t === 'string') : [];
       const unknown = tools.filter((t) => RETENTION[t] === undefined);
       add({
@@ -119,16 +120,16 @@ export async function collectDoctorChecks(configPath?: string, deps: DoctorDeps 
   }
 
   // —— 出口 ——
-  // 与实际出口共用来源判定，自检结论才与运行行为一致。
+  // 与实际出口共用来源判定。
   const choice = selectProxySource(config?.networkProxy);
   const egress = choice.proxy;
   if (egress === undefined || choice.source === 'none') {
-    add({ group: '出口', name: '出站代理', status: 'ok', fact: '未配置代理，按直连出网（出口即本机 IP）' });
+    add({ group: '出口', name: '出站代理', status: 'ok', fact: '未配置代理，按直连出网（出口用本机 IP）' });
   } else {
     const began = Date.now();
     try {
       await probeProxy(egress, AbortSignal.timeout(PROBE_TIMEOUT_MS));
-      const from = choice.source === 'env' ? '；来自进程环境变量（Runner 注入），非 config.network.proxy' : '；来自 config.network.proxy';
+      const from = choice.source === 'env' ? '；来自进程环境变量（Runner 注入）' : '；来自 config.network.proxy';
       add({ group: '出口', name: '出站代理', status: 'ok', fact: `${egress} 预检通过（${Date.now() - began}ms）${from}` });
     } catch (error: unknown) {
       const strict = config?.proxyOnUnavailable === 'fail';
@@ -160,16 +161,14 @@ export async function collectDoctorChecks(configPath?: string, deps: DoctorDeps 
     const probed = await Promise.all(config.llmProviders.map(async (p, i) => ({ i, p, r: await probe({ baseUrl: p.baseUrl, apiKey: p.apiKey }) })));
     for (const { i, p, r } of probed) {
       if (r.error !== undefined) {
-        add({ group: '后端', name: `#${i} ${p.type}`, status: 'fail', fact: `${p.baseUrl} 取不到模型清单：${r.error}`, fix: '清单端点未开放不等于模型不可用，但地址或凭据错了就是跑不了：先核对二者' });
+        add({ group: '后端', name: `#${i} ${p.type}`, status: 'fail', fact: `${p.baseUrl} 取不到模型清单：${r.error}`, fix: '清单端点未开放不等于模型不可用，不排除是地址或凭据的错：先核对二者' });
         continue;
       }
       const names = r.names ?? [];
       const listed = names.includes(p.model);
-      // 名字不符有两种后果，处置完全不同：评测形态现场按 /models 取信（清单里有目标名就没事），
-      // 日常对话才拿配置名硬要。不分开说就等于虚警——自检报的错在评测里根本不会发生。
+      // 名字不符有两种后果，处置完全不同：评测形态现场按 /models 取信，日常对话用拿配置名。
       const preferred = preferPlatformModel(names) === PREFERRED_BENCH_MODEL ? PREFERRED_BENCH_MODEL : undefined;
-      // 名字不符时必须把清单里真有什么说出来：只报"不含在用名"等于让人再去 curl 一次，
-      // 而 doctor 的全部意义就是别再手工取证据。
+      // 名字不符时必须把清单里有什么说出来。
       const preview = names.slice(0, 5).join(', ') + (names.length > 5 ? '…' : '');
       add({
         group: '后端', name: `#${i} ${p.type}`, status: listed ? 'ok' : 'warn',
@@ -198,18 +197,18 @@ export async function collectDoctorChecks(configPath?: string, deps: DoctorDeps 
       const cache = new ResponseCache(config.cache);
       const stats = await cache.stats().catch(() => undefined);
       if (stats === undefined) {
-        add({ group: '存储', name: '响应缓存', status: 'warn', fact: `${config.cache.dir} 读不到（首次写入时创建）` });
+        add({ group: '存储', name: '响应缓存', status: 'warn', fact: `${config.cache.dir} 不存在（首次写入时创建）` });
       } else {
         const share = config.cache.maxBytes > 0 ? stats.bytes / config.cache.maxBytes : 0;
         add({
           group: '存储', name: '响应缓存', status: share > 0.9 ? 'warn' : 'ok',
           fact: `${stats.entries} 条 · ${formatBytes(stats.bytes)}（配额 ${formatBytes(config.cache.maxBytes)} 的 ${Math.round(share * 100)}%）`,
-          ...(share > 0.9 ? { fix: '逼近配额会开始淘汰最旧条目、命中率随之下降：加大 cache.maxMb，或把目录放在更快的盘上' } : {}),
+          ...(share > 0.9 ? { fix: '超过配额会淘汰旧条目、命中率可能下降' } : {}),
         });
       }
       await checkWritable(out, '缓存目录', resolve(root, config.cache.dir));
     } else {
-      add({ group: '存储', name: '响应缓存', status: 'warn', fact: 'cache.enabled=false：每个网页请求都走真实网络，投影折叠后的重取也要重跑', fix: '关缓存等于放弃"重发即命中"，折叠投影的省 token 前提随之失效' });
+      add({ group: '存储', name: '响应缓存', status: 'warn', fact: 'cache.enabled=false：每个重取都走真实网络'});
     }
   }
 
@@ -225,8 +224,8 @@ export async function collectDoctorChecks(configPath?: string, deps: DoctorDeps 
 
   // —— 外部依赖 ——
   for (const item of [
-    { binary: 'yt-dlp', fix: '装进 Agent 运行环境的 PATH（媒体下载依赖它；缺失时该工具如实报错）' },
-    { binary: 'aria2c', fix: '可选：装上后大文件直链下载支持断点续传' },
+    { binary: 'yt-dlp', fix: '媒体下载依赖它，apt install ffmpeg yt-dlp' },
+    { binary: 'aria2c', fix: '大文件直链下载支持断点续传，apt install aria2' },
   ]) {
     const found = spawnSync(item.binary, ['--version'], { encoding: 'utf8', timeout: 3_000 });
     const first = found.stdout?.split('\n')[0]?.trim() ?? '';

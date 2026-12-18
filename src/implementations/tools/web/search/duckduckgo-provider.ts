@@ -25,7 +25,8 @@ const DDG_ENDPOINT = 'https://html.duckduckgo.com/html/';
 const USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 
 export interface DuckDuckgoSearchProviderOptions {
-  readonly timeoutMs?: number;  // 默认 20 秒（链式调用另有更紧的上限）
+  /** 单次检索的超时；缺省取构造函数的默认值，链式调用另有更紧的上限。 */
+  readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
 }
 

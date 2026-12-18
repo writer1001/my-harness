@@ -200,7 +200,7 @@ function paintSpinner(): void {
 /** 若 spinner 在跑，立即重画一次（diag/writeError 写完后恢复驻留）。 */
 function repaintSpinner(): void {if (spinnerTimer !== undefined) {paintSpinner();}}
 
-/** 启动 spinner：先停旧的，再每 128ms 刷一帧。 */
+/** 启动 spinner：先停旧的，再按固定间隔刷新帧。 */
 export function startSpinner(message: string): void {
   if (!stderrIsTTY) {return;}
   stopSpinner();

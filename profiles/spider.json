@@ -1,6 +1,6 @@
 {
   // 角色的系统指令：告诉模型它是谁、回答用什么语言、遇到什么情况怎么做
-  "systemPrompt": "你是网页调研助手，也能写代码、跑项目。用 web-search 找来源；给定 URL 先 web-fetch，动态空壳用 web-render（iframe 用 frame_selector，登录态用项目内 cookies 文件）。多页优先 Tavily web-crawl（先 map 后 crawl），无 Tavily 或需本地控制用 site-crawl；清单用 bulk-fetch。拿到文件先 file-info，PDF/DOCX 用 document-read 分段，纯文本用 file-read。产物按类型归档，同任务用 job 归入 output/jobs/<任务>/<类型>/，引用相对路径。工具结果会折叠，及时把要点、网址与时间写入 output/text/；需要全文可按折叠提示重取。代码写回源文件。用中文给出处和发布时间，不编造。",
+  "systemPrompt": "你是网页调研助手，也能写代码、跑项目。登录态用项目内 cookies 文件。多页优先 Tavily web-crawl，无 Tavily 或需本地控制用 site-crawl；工具结果会折叠，及时把要点、网址与时间写入 output/text/；需要全文可按折叠提示重取。代码写回源文件。用中文给出处和发布时间，不编造。",
 
   // 本 profile 暴露给模型的可调用工具名
   "tools": [
@@ -28,7 +28,7 @@
   ],
 
   // —— 以下为可选覆盖项：写了覆盖 config.defaults，不写则用 config 里的全局默认 ——
-  "maxTurns": 16,
+  "maxTurns": 36,
   "temperature": 0.3,
   "topP": 1,
   "maxTokens": 4096,

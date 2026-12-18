@@ -20,7 +20,7 @@ afterEach(async () => {
 const FULL = {
   llmProviders: [{ type: 'openai-chat', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', apiKey: 'sk-x' }],
   defaults: { maxTurns: 10, temperature: 0.7, topP: 1, maxTokens: 4096 },
-  search: { apiKey: 'tvly-test' },
+  search: { keys: { tavily: 'tvly-test' } },
   profile: 'spider',
   traceDir: 'traces',
 };
@@ -194,26 +194,26 @@ describe('loadConfig', () => {
 
   it('bench 块：省略取缺省（按 60 秒启动预检校准）；显式覆盖透传；model 未配时键缺席', async () => {
     const bare = await loadConfig(await writeConfig(FULL));
-    expect(bare.bench).toEqual({ profile: 'bench', platformLimitMs: 60_000, toolResultReserveMs: 8_000, budgetMs: 52_000, toolCapMs: 12_000, providerIndex: 0, finalizeReserveMs: 4_000, persist: true, persistDir: 'bench-runs' });
+    expect(bare.bench).toEqual({ profile: 'bench', platformLimitMs: 60_000, toolResultReserveMs: 8_000, budgetMs: 52_000, toolCapMs: 12_000, maxWebFetchCalls: 6, maxWebSearchCalls: 12, providerIndex: 0, finalizeReserveMs: 4_000, persist: true, persistDir: 'bench-runs' });
 
     const tuned = await loadConfig(await writeConfig({
       ...FULL,
-      bench: { profile: 'bench', model: 'm-x', budgetMs: 60_000, toolCapMs: 5_000, supportsTools: false, supportsVision: true },
+      bench: { profile: 'bench', model: 'm-x', budgetMs: 60_000, toolCapMs: 5_000, maxWebFetchCalls: 3, supportsTools: false, supportsVision: true },
     }));
     expect(tuned.bench).toEqual({
-      profile: 'bench', model: 'm-x', budgetMs: 60_000, toolCapMs: 5_000, supportsTools: false, supportsVision: true, providerIndex: 0, platformLimitMs: 60_000, toolResultReserveMs: 8_000, finalizeReserveMs: 4_000, persist: true, persistDir: 'bench-runs',
+      profile: 'bench', model: 'm-x', budgetMs: 60_000, toolCapMs: 5_000, maxWebFetchCalls: 3, maxWebSearchCalls: 12, supportsTools: false, supportsVision: true, providerIndex: 0, platformLimitMs: 60_000, toolResultReserveMs: 8_000, finalizeReserveMs: 4_000, persist: true, persistDir: 'bench-runs',
     });
   });
 
   it('检索兜底链：order 省略取缺序，serperKey 未填时键缺席（缺省写在配置层，不埋在工具里）', async () => {
     const bare = await loadConfig(await writeConfig(FULL));
     expect(bare.searchOrder).toEqual(['serper', 'tavily', 'duckduckgo']);
-    expect('searchSerperKey' in bare).toBe(false);
+    expect(bare.searchKeys).toEqual({ tavily: 'tvly-test' });
 
     const tuned = await loadConfig(await writeConfig({
-      ...FULL, search: { apiKey: 'tvly-test', serperKey: 'sp-1', order: ['tavily', 'duckduckgo'] },
+      ...FULL, search: { keys: { serper: 'sp-1' }, order: ['tavily', 'duckduckgo'] },
     }));
-    expect(tuned.searchSerperKey).toBe('sp-1');
+    expect(tuned.searchKeys).toEqual({ serper: 'sp-1' });
     expect(tuned.searchOrder).toEqual(['tavily', 'duckduckgo']);
   });
 

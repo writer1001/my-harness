@@ -44,7 +44,8 @@ export type FileDownloadToolArgs = z.infer<typeof fileDownloadParameters>;
 
 export interface FileDownloadToolOptions {
   readonly root?: string;       // 项目根，默认 projectRoot()
-  readonly timeoutMs?: number;  // 下载总时限，默认 300 秒
+  /** 下载总时限；缺省取构造函数的默认值。 */
+  readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
   readonly robotsDefault?: RobotsPolicyMode; // 礼貌策略（装配层由 config crawl.robots 注入），默认 respect
   readonly viaProxy?: boolean;   // 已知走代理：SSRF 只按字面量判（见 private-ip）

@@ -30,7 +30,7 @@ function probe(proxy: URL, signal: AbortSignal): Promise<void> {
       if (error === undefined) {resolve();} else {reject(error);}
     };
     const onAbort = (): void => {finish(new ProxyUnavailableError('工作预算耗尽'));};
-    const timer = setTimeout(() => {finish(new ProxyUnavailableError('连接或 TLS 握手超过 2 秒'));}, PROBE_MS);
+    const timer = setTimeout(() => {finish(new ProxyUnavailableError(`连接或 TLS 握手超过 ${PROBE_MS / 1000} 秒`));}, PROBE_MS);
     socket.once(tls ? 'secureConnect' : 'connect', () => {finish();});
     socket.once('error', (error: NodeJS.ErrnoException) => {
       finish(new ProxyUnavailableError(error.code ?? '连接失败'));
@@ -59,9 +59,8 @@ export interface ProxySourceChoice {
 
 /**
  * 出口来源判定：env 优先于 config，两者同串视为 config。
- *
- * 抽成纯函数，使 `dsh doctor` 与实际出口使用同一份来源判定，自检结论与运行行为一致。
- * 两个方向相反的结论同时摆出来，排障时只会把人带偏。顺序与"同串视为本机残留"的例外只此一处。
+ * 抽成纯函数，能直接使用。顺序与"同串视为本机残留"的例外只此一处。
+ * env 与config 相同判 config，因为目前为了兼容 bench，env 待遇是不预检、不绕开、不重写。
  */
 export function selectProxySource(configured: string | undefined): ProxySourceChoice {
   const inherited = PROXY_KEYS.map((key) => process.env[key]?.trim()).find(Boolean);
@@ -75,17 +74,14 @@ export function selectProxySource(configured: string | undefined): ProxySourceCh
   };
 }
 
-/** 当前 Node 能否装配运行时代理：版本体检与实际出口共用同一判据，避免各说各话。 */
+/** 检查当前 Node 能否装配运行时代理。 */
 export function runtimeProxySupported(): boolean {
   return typeof http.setGlobalProxyFromEnv === 'function';
 }
 
 /**
- * 只判定"代理端点通不通"，不改动本进程任何环境。
- *
- * 从 selectBenchProxy 里抽出来是为了复用而不是重写：`dsh doctor` 要回答"我的代理到底在不在"，
- * 而它不该顺带把全局 dispatcher 装了——诊断命令必须是只读的。探测口径（只看端点、
- * 2 秒上限、不给目标站定罪）因此两处完全相同。
+ * 只判定"代理端点通不通"。`dsh doctor` 用同一口径回答代理是否可用，而不用安装全局 dispatcher。
+ * 探测只检查端点本身，时间上限由 PROBE_MS 决定，不为目标站的问题归因于代理。
  */
 export async function probeProxyEndpoint(raw: string, signal: AbortSignal): Promise<void> {
   if (!URL.canParse(raw)) {throw new ProxyUnavailableError('代理地址无效');}
@@ -94,7 +90,7 @@ export async function probeProxyEndpoint(raw: string, signal: AbortSignal): Prom
   await probe(url, signal);
 }
 
-/** 日志用的代理身份：只留协议与主机端口。带认证的环境代理含凭据，念出来就是泄。 */
+/** 日志用的代理身份：只留协议与主机端口。代理地址可以是带认证的，哪怕它是代理的凭据，写出来就是泄露。 */
 export function proxyLabel(raw: string): string {
   if (!URL.canParse(raw)) {return '<无效地址>';}
   const url = new URL(raw);
@@ -110,7 +106,7 @@ export function proxyLabel(raw: string): string {
  *
  * 因而两种来源的待遇不同：
  * - **env**：继承即不改动——不预检、不绕开、不重写 NO_PROXY（平台自己设过）、不删任何键。
- *   探活在此没有决策价值（绕开代理本身就是违约），只白耗 60 秒限时里的 2 秒；
+ *   探活没有决策价值（绕开代理本身就是违约），只会消耗本就有限的题预算；
  *   代理真坏了，模型调用会当场失败，那才是准确的事实。
  * - **config**（只有我本机会走到）：仍按 policy 分流，预检失败可降级直连——
  *   代价是我自己的出口 IP 暴露，不涉及平台核验。bypass 名单也只放自有端点，
@@ -120,7 +116,6 @@ export async function selectBenchProxy(
   configured: string | undefined, policy: 'fail' | 'direct', bypassHosts: readonly string[], signal: AbortSignal,
 ): Promise<BenchEgressChoice> {
   // 来源判定与 dsh doctor 共用 selectProxySource：env 优先，与本机配置同串时按 config 处理
-  // （那更像 shell 泄下来的残留，不是平台注入；否则本地调试会被一个死代理锁死）。
   const { proxy: selected, source } = selectProxySource(configured);
   if (selected === undefined || source === 'none') {return { egress: 'none', source: 'none' };}
   const install = runtimeProxySupported() ? http.setGlobalProxyFromEnv : undefined;
@@ -134,7 +129,6 @@ export async function selectBenchProxy(
   }
 
   // API 缺失本身也是一种"预检不可用"：放进 try 才有机会走 policy='direct' 的兜底。
-  // 否则先在 try 外抛错，等于无视"显式允许直连"的配置，在旧 Node 上误伤 fail-closed。
   try {
     if (install === undefined) {throw new ProxyUnavailableError('当前 Node 不支持运行时代理配置，请升级 Node');}
     await probeProxyEndpoint(selected, signal);
@@ -153,6 +147,7 @@ export async function selectBenchProxy(
       + '（注意：平台启动预检要求模型调用经过它的代理，自行绕开会让预检看不到这次调用）');
     return { egress: 'direct', source };
   }
+  // bypass 不走代理的名单
   const bypass = [process.env.no_proxy || process.env.NO_PROXY, 'localhost', '127.0.0.1', '::1', ...bypassHosts].filter(Boolean).join(',');
   for (const key of PROXY_KEYS) {process.env[key] = selected;}
   process.env.NO_PROXY = bypass;

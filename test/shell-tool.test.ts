@@ -52,4 +52,5 @@ describe('ShellTool', () => {
       if (saved === undefined) {delete process.env.HTTPS_PROXY;} else {process.env.HTTPS_PROXY = saved;}
     }
   });
+
 });

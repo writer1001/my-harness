@@ -1,78 +1,83 @@
 /**
- * audit.ts —— 治理判定的唯一真相：什么东西超期、什么算残留、什么没入账
- *
- * 存在理由：这套删除范围规则一度被 `dsh prune`（src/cli/prune.ts）与面板治理页
- * （src/panel/api.ts）各写一遍，两份实现独立演化，其中一份把侧车文件名的切片参数
- * 写成了 `-'.todo.json.length'`（`.length` 误入引号，求值成 NaN），使"在册会话"判定
- * 恒假——面板的 `0=全清` 会把正在使用的会话清单当残留删掉。**删除类判定的重复不是
- * 冗余，是事故温床**：改一处漏一处，而后果是删文件且不可回退。这里收口成一份，
- * 两边只剩呈现与执行时机。
- *
- * 边界：只扫描、只分类，既不打印也不删除。写 stdout/stderr 归 utils/logger 专属；
- * 删除动作在 apply.ts（与预览分离，好让"默认 dry-run"这条安全姿态由调用方掌握）。
- * 也不读配置、不读时钟——`now` 与 `keepDays` 都是入参，缺省值只在这里命名一次。
+ * audit.ts —— 治理判定：什么东西超期、什么算残留、什么没入账，只扫描、只分类。
+ * 判定规则只住这一处：prune 与面板的治理页都用这里的结论。
  */
 import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { listTraces } from '../trace/reader.js';
 import { readManifest } from '../implementations/tools/support/manifest.js';
 
-/** 会话保留天数缺省：CLI `--keep-days` 与面板 `?keep=` 共用的同一个默认值。 */
+/** 会话保留天数缺省：CLI `--keep-days` 与面板治理页共用的同一个默认值。 */
 export const DEFAULT_KEEP_DAYS = 30;
-/** todo 侧车后缀：判定"无主"与还原会话 id 都以它为准，写错即误删，故只此一处。 */
+/** todo 侧车后缀：判定"无主"与从文件名还原会话 id 都以它为准。*/
 export const SIDECAR_SUFFIX = '.todo.json';
 const DAY_MS = 86_400_000;
 
-/** 产物账本自身永远不是清理对象（删账本就等于删掉"什么算孤儿"的依据）；导出供执行层复查。 */
+/** 产物账本路径：账本不能是清理对象，导出供执行层复查。 */
 export const MANIFEST_PATH = 'output/manifest.jsonl';
 
 export interface ExpiredSession {
-  readonly id: string;        // 会话 id（= trace 文件名去后缀）
+  /** 会话 id；删除与回跳都以它为键。 */
+  readonly id: string;
+  /** 会话标题：给人看的定位信息，同名歧义时靠它区分。 */
   readonly title: string;
+  /** trace 文件路径（绝对）；删除动作直接用它，不再重新拼接。 */
   readonly filePath: string;
+  /** 闲置天数。 */
   readonly ageDays: number;
+  /** 文件体积。 */
   readonly bytes: number;
 }
 export interface StraySidecar {
-  readonly id: string;        // 侧车声称归属的会话 id
+  /** 侧车声称归属的会话 id。 */
+  readonly id: string;
+  /** 侧车文件路径（绝对）。 */
   readonly path: string;
+  /** 闲置天数。 */
   readonly ageDays: number;
+  /** 文件体积。 */
   readonly bytes: number;
 }
 export interface UnlistedArtifact {
-  readonly path: string;      // 相对 root 的路径（正斜杠），与账本同形
+  /** 相对项目根的路径。 */
+  readonly path: string;
+  /** 文件体积。 */
   readonly bytes: number;
 }
 
 export interface TraceAudit {
+  /** 超期会话；prune 与面板的删除对象之一。 */
   readonly expired: readonly ExpiredSession[];
+  /** 无主侧车；删除对象之二。 */
   readonly straySidecars: readonly StraySidecar[];
-  /** 这两类合计字节（预览与释放量的口径同源，不在呈现层各算一遍）。 */
+  /** 这两类合计字节。*/
   readonly bytes: number;
 }
 
 export interface ArtifactAudit {
+  /** 账本在册行数。 */
   readonly listed: number;
+  /** 盘上有文件而账上无名的对象；账本自身已排除。 */
   readonly unlisted: readonly UnlistedArtifact[];
-  /** 幽灵行 = 账上有行而盘上无可用文件；只报告，永不销账。 */
+  /** 幽灵行：账上有行而盘上无对应文件。 */
   readonly ghosts: number;
+  /** 未入账文件合计体积： */
   readonly bytes: number;
 }
 
-/** 闲置天数按整天向下取整（"头一天算一天"）；缺省值的解释只在这里做一次。 */
+/** 闲置天数按整天向下取整（头一天算一天）；now 是参数，判定可注入、可离线测。 */
 export function ageDays(mtimeMs: number, nowMs: number): number {
   return Math.floor((nowMs - mtimeMs) / DAY_MS);
 }
 
-/** keepDays 的判定式：0 是"全清"（含今天刚改动的），不是"保留 0 天后再看年龄"。 */
+/** keepDays 的判定式：0 是"全清"。 */
 function isExpired(age: number, keepDays: number): boolean {
   return keepDays === 0 || age > keepDays;
 }
 
 /**
  * 会话侧扫描：过期会话 + 无主侧车。
- * 侧车的"无主"以**在册会话 id**为准，而非"文件是否存在"——会话记录在而侧车在，
- * 是正常状态；会话记录不在而侧车在，才是残留。
+ * 侧车的"无主"以**在册会话 id**为准，而非"文件是否存在"。
  */
 export async function auditTraces(traceDir: string, keepDays: number, now: number): Promise<TraceAudit> {
   const entries = await listTraces(traceDir);
@@ -104,9 +109,8 @@ export async function auditTraces(traceDir: string, keepDays: number, now: numbe
 }
 
 /**
- * 产物侧账实核对：盘上有文件而账上无名 = 未入账（--orphans 的删除对象）；
- * 账上有行而盘上不是可读文件 = 幽灵行（只报告）。
- * 幽灵判定按 `isFile()` 而不是"路径存在"：账本记的是产物，指向目录同样是无实。
+ * 产物侧账实核对。
+ * 幽灵判定按 `isFile()` 而不是"路径存在"。
  */
 export async function auditArtifacts(root: string): Promise<ArtifactAudit> {
   const outDir = join(root, 'output');

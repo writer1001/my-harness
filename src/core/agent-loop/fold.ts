@@ -1,43 +1,22 @@
 /**
- * fold.ts —— 发送期投影：旧工具结果折叠为 stub（只影响"发给模型的那份"）
+ * fold.ts —— 发送期投影：旧工具结果折叠为 stub，只影响"发给模型的那份"。
  *
- * 解决的问题：模型接口无状态，每轮整窗重发；工具结果全文一旦驻留窗口，就会在其后每一轮
- * 重复计费，累计输入随轮数接近平方增长（背景与对照数据见 docs/measurements.md）。
- * 本模块把"超出新鲜窗口的大体积工具结果"替换成 stub（元信息+引文+重取指引），
- * 全文仍留在 Session 与 Trace（真源不动），且重取路径有缓存兜底（web 类零网络）。
+ * 解决的问题：模型接口无状态，每轮整窗重发；工具结果全文驻留窗口，就会在其后
+ * 每一轮重复计费，累计输入随轮数接近平方增长（实测见 docs/measurements.md）。
+ * 本模块把超出新鲜窗口的大体积结果替换成 stub（元信息＋引文＋重取指引）；
+ * 全文仍留在 Session 与 Trace，重取路径由 RETENTION 表保证。
  *
- * 三条纪律：
- * 1. **纯函数 + 确定性**：stub 是原消息的确定性函数（不含时钟/随机量），
- *    同一历史在任何进程投影出同一字节——跨进程 continue 的前缀因此天然对齐，
- *    服务商前缀缓存只会在"新鲜窗口边界"处分叉（每轮恰好推进一轮的量）。
- * 2. **不可变**：绝不改动传入数组或其消息；折叠产生新数组、新消息对象。
- * 3. **只动 tool_result 正文**：role/toolCallId/part 类型原样保留（wire 合法），
- *    user/assistant/system 骨架永不折叠（推理连续性全靠它，且它们很便宜）。
- *
- * 新鲜度语义：`freshTurns` = 保留全文的最近 assistant 轮数（1 = 最新一轮工具结果
- * 全文可见——模型正等它，必须全；再旧才折）。`freshTurns <= 0` = 关闭投影（恒等）。
- * 小结果（< FOLD_MIN_CHARS）不折：stub 自己也可能比原文长，且小碎片不值得破坏连贯。
- *
- * 折叠策略由重取分级表 RETENTION 驱动，一张表两用：level 按"能不能无损取回"定窗口
- * 倍率，hint 就是 stub 里那句重取指引——措辞与策略同源，不会各说各话。
- *   cached   重发命中本地缓存 → 正常窗口后折（最该折：体积大、回取零代价）；
- *   on-disk  产物/源文件在盘上 → 正常窗口后折（回取是一次本地读，可接受）；
- *   costly   重跑耗额度、有副作用或要重开浏览器 → 双倍窗口后才折（先给模型
- *            消化时间，逼它把结论写进回答，也避免它看不见结果就盲重取）；
- *   lost     结果无处可回 → 永不折（丢了就永远丢了，折它没有任何回取路径兜底）。
- * 失败结果在此之上窗口再 ×2，且 stub 同时保留首尾：栈回溯与报错关键行常埋在
- * 长输出尾部，只留开头会恰好丢掉最有用那句。level 与 isError 都是消息固有属性，
- * 确定性纪律不破。未注册的工具名（外部插件）按 costly 兜底、指引如实说"未登记"——
- * 不承诺兑现不了的重取；本仓工具由覆盖测试保证全部入表，"静默被 default 接住"不存在。
+ * 确定性、不可变、只动 tool_result 正文这三条纪律的理由与后果，源头在 AGENTS.md
+ * 不变量；登记表的覆盖由 test/fold.test.ts 执法。本文件只实现规则，不复述规则。
  */
 import type { Message, ToolCall } from '../../types/index.js';
 
-/** 低于此字符数的工具结果不折叠（stub 含首尾各 200 字引文，折小结果得不偿失）。 */
+/** 低于此字符数不折：stub 自带 HEAD_CHARS 字引文。 */
 export const FOLD_MIN_CHARS = 1_500;
-/** stub 里保留的原文开头长度（失败结果额外同量保留结尾）。 */
+/** stub 引文保留的原文开头长度（失败结果会同量保留结尾）。 */
 const HEAD_CHARS = 200;
 
-/** 重取分级：cached/on-disk/costly/lost，语义见文件头。 */
+/** 重取分级：语义见 LEVEL_MULTIPLIER 注释。 */
 export type RetentionLevel = 'cached' | 'on-disk' | 'costly' | 'lost';
 
 export interface Retention {
@@ -45,19 +24,19 @@ export interface Retention {
   readonly hint: string;   // stub 里的重取指引（与策略同表，杜绝口径分叉）
 }
 
-/** 分级 → 窗口倍率；lost = 无穷（永不折）。 */
+/**
+ * 分级 → 窗口倍率。cached/on-disk 的全文可无损取回（缓存命中/本地读），按正常窗口折；
+ * costly 重跑耗额度、有副作用或要重开浏览器，双倍窗口才折——先给模型把结论写进
+ * 回答的时间，也避免它看不见结果就盲重取；lost 无处可回，永不折。
+ */
 const LEVEL_MULTIPLIER: Record<RetentionLevel, number> = {
   cached: 1, 'on-disk': 1, costly: 2, lost: Number.POSITIVE_INFINITY,
 };
 
 /**
- * 工具名 → 重取分级 + 指引。新工具接入必须在这里登记（test/fold.test.ts 断言
- * 登记簿全量覆盖，漏了就红）；工具侧要保证指引兑现得了——"cached" 的前提是
- * 结果真的进了 ResponseCache，"on-disk" 的前提是产物确实落盘并写了账。
- *
- * task（子代理结论）归 costly 而不是 lost：子会话已独立落盘（traces/<子id>.jsonl），
- * 折叠后仍有一条本地读的回取路径，不是真丢了；但重跑要重花额度，所以双倍窗口才折，
- * 顺带给父代理把结论消化进回答的时间。
+ * 工具名 → 重取分级 + 指引。新工具接入必须在此登记，覆盖由 test/fold.test.ts 断言。
+ * 工具侧要保证指引兑现得了："cached" 的前提是结果真进了 ResponseCache，
+ * "on-disk" 的前提是产物确实落盘并写了账——指引是承诺，不是话术。
  */
 export const RETENTION: Readonly<Record<string, Retention>> = {
   'web-fetch':  { level: 'cached',  hint: '重发同一 web-fetch 走本地缓存（0 网络）；找事实传 find，读后文传 offset' },
@@ -74,18 +53,20 @@ export const RETENTION: Readonly<Record<string, Retention>> = {
   'file-info':    { level: 'on-disk', hint: '源文件在仓库内，可用同名工具重读' },
   'document-read': { level: 'on-disk', hint: '源文件在仓库内：可用 page_from/page_to（PDF）或 offset 分段重读' },
   'web-render': { level: 'costly', hint: '动态页未留存：重发将重开浏览器（约 1 秒），页面可能已变' },
-  'web-crawl':  { level: 'costly', hint: '云端结果未留存本地：重跑耗 Tavily 额度——关键清单应已提炼进回答' },
+  'web-crawl':  { level: 'costly', hint: '云端结果未留存本地：重跑耗额度——关键清单应已提炼进回答' },
   'shell':      { level: 'costly', hint: '命令输出不缓存；如仍需要可重跑（注意副作用），结论应已写入回答/产物' },
   'bilibili':   { level: 'costly', hint: '站点接口结果不入本地缓存：重发会重请 B 站（有风控可能）；关键信息应已记进回答或笔记' },
+  // task 归 costly 而不是 lost：子会话已独立落盘（traces/<子id>.jsonl），折叠后仍有
+  // 本地读的回取路径，不是真丢了；但重跑要重花额度且不续用同一子会话，所以双倍窗口才折。
   'task':       { level: 'costly', hint: '子代理的最终结论；重发 task 会重跑并重花额度（不会续用同一子会话），需要过程细节可按回报里的子会话 ID 读 traces/<id>.jsonl' },
-  // 本仓文件类工具的结果都是"盘上有东西"：改动与命中都能靠重读/重扫再现，所以走正常窗口。
+  // 本仓文件类工具的结果都是"盘上有东西"：改动与命中都能靠重读/重扫再现，走正常窗口。
   'file-edit':      { level: 'on-disk', hint: '文件改动已落盘：用 file-read 重读确认，或搜 traces 里的本轮记录' },
   'search-content': { level: 'on-disk', hint: '重发同查询会重扫本地文件（零网络，但比缓存慢）；关键位置应已写进回答' },
   'memory-write':   { level: 'on-disk', hint: '记忆已落盘：按回报里的路径 file-read 该文件，或等下次装配进索引' },
   'todo-write': { level: 'lost', hint: '清单以最新一次提交为准' },
 };
 
-/** 未登记工具（外部插件等）的保守兜底：延长后折，指引不承诺重取。 */
+/** 未登记工具（外部插件等）的保守兜底：按 costly 延长后折，指引如实说"不保证"。 */
 const UNKNOWN_RETENTION: Retention = {
   level: 'costly',
   hint: '结果留存级别未登记，不保证重发可取回；关键结论请写入回答或产物',
@@ -104,8 +85,11 @@ export interface FoldPlan {
 }
 
 /**
- * 单条工具结果 → stub 文本。参数摘要取自原始调用记录（骨架仍在历史里）。
- * 失败结果首尾各留一段：报错关键行常在后半段（栈回溯、编译错误的具体一行）。
+ * 单条工具结果 → stub。stub 的全部输入都是原消息的固有属性（name/args/content/
+ * isError），不含任何时钟或随机量——这是确定性纪律的执法点：同一历史在任何进程
+ * 投影出同一字节，continue 重放与前缀缓存对齐都靠这一条。
+ * 失败结果首尾各留一段：报错关键行（栈回溯、编译错误的具体一行）常埋在长输出尾部，
+ * 只留开头会恰好丢掉最有用那句。
  */
 function buildStub(name: string, args: Readonly<Record<string, unknown>>, content: string, isError: boolean): string {
   const flat = content.replace(/\s+/g, ' ');
@@ -120,24 +104,29 @@ function buildStub(name: string, args: Readonly<Record<string, unknown>>, conten
     + `｜${retentionOf(name).hint}`;
 }
 
-/** 角色级发送视图选项。未配置时保留历史投影行为。 */
+/** 角色级发送视图选项（装配经 AgentLoopOptions.toolProjection 注入）。 */
 export interface ToolProjectionOptions {
+  /** costly 级窗口倍率的覆盖值；省略时用表内定值。 */
   readonly costlyMultiplier?: number;
+  /** 逐工具的预览上限：未到折叠年龄但超上限的结果，保首尾、省中段（见分支内注释）。 */
   readonly previewChars?: Readonly<Record<string, number>>;
 }
 
 /**
- * 投影：返回"发给模型的窗口 + 本次折叠的 id 清单"。
- * 年龄以 assistant 轮为尺：tool 消息属于它前面最近的 assistant 消息那一轮；
- * 当前轮 = assistant 计数 + 1。age > 该条目的有效窗口才折（age 从 1 起算——刚回来的
- * 工具结果 age=1，freshTurns=1 时保全文，符合"模型正等这份结果"的语义）。
+ * 返回"发给模型的窗口 + 本次折叠的 id 清单"。
+ *
+ * 年龄以 assistant 轮为尺：tool 消息属于它前面最近的 assistant 那一轮，age 从 1 起算
+ * ——刚回来的工具结果 age=1，freshTurns=1 时保全文，符合"模型正等这份结果"的语义。
  * 有效窗口 = freshTurns × 分级倍率，失败结果再 ×2；lost 级为无穷。
+ *
+ * 不可变执法点：绝不改动传入数组或其消息，折叠产生新数组、新消息对象；
+ * 只动 tool_result 正文，role/toolCallId/结构原样保留（wire 合法性）。
  */
 export function projectForModel(history: readonly Message[], freshTurns: number, options: ToolProjectionOptions = {}): FoldPlan {
   if ((freshTurns <= 0 && options.previewChars === undefined) || history.length === 0) {
     return { messages: history, foldedIds: [] };
   }
-  // 第一遍：toolCallId → {name, args}（供 stub 引参数、查分级）。
+  // 第一遍：数 assistant 轮，并建 toolCallId → 调用记录的映射（stub 要引参数、查分级要名字）。
   const calls = new Map<string, ToolCall>();
   let assistantTurns = 0;
   for (const message of history) {
@@ -176,7 +165,8 @@ export function projectForModel(history: readonly Message[], freshTurns: number,
     if (fold) {
       stub = buildStub(call.name, call.arguments, part.content, part.isError);
     } else if (level !== 'lost' && cap !== undefined && part.content.length > cap) {
-      // Preserve both ends: headers/citations and final results or errors often sit at opposite ends.
+      // 预览裁剪（未到折叠年龄但超上限）：保首尾、省中段——来源引用与最终结论/报错
+      // 常分别在两端，只砍尾部会把结论砍掉。lost 级不参与：它没有"折了还能回取"的前提。
       const tail = Math.floor(cap / 4);
       stub = `${part.content.slice(0, cap - tail)}\n[模型预览省略中段，原始 ${part.content.length} 字符]\n${part.content.slice(-tail)}`;
     } else {

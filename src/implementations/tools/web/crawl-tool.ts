@@ -34,7 +34,8 @@ export type CrawlToolArgs = z.infer<typeof crawlParameters>;
 
 export interface CrawlToolOptions {
   readonly apiKey: string;
-  readonly timeoutMs?: number;      // 整站爬取耗时远超单页，默认 90 秒
+  /** 整站爬取的总时限；单页耗时的默认值不适用。 */
+  readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
 }
 

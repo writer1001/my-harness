@@ -13,6 +13,8 @@ import type { JSONSchema, Tool, ToolContext, ToolResult } from '../../../../type
 import { zodSchemaToToolParameters } from '../../../../utils/zod-to-schema.js';
 import { ResponseCache } from '../../../cache/response-cache.js';
 import { parseToolArgs } from '../../support/tool-args.js';
+import { CallBudget } from '../../support/call-budget.js';
+import { dedupeByUrl } from '../../../../utils/url-key.js';
 import type { SearchProvider, SearchProviderResult } from './search-provider.js';
 
 export const searchParameters = z.object({
@@ -26,7 +28,12 @@ export type SearchToolArgs = z.infer<typeof searchParameters>;
 export interface SearchToolOptions {
   readonly provider: SearchProvider; // 依赖注入：具体后端由此塞入
   readonly cache?: ResponseCache;    // 检索结果缓存（省额度）；未开启则不传
+  /** 单题内的真实检索次数上限（缺省 12；0=不限）；缓存命中不计数。 */
+  readonly maxCalls?: number;
 }
+
+/** 单题检索的默认配额：比抓取宽，因为检索是发现入口、单次成本也低。 */
+const DEFAULT_MAX_CALLS = 12;
 
 export class SearchTool implements Tool {
   readonly name = 'web-search';
@@ -44,9 +51,15 @@ export class SearchTool implements Tool {
 
   private readonly provider: SearchProvider;
   private readonly cache: ResponseCache | undefined;
+  private readonly budget: CallBudget;
   constructor(options: SearchToolOptions) {
     this.provider = options.provider;
     this.cache = options.cache;
+    this.budget = new CallBudget({
+      limit: options.maxCalls ?? DEFAULT_MAX_CALLS,
+      action: '检索',
+      advice: '基于已取得的证据作答，或换用 web-fetch 直接打开已知来源',
+    });
   }
 
   async execute(args: unknown, context: ToolContext): Promise<ToolResult> {
@@ -64,6 +77,10 @@ export class SearchTool implements Tool {
       const hit = await this.cache.get(cacheKey);
       if (hit !== undefined) {return { ok: true, data: `[本地缓存命中]\n${hit}` };}
     }
+
+    const overBudget = this.budget.notice();
+    if (overBudget !== undefined) {return { ok: false, error: overBudget };}
+    this.budget.consume();
 
     try {
       // ③ 委托：把参数传给后端（无外部信号就不带 signal，让 provider 用自身超时）。
@@ -92,9 +109,12 @@ export class SearchTool implements Tool {
 
 /** 把规范化结果排版成模型可读的多行文本。 */
 function formatResults(result: SearchProviderResult): string {
+  // 同一页面常以不同写法被带出（#anchor、?utm_source=、显式默认端口）：按原始字符串
+  // 判重等于没判，重复页会白占上下文并诱导模型重复抓取。
+  const unique = dedupeByUrl(result.results, (item) => item.url);
   const lines: string[] = [`搜索结果: "${result.query}"${result.source !== undefined ? `（${result.source}）` : ''}`, '---'];
 
-  for (const item of result.results) {
+  for (const item of unique) {
     lines.push(`[${item.title}](${item.url})`); // Markdown 链接格式
 
     if (item.publishedDate !== undefined) {

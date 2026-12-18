@@ -24,7 +24,8 @@ interface TavilyApiResponse {
 
 export interface TavilySearchProviderOptions {
   readonly apiKey: string;      // 必须非空
-  readonly timeoutMs?: number;  // 默认 20 秒
+  /** 单次检索的超时；缺省取构造函数的默认值。 */
+  readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
 }
 

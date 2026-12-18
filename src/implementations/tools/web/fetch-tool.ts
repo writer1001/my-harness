@@ -14,9 +14,11 @@ import { parseHTML } from 'linkedom';
 import { z } from 'zod';
 import type { JSONSchema, RobotsPolicyMode, Tool, ToolContext, ToolResult } from '../../../types/index.js';
 import { cleanHtml } from './html-cleaner.js';
+import { extractRelevant } from './relevant-excerpt.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { truncateText } from '../../../utils/truncate.js';
 import { parseToolArgs } from '../support/tool-args.js';
+import { CallBudget } from '../support/call-budget.js';
 import { proxyHint } from '../../../utils/net-error.js';
 import { FetchPolicyError, deadlineSignal, safeFetch } from '../support/safe-fetch.js';
 import { SiteSession } from '../support/site-session.js';
@@ -24,6 +26,7 @@ import { MAX_ERROR_DETAIL, MAX_TEXT_BODY, discardBody, readCappedText } from '..
 import { AGENT_UA, DEFAULT_ROBOTS_FETCH_MS, RobotsCache } from '../support/robots.js';
 import { sleep } from '../../../utils/sleep.js';
 import { aborted } from '../../../utils/abort.js';
+import type { SearchRouter } from './search/search-router.js';
 import { isCacheableContentType, ResponseCache } from '../../cache/response-cache.js';
 
 /** 参数 schema：url 必填，其余可选带默认。 */
@@ -45,6 +48,10 @@ export const fetchParameters = z.object({
   find: z.string().min(1).max(200).optional()
     .describe('要找的原话或关键词（词间允许标点与换行，不分大小写），直接返回命中处附近的正文'
       + '与命中位置（第几字符、共几处）。在长页里定位一条事实用它，不要用 offset 一点点挪着重取'),
+  /** 摘录模式：按关键词只回相关句子，省 token；缺省不用，走上面的全文窗口。 */
+  focus: z.string().min(1).max(200).optional()
+    .describe('只要与这些关键词相关的句子（最多 1200 字符）；适合明确知道要找什么的长页。'
+      + '需要原文上下文或精确位置时用 find / offset，不用 focus'),
   /** 可重试的 HTTP 状态码列表；空数组显式关闭状态码重试。 */
   retry_on: z.array(z.number().int().min(100).max(599)).max(10).optional()
     .describe('可重试的状态码列表（默认对 429/503 退避一次，空数组不重试），常见值 [429,502,503,504]'),
@@ -55,7 +62,8 @@ export const fetchParameters = z.object({
 export type FetchToolArgs = z.infer<typeof fetchParameters>;
 
 export interface FetchToolOptions {
-  readonly timeoutMs?: number;      // 单次请求超时，默认 30 秒
+  /** 单次请求的超时；缺省取构造函数的默认值。 */
+  readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch; // 测试可注入 mock
   readonly maxRetries?: number;      // 最大重试次数，默认 1
   readonly retryDelayMs?: number;    // 初始退避间隔，默认 1000
@@ -65,7 +73,21 @@ export interface FetchToolOptions {
   readonly session?: SiteSession;    // 站点浏览态（cookie jar / Referer 链 / 访客预热）；缺省自建且启用
   readonly cache?: ResponseCache;    // 文本响应磁盘缓存（装配层注入；未开启则不传）
   readonly maxBodyBytes?: number;    // 响应体体积闸门，默认 MAX_TEXT_BODY；测试用小值验证拒读路径
+  /**
+   * 检索路由（与 web-search 共用同一实例）：抓取成功时把功劳记给当初给出该 URL 的
+   * 那家后端，使后端排序按"给出的链接真的取得到内容"而非"返回了非空结果"来定。
+   */
+  readonly router?: SearchRouter;
+  /**
+   * 单题内的真实抓取次数上限（缺省 6；0=不限）。
+   * 只计真正发起网络请求的抓取；本地缓存命中不烧额度，不计数。
+   * 探查型调用（预热、robots.txt）也不计——它们不是模型为满足题目而做的决策。
+   */
+  readonly maxCalls?: number;
 }
+
+/** 单题真实抓取的默认配额：足以交叉核对 3~4 个来源，又不至于把 180 s 预算耗在反复翻同一批页上。 */
+const DEFAULT_MAX_CALLS = 6;
 
 /** 站点 Crawl-delay 的等待上限：等不起就如实拒绝——睡穿挂钟顶会让自声明说谎，跳过等待是偷越礼貌。 */
 const MAX_CRAWL_DELAY_WAIT_MS = 20_000;
@@ -152,8 +174,8 @@ export class FetchTool implements Tool {
   // 纯只读：同轮相邻调用可并行执行（AgentLoop 按本声明分组，结果按调用序写回）。
   readonly concurrency = 'parallel' as const;
   readonly description = '抓取单个网页或 API 端点；网页自动提取正文，其余按纯文本返回，以控制 token 消耗。'
-    + '默认只回前 8000 字符：在长页里找一条事实请传 find，读后文传 offset（全量已进本地缓存，重取零网络）。'
-    + '整站或多页用 web-crawl（云端）/ site-crawl（本地）。';
+    + '默认只回前 8000 字符：在长页里找一条事实请传 find，只要相关句子省 token 请传 focus，读后文传 offset'
+    + '（全量已进本地缓存，重取零网络）。整站或多页用 web-crawl（云端）/ site-crawl（本地）。';
 
   readonly parameters: JSONSchema = zodSchemaToToolParameters(fetchParameters);
 
@@ -169,6 +191,8 @@ export class FetchTool implements Tool {
   private readonly robots: RobotsCache;
   private readonly cache: ResponseCache | undefined;
   private readonly maxBodyBytes: number;
+  private readonly router: SearchRouter | undefined;
+  private readonly budget: CallBudget;
   /** origin → 下次允许请求的时刻（Crawl-delay 节流；实例常驻登记簿，跨调用生效）。 */
   private readonly nextAllowedAt = new Map<string, number>();
   /** url → 连续失败登记（熔断依据；实例常驻登记簿，跨调用生效，同 nextAllowedAt 一档）。 */
@@ -193,6 +217,12 @@ export class FetchTool implements Tool {
     this.robots = new RobotsCache({ fetchImpl: this.doFetch, allowPrivate: this.allowPrivate, viaProxy: this.viaProxy });
     this.cache = options.cache;
     this.maxBodyBytes = options.maxBodyBytes ?? MAX_TEXT_BODY;
+    this.router = options.router;
+    this.budget = new CallBudget({
+      limit: options.maxCalls ?? DEFAULT_MAX_CALLS,
+      action: '网页抓取',
+      advice: '基于已取得的证据作答，或改走检索找另一个来源',
+    });
   }
 
   async execute(args: unknown, context: ToolContext): Promise<ToolResult> {
@@ -200,7 +230,7 @@ export class FetchTool implements Tool {
     const parsed = parseToolArgs(fetchParameters, args);
     if (!parsed.ok) {return parsed;}
 
-    const { url, method = 'GET', headers, max_chars = 8_000, offset = 0, find, retry_on, use_cache = true } = parsed.data;
+    const { url, method = 'GET', headers, max_chars = 8_000, offset = 0, find, focus, retry_on, use_cache = true } = parsed.data;
     // 全空白的 find 会被编成"处处命中"的正则，把开头当成命中位置——宁可拒了让模型改写。
     if (find !== undefined && find.trim() === '') {return { ok: false, error: 'Invalid arguments: find 不能只含空白' };}
 
@@ -242,16 +272,24 @@ export class FetchTool implements Tool {
     if (stale !== undefined && stale.fresh) {
       // 成功即清失败账：熔断只拦"连续失败"，缓存里有新鲜副本说明这个 URL 是活的。
       this.recentFailures.delete(url);
-      return { ok: true, data: annotateHit(stale.body, max_chars, offset, find, '本地缓存命中') };
+      this.router?.recordFetch([url]);
+      return { ok: true, data: annotateHit(stale.body, max_chars, offset, find, focus, '本地缓存命中') };
     }
     const conditional: Record<string, string> = {};
     if (stale?.etag !== undefined) {conditional['If-None-Match'] = stale.etag;}
     else if (stale?.lastModified !== undefined) {conditional['If-Modified-Since'] = stale.lastModified;}
 
+    // 配额闸门在缓存之后：模型要的是新内容，本地已有的就不再烧一次网络额度。
+    // 命中时额度的"够用"信号由回执给出，不依赖软截止到点才硬杀。
+    const overBudget = this.budget.notice();
+    if (overBudget !== undefined) {return { ok: false, error: overBudget };}
+
     // 连续失败的 URL 不再发起网络请求；新鲜缓存命中已在上方提前返回。
     const blocked = this.failureMemoHit(url);
     if (blocked !== undefined) {return blocked;}
 
+    // 到这里确定要发真实网络请求，记一次配额（重试与预热不再重复计）。
+    this.budget.consume();
     let attempt = 0;
     const cancelled = { ok: false, error: '抓取已取消（用户中断或本轮预算到点），未返回内容' } as const;
 
@@ -280,7 +318,8 @@ export class FetchTool implements Tool {
         // 304：服务器确认内容未变——只花一个空头，刷新时间窗后复用旧副本。
         if (response.status === 304 && cache !== undefined && cacheKey !== undefined && stale !== undefined) {
           await cache.touch(cacheKey);
-          return { ok: true, data: annotateHit(stale.body, max_chars, offset, find, '缓存再验证命中(304)') };
+          this.router?.recordFetch([url]);
+          return { ok: true, data: annotateHit(stale.body, max_chars, offset, find, focus, '缓存再验证命中(304)') };
         }
 
         // 非 2xx：不读体也要把连接还回池里，否则失败的页面会占着连接不放。
@@ -332,7 +371,7 @@ export class FetchTool implements Tool {
           return { ok: false, error: empty };
         }
 
-        const truncated = windowed(body, max_chars, offset, find);
+        const truncated = windowed(body, max_chars, offset, find, focus);
 
         // 只存文本类 2xx 正文（存提取后的结果，命中时零解析成本）；顺带记下服务器指纹。
         if (cache !== undefined && cacheKey !== undefined) {
@@ -348,6 +387,7 @@ export class FetchTool implements Tool {
 
         // 成功即清失败账： intermittent 的成功说明站点是活的，熔断只针对"连续失败"。
         this.recentFailures.delete(url);
+        this.router?.recordFetch([url]);
         return { ok: true, data: truncated };
       } catch (error: unknown) {
         // 安全策略拒绝：不是网络错误，原样回喂模型。
@@ -362,7 +402,7 @@ export class FetchTool implements Tool {
         }
         // 再验证请求失败但本地有旧副本：降级用旧内容（stale 优于无）。
         if (stale !== undefined && cacheKey !== undefined) {
-          return { ok: true, data: annotateHit(stale.body, max_chars, offset, find, '再验证失败，返回本地旧副本') };
+          return { ok: true, data: annotateHit(stale.body, max_chars, offset, find, focus, '再验证失败，返回本地旧副本') };
         }
         const hint = proxyHint(error);
         const reason = error instanceof Error ? error.message : String(error);
@@ -459,17 +499,24 @@ function stableHeaders(headers: Record<string, string> | undefined): string {
     .join('&');
 }
 
-/** 命中回喂时标明来源与上限内截断，让模型知道这是旧快照（find 在命中副本上同样有效）。 */
-function annotateHit(body: string, maxChars: number, offset: number, find: string | undefined, label: string): string {
-  return `[${label}]\n${windowed(body, maxChars, offset, find)}`;
+/** 命中回喂时标明来源与上限内截断，让模型知道这是旧快照（find/focus 在命中副本上同样有效）。 */
+function annotateHit(
+  body: string, maxChars: number, offset: number, find: string | undefined, focus: string | undefined, label: string,
+): string {
+  return `[${label}]\n${windowed(body, maxChars, offset, find, focus)}`;
 }
 
 /**
- * 取回窗口的唯一写法：offset 起点、maxChars 长度、find 定位三者共用同一套正文坐标
+ * 取回窗口的唯一写法：offset 起点、maxChars 长度、find 定位、focus 摘录共用同一套正文坐标
  * （标注里的位置都是原始正文的下标，模型据此可继续 offset）。
  * 正常路径与三种缓存命中都走它——各写一遍迟早漂移成"命中时标注格式不一样"。
+ * focus 优先于 find：传了 focus 就是在要压缩后的相关句，而不是命中窗口。
  */
-function windowed(body: string, maxChars: number, offset: number, find?: string): string {
+function windowed(body: string, maxChars: number, offset: number, find?: string, focus?: string): string {
+  if (focus !== undefined) {
+    return `[按关键词摘录「${focus.trim()}」]（正文共 ${body.length} 字符，需要原文上下文请传 find/offset）\n`
+      + extractRelevant(body, focus, Math.min(maxChars, 1_200));
+  }
   if (find === undefined) {
     const slice = offset > 0 ? body.slice(offset) : body;
     const head = offset > 0 ? `[偏移 ${offset}]（总长 ${body.length}）\n` : '';

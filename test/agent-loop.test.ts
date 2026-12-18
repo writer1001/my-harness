@@ -21,6 +21,11 @@ class EchoTool implements Tool {
   }
 }
 
+/** 测试辅助：取 AgentLoop 内部的会话，用于断言熔断回执进了窗口。 */
+function agentSessionOf(agent: AgentLoop) {
+  return (agent as unknown as { session: Session }).session.getHistory();
+}
+
 describe('AgentLoop（脚本驱动 LLM）', () => {
   it('无工具调用直接收敛', async () => {
     const provider = new ScriptedLLMProvider('mock', [buildAssistantMessage('答案')]);
@@ -40,6 +45,27 @@ describe('AgentLoop（脚本驱动 LLM）', () => {
     const result = await agent.run('做');
     expect(result.finishReason).toBe('stop');
     expect(result.toolCallsCount).toBe(1);
+  });
+
+  it('同一调用连续返回相同结果时熔断，不重复执行（回归：命令重试循环）', async () => {
+    let calls = 0;
+    const counting: Tool = {
+      ...new EchoTool(),
+      async execute(args: unknown): Promise<ToolResult> {
+        calls += 1;
+        return { ok: true, data: 'done' };
+      },
+    };
+    const provider = new ScriptedLLMProvider('mock', [
+      buildAssistantMessage('', [buildToolCall('echo', { text: 'loop' })]),
+    ]);
+    const agent = new AgentLoop({ llm: provider, session: new Session(), tools: [counting], maxTurns: 8 });
+    const result = await agent.run('循环');
+    // 前 3 次真执行，之后被熔断；熔断回执进入窗口，模型脚本耗尽后按最后一条收场。
+    expect(calls).toBe(3);
+    expect(result.finishReason).toBe('max_turns');
+    const history = agentSessionOf(agent);
+    expect(history?.some((m) => m.role === 'tool' && JSON.stringify(m.content).includes('已连续返回相同结果'))).toBe(true);
   });
 
   it('脚本耗尽后重复最后一条，达到轮次上限', async () => {

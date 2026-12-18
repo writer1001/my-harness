@@ -111,7 +111,7 @@ export async function runBench(request: BenchRequest): Promise<void> {
 
   // 敏感值集合：本题 key + 本地所有已配凭据（工具报错可能回显配置内容，宁可多滤）。
   // 脱敏名单必须跟着凭据走：检索后端多一家，就多一把可能被错误文案原样带回的 Key。
-  const secrets = secretValues([request.key, cfg.searchApiKey, cfg.searchSerperKey,
+  const secrets = secretValues([request.key, cfg.searchKeys.tavily, cfg.searchKeys.serper,
     ...cfg.llmProviders.map((p) => p.apiKey)]);
   // 两道过滤合成一个 clean：凭据一律替换，而题面自己给出的附件签名链接换成附件编号——
   // 后者是平台文档的硬要求（"轨迹中只保留附件编号，省略带签名的链接"），不是卫生偏好。
@@ -179,7 +179,7 @@ export async function runBench(request: BenchRequest): Promise<void> {
       process.exit(0);
     }
     const proxyPreflightMs = Math.round(performance.now() - proxyStarted);
-    const model = await resolveModel(cfg, request, template.model, controller.signal, clean);
+    const model = await resolveModel(cfg, request, controller.signal, clean);
     const before = await snapshotFiles(workdir);
     // 平台固定 OpenAI Chat 方言与地址/凭据；能力声明（视觉/工具）从继承项取，可被 bench 覆盖。
     const baseConfig: LLMProviderConfig = {
@@ -305,20 +305,22 @@ const MODEL_PROBE_MS = 4_000;
 
 
 /**
- * 模型名三级取信（平台参数不含模型名——这是契约里唯一必须现场决策的缺口）：
- * bench.model 显式配置 → GET /models（目标 Flash 优先）→ 继承项的模型名。
+ * 模型名取信（平台参数不含模型名——这是契约里唯一必须现场决策的缺口）：
+ * bench.model 显式配置 → GET /models（目标 Flash 优先）。
+ *
+ * 探测失败**不回退**到 llmProviders 里的日常模型名：日常名（如 deepseek-chat）
+ * 与平台签发的临时凭据并不匹配，静默拿它发请求会用错误模型跑完整题，
+ * 还表现为"跑通了但成绩莫名偏低"。宁可明确报错，也不交一份口径不明的成绩。
  * 每级都留一行 stderr 依据：成绩出现分歧时，先要能回答"那次跑的到底是哪个模型"。
  */
 async function resolveModel(
-  cfg: ResolvedConfig, request: BenchRequest, fallback: string, signal: AbortSignal, clean: (text: string) => string,
+  cfg: ResolvedConfig, request: BenchRequest, signal: AbortSignal, clean: (text: string) => string,
 ): Promise<string> {
-  // 限时环境里这一步最贵：缺省 probeModels 给 8 秒，而本地预算只有 52 秒。
-  // 清单只是用来定模型名，拿不到就回退配置名，不值得为它花掉八分之一题。
   if (cfg.bench.model !== undefined) {
     diag('bench', `模型名取自 bench.model：${clean(cfg.bench.model)}`);
     return cfg.bench.model;
   }
-  if (aborted(signal)) {return fallback;}
+  if (aborted(signal)) {throw new Error('模型清单探测前已被取消');}
   const probe = await probeModels({ baseUrl: request.baseUrl, apiKey: request.key, signal, timeoutMs: MODEL_PROBE_MS });
   const picked = preferPlatformModel(probe.names ?? []);
   if (picked !== undefined) {
@@ -326,8 +328,7 @@ async function resolveModel(
     diag('bench', `模型名取自 /models：${clean(picked)}（${reason}）`);
     return picked;
   }
-  diag('bench', `拿不到模型清单（${clean(probe.error ?? '空结果')}），回退配置默认名 ${clean(fallback)}——跑真实评测前务必确认`);
-  return fallback;
+  throw new Error(`无法从平台 /models 取得模型名（${clean(probe.error ?? '清单为空')}）；请显式设置 bench.model，拒绝回退到日常配置模型名`);
 }
 
 /**

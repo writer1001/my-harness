@@ -80,6 +80,8 @@ export interface ResolvedBench {
   readonly budgetMs: number;       // 整题挂钟预算（到点取消收场，留收尾时间）
   readonly finalizeReserveMs: number;
   readonly toolCapMs: number;      // 单次工具调用硬顶（连自声明豁免也封顶）
+  readonly maxWebFetchCalls: number;  // 单题真实抓取配额（0=不限）
+  readonly maxWebSearchCalls: number; // 单题真实检索配额（0=不限）
   readonly persist: boolean;
   readonly persistDir: string;
   readonly supportsVision?: boolean;
@@ -92,8 +94,8 @@ export interface ResolvedConfig {
   readonly routing?: ResolvedRouting;   // 省略 = 三用途共用全序列（与分流前的行为一致）
   readonly defaults: ResolvedDefaults;
   readonly profile: string;
-  readonly searchApiKey: string;   // 检索主后端（Tavily）凭据，必填项由 schema 把关
-  readonly searchSerperKey?: string;      // 可选第二后端（Serper）：省略 = 不启用
+  /** 检索凭据按后端名索引；缺 Key 的后端不启用，DuckDuckGo 免 Key 不在此列。 */
+  readonly searchKeys: Readonly<Partial<Record<SearchBackendName, string>>>;
   readonly searchOrder: readonly SearchBackendName[]; // 检索兜底顺序（缺省 serper→tavily→duckduckgo）
   readonly traceDir: string;
   readonly crawlRobots: RobotsPolicyMode;   // 缺省 respect（crawl 块省略时）
@@ -160,10 +162,12 @@ export async function loadConfig(
       maxParallelTools: fromFile.defaults.maxParallelTools,
     },
     profile: overrides.profile ?? fromFile.profile,
-    searchApiKey: fromFile.search.apiKey,
-    ...(fromFile.search.serperKey !== undefined ? { searchSerperKey: fromFile.search.serperKey } : {}),
-    // 缺省顺序：需凭据的两家排在免 Key 的 DuckDuckGo 前面（工厂会跳过没凭据的）。
-    searchOrder: fromFile.search.order ?? ['serper', 'tavily', 'duckduckgo'],
+    // 缺省顺序：有凭据的两家排在免 Key 的 DuckDuckGo 前面（工厂会跳过没凭据的）。
+    searchKeys: {
+      ...(fromFile.search?.keys?.tavily !== undefined ? { tavily: fromFile.search.keys.tavily } : {}),
+      ...(fromFile.search?.keys?.serper !== undefined ? { serper: fromFile.search.keys.serper } : {}),
+    },
+    searchOrder: fromFile.search?.order ?? ['serper', 'tavily', 'duckduckgo'],
     traceDir: overrides.traceDir ?? fromFile.traceDir,
     crawlRobots: fromFile.crawl?.robots ?? 'respect',
     crawlSession: fromFile.crawl?.session ?? true,
@@ -183,6 +187,8 @@ export async function loadConfig(
       finalizeReserveMs: fromFile.bench?.finalizeReserveMs ?? 4_000,
       toolResultReserveMs: fromFile.bench?.toolResultReserveMs ?? 8_000,
       toolCapMs: fromFile.bench?.toolCapMs ?? 12_000,
+      maxWebFetchCalls: fromFile.bench?.maxWebFetchCalls ?? 6,
+      maxWebSearchCalls: fromFile.bench?.maxWebSearchCalls ?? 12,
       persist: fromFile.bench?.persist ?? true,
       persistDir: fromFile.bench?.persistDir ?? 'bench-runs',
       ...(fromFile.bench?.supportsVision !== undefined ? { supportsVision: fromFile.bench.supportsVision } : {}),

@@ -33,7 +33,8 @@ interface SerperResponse {
 
 export interface SerperSearchProviderOptions {
   readonly apiKey: string;      // 必须非空
-  readonly timeoutMs?: number;  // 默认 20 秒（链式调用另有更紧的上限）
+  /** 单次检索的超时；缺省取构造函数的默认值，链式调用另有更紧的上限。 */
+  readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
 }
 

@@ -17,6 +17,7 @@
  */
 import { aborted } from '../../../../utils/abort.js';
 import { proxyHint } from '../../../../utils/net-error.js';
+import type { SearchRouter } from './search-router.js';
 import type {
   SearchProvider,
   SearchProviderOptions,
@@ -46,10 +47,12 @@ export interface SearchBackend {
 
 export interface FallbackSearchProviderOptions {
   readonly backends: readonly SearchBackend[];
-  /** 单家缺省上限：8 秒。评测形态另有工具级硬顶，两者取紧的那个。 */
+  /** 单家尝试的缺省上限；运行时另有工具级硬顶，两者取紧的那个。 */
   readonly perBackendMs?: number;
-  /** 降级播报口（不传则沉默）：换了几家、为什么换，是跑分复盘要看的事实。 */
+  /** 降级播报口（不传则沉默）：换了几家、为什么换，是复盘要看的事实。 */
   readonly onFallback?: (text: string) => void;
+  /** 会话级评分与冷却；不传则按固定顺序轮询，不记任何统计。 */
+  readonly router?: SearchRouter;
 }
 
 /** 剩多少时间才算"还够再试一家"：低于此值开了也是被掐，不如直接把结论交回模型。 */
@@ -62,6 +65,7 @@ export class FallbackSearchProvider implements SearchProvider {
   private readonly backends: readonly SearchBackend[];
   private readonly perBackendMs: number;
   private readonly onFallback: ((text: string) => void) | undefined;
+  private readonly router: SearchRouter | undefined;
 
   constructor(options: FallbackSearchProviderOptions) {
     const usable = options.backends.filter((b) => b.provider !== undefined);
@@ -69,6 +73,7 @@ export class FallbackSearchProvider implements SearchProvider {
     this.backends = usable;
     this.perBackendMs = options.perBackendMs ?? DEFAULT_BACKEND_MS;
     this.onFallback = options.onFallback;
+    this.router = options.router;
     // 名字进日志与诊断：单一后端时沿用它的名字，链才报"serper→tavily"这样的实际形态。
     this.name = usable.length === 1 ? (usable[0]?.provider.name ?? 'search') : usable.map((b) => b.provider.name).join('→');
   }
@@ -76,10 +81,25 @@ export class FallbackSearchProvider implements SearchProvider {
   /** 实际会试哪几家（按优先级）：工厂据此在配置层判断"要不要建这条链"。 */
   order(): readonly string[] {return this.backends.map((b) => b.provider.name);}
 
+  /**
+   * 本次要试的顺序：未冷却的按评分重排。
+   * 全在冷却时退回原顺序——冷却是"暂时别先试它"，不是"永久禁用"，
+   * 题内把它彻底排空会变成无后端可用。
+   */
+  private ordered(): readonly SearchBackend[] {
+    if (this.router === undefined || this.backends.length === 1) {return this.backends;}
+    const names = this.backends.map((b) => b.provider.name);
+    const active = this.router.active(names);
+    const chosen = active.length === 0 ? names : this.router.rank(active);
+    const byName = new Map(this.backends.map((b) => [b.provider.name, b]));
+    return chosen.map((name) => byName.get(name)).filter((b): b is SearchBackend => b !== undefined);
+  }
+
   async search(query: string, options: SearchProviderOptions): Promise<SearchProviderResult> {
     const failures: string[] = [];
     let egressStreak = 0;
-    for (const [index, backend] of this.backends.entries()) {
+    const chain = this.ordered();
+    for (const [index, backend] of chain.entries()) {
       // 连续出口故障已达阈值：再换一家也是同一条坏路，提前收手（省一个完整超时窗口）。
       if (egressStreak >= EGRESS_STREAK_LIMIT) {
         failures.push(`${backend.provider.name}：出口连续故障，未再尝试`);
@@ -91,8 +111,15 @@ export class FallbackSearchProvider implements SearchProvider {
         break;
       }
       if (aborted(options.signal)) {throw new Error('检索已取消');}
+      const started = Date.now();
       try {
         const result = await backend.provider.search(query, this.attemptOptions(options, budget));
+        // 记账用实际返回的 URL（归一化在 router 内做），含空结果：空结果也是这家的一次表现。
+        this.router?.recordSearch({
+          provider: backend.provider.name,
+          sources: result.results.map((item) => item.url),
+          latencyMs: Date.now() - started,
+        });
         if (result.results.length > 0 || (result.answer !== undefined && result.answer.trim() !== '')) {
           if (index > 0) {this.onFallback?.(`检索降级到 ${backend.provider.name}（前面 ${index} 家未成）`);}
           return { ...result, source: backend.provider.name };
@@ -100,6 +127,9 @@ export class FallbackSearchProvider implements SearchProvider {
         failures.push(`${backend.provider.name}：0 条结果`);
       } catch (error: unknown) {
         if (aborted(options.signal)) {throw error;} // 外层取消：不换家，原样交回
+        this.router?.recordSearch({
+          provider: backend.provider.name, sources: [], latencyMs: Date.now() - started, error,
+        });
         failures.push(`${backend.provider.name}：${error instanceof Error ? error.message : String(error)}`);
         egressStreak = isEgressFailure(error) ? egressStreak + 1 : 0;
       }

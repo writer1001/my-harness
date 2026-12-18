@@ -7,6 +7,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { endpointUrl } from './endpoint.js';
+import { isRetryableError, isRetryableStatus, retryDelayMs, waitBeforeRetry } from './retry.js';
 import { z } from 'zod';
 import { parseToolArguments } from '../../utils/arguments.js';
 import type {
@@ -19,6 +20,9 @@ import type {
   ToolCall,
   TokenUsage,
 } from '../../types/index.js';
+
+/** 额外重试次数的缺省值：两次足够跨过一次网关重启，又不至于把预算耗在必然失败的请求上。 */
+const DEFAULT_MAX_RETRIES = 2;
 
 /**
  * usage 的公共字段：三家 OpenAI 风格方言都给 prompt/completion/total；
@@ -87,6 +91,8 @@ export interface OpenAICompatibleOptions {
   readonly baseUrl: string;
   readonly supportsVision?: boolean; // 该模型能否看图；false 时图片降级为文字占位，避免被 400 拒绘
   readonly fetchImpl?: typeof fetch; // 测试可注入 mock
+  /** 额外重试次数（缺省 2）：网关抖动在限时评测里等于零分，重试一次多半就好了。 */
+  readonly maxRetries?: number;
 }
 
 export class OpenAICompatibleProvider implements LLMProvider {
@@ -96,6 +102,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
   private readonly baseUrl: string;
   private readonly supportsVision: boolean;
   private readonly doFetch: typeof fetch;
+  private readonly maxRetries: number;
 
   constructor(options: OpenAICompatibleOptions) {
     this.name = options.name;
@@ -104,6 +111,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
     this.baseUrl = options.baseUrl.replace(/\/$/, ''); // 去尾斜杠防双斜杠
     this.supportsVision = options.supportsVision ?? false;
     this.doFetch = options.fetchImpl ?? fetch;
+    this.maxRetries = Math.max(0, Math.floor(options.maxRetries ?? DEFAULT_MAX_RETRIES));
   }
 
   async chat(history: readonly Message[], options: ChatOptions = {}): Promise<ChatResponse> {
@@ -153,20 +161,9 @@ export class OpenAICompatibleProvider implements LLMProvider {
         : {}),
     });
 
-    const response = await this.doFetch(endpointUrl(this.baseUrl, '/chat/completions'), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${this.apiKey}`,
-      },
-      body,
-      ...(options.signal !== undefined ? { signal: options.signal } : {}),
-    });
-
-    if (!response.ok) {
-      const detail = await response.text();
-      throw new Error(`${this.name} API 错误 ${response.status} ${response.statusText}: ${detail}`);
-    }
+    // 流式入口的重试窗口只到"拿到可读响应体"为止：一旦开始 yield 增量，重发就会让
+    // 消费方看到重复文本。已开流的失败（读到一半断）因此不在此重试，如实向上抛。
+    const response = await this.postStream(body, options.signal);
     if (response.body === null) {
       throw new Error(`${this.name}.chatStream: 响应体为空`);
     }
@@ -223,22 +220,81 @@ export class OpenAICompatibleProvider implements LLMProvider {
     }
   }
 
-  private async post(path: string, body: string, signal?: AbortSignal): Promise<unknown> {
-    const response = await this.doFetch(endpointUrl(this.baseUrl, path), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${this.apiKey}`,
-      },
-      body,
-      ...(signal !== undefined ? { signal } : {}),
-    });
+  /**
+   * 流式请求拿到响应为止（含重试）；错误文案与 chat 一致。
+   * 失败响应要先把体读完再丢，否则连接不回池。
+   */
+  private async postStream(body: string, signal?: AbortSignal): Promise<Response> {
+    const url = endpointUrl(this.baseUrl, '/chat/completions');
+    for (let attempt = 0; ; attempt += 1) {
+      let response: Response;
+      try {
+        response = await this.doFetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${this.apiKey}`,
+          },
+          body,
+          ...(signal !== undefined ? { signal } : {}),
+        });
+      } catch (error: unknown) {
+        if (attempt < this.maxRetries && isRetryableError(error, signal)) {
+          await waitBeforeRetry(retryDelayMs(attempt), signal);
+          continue;
+        }
+        throw error;
+      }
 
-    if (!response.ok) {
+      if (response.ok) {return response;}
       const detail = await response.text();
-      throw new Error(`${this.name} API 错误 ${response.status} ${response.statusText}: ${detail}`);
+      const status = response.status;
+      if (attempt < this.maxRetries && isRetryableStatus(status)) {
+        await waitBeforeRetry(retryDelayMs(attempt, response.headers.get('retry-after')), signal);
+        continue;
+      }
+      throw new Error(`${this.name} API 错误 ${status} ${response.statusText}: ${detail}`);
     }
-    return response.json();
+  }
+
+  /**
+   * 发一次请求并取回 JSON；可重试的失败按退避重发。
+   *
+   * 错误文案与不重试时一字不差（调用方与测试依赖它）：重试只是多试几次，最终还是那一句话。
+   */
+  private async post(path: string, body: string, signal?: AbortSignal): Promise<unknown> {
+    const url = endpointUrl(this.baseUrl, path);
+    for (let attempt = 0; ; attempt += 1) {
+      let response: Response;
+      try {
+        response = await this.doFetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${this.apiKey}`,
+          },
+          body,
+          ...(signal !== undefined ? { signal } : {}),
+        });
+      } catch (error: unknown) {
+        if (attempt < this.maxRetries && isRetryableError(error, signal)) {
+          await waitBeforeRetry(retryDelayMs(attempt), signal);
+          continue;
+        }
+        throw error;
+      }
+
+      if (!response.ok) {
+        const detail = await response.text();
+        const status = response.status;
+        if (attempt < this.maxRetries && isRetryableStatus(status)) {
+          await waitBeforeRetry(retryDelayMs(attempt, response.headers.get('retry-after')), signal);
+          continue;
+        }
+        throw new Error(`${this.name} API 错误 ${status} ${response.statusText}: ${detail}`);
+      }
+      return response.json();
+    }
   }
 }
 
