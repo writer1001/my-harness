@@ -41,7 +41,7 @@ export interface SubagentOutcome {
   readonly text: string;
   readonly turns: number;
   readonly toolCallsCount: number;
-  readonly finishReason: 'stop' | 'max_turns' | 'error' | 'cancelled';
+  readonly finishReason: 'stop' | 'max_turns' | 'error' | 'cancelled' | 'budget' | 'unknown' | 'finalized_failed';
   readonly usage?: TokenUsage;
   readonly error?: string;
 }
@@ -138,12 +138,15 @@ export class TaskTool implements Tool {
       return { ok: false, error: `子任务没有产出结论（${out.finishReason}，子会话 ${out.sessionId}）；换更小的任务或直接自己做` };
     }
 
-    // 中止原因从结局推得出，不需额外字段：父信号没断而结果是 cancelled，另一个中断源只能是预算计时。
+    // 中止原因从结局推得出，不需额外字段：父信号已断时 execute 前面就返回了，
+    // 能走到这里的 cancelled 必然是 TaskTool 自建的 budget_ms 到期——语义就是预算耗尽。
     const why = out.finishReason === 'max_turns'
       ? '已达轮次上限，下面是截至中止时的结论'
-      : out.finishReason === 'cancelled'
-        ? '挂钟预算耗尽，下面是已得到的部分结论'
-        : undefined;
+      : out.finishReason === 'budget'
+        ? '工作预算耗尽，下面是已得到的部分结论'
+        : out.finishReason === 'cancelled'
+          ? '挂钟预算耗尽，下面是已得到的部分结论'
+          : undefined;
     const head = why !== undefined ? `（${why}）\n\n` : '';
     const usage = out.usage;
     const stats = `子会话 ${out.sessionId} · 角色 ${out.profile} · ${out.turns} 轮 · ${out.toolCallsCount} 次工具`

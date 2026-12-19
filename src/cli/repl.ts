@@ -32,6 +32,16 @@ export async function runPrompt(runtime: BuiltRuntime, text: string): Promise<vo
     process.exitCode = 130;
     return;
   }
+  if (result.finishReason === 'budget') {
+    // 工作预算耗尽：与用户取消同属"没跑完"，但不是用户按的中断，退出码 131 区分开。
+    process.exitCode = 131;
+    return;
+  }
+  if (result.finishReason === 'finalized_failed') {
+    // 收束失败（预算到点且收束调用未取回）：同属"没跑完"，退出码 132 与预算耗尽区分开。
+    process.exitCode = 132;
+    return;
+  }
   writeAnswer(renderMarkdown(result.text));
 }
 

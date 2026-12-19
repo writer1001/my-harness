@@ -75,14 +75,40 @@ export interface ToolContext {
 }
 
 /**
+ * 失败类别：审计与体检按它聚合失败模式，而不是对 error 文本做正则。
+ * 字段可选：存量工具可以逐步补齐，缺失时读侧当作 unknown 处理。
+ */
+export type ToolErrorKind =
+  | 'invalid-args'   // 参数不合法（模型给的东西不可信，拒收）
+  | 'policy'         // 安全策略拒收（SSRF、凭据名单、路径闸门、robots）
+  | 'network'        // 网络层失败（连接、DNS、代理）
+  | 'timeout'        // 超时
+  | 'size'           // 体积超限（响应体、产物大小）
+  | 'binary'         // 二进制内容（读成文本无意义）
+  | 'not-found'      // 目标不存在
+  | 'empty';         // 取到了但内容为空（访客墙、空正文）
+
+/**
+ * 结果来源：这条事实是从哪来的。审计靠它区分"刚抓的"与"六小时前的缓存"——
+ * 方括号标签是写给模型看的文案，这个字段是写给审计看的事实。
+ */
+export type ToolResultSource =
+  | 'network'           // 真实网络请求
+  | 'cache-fresh'       // 缓存新鲜命中（未发网络）
+  | 'cache-revalidate'  // 缓存再验证命中（304）
+  | 'cache-stale'       // 再验证失败，降级用旧副本
+  | 'disk';             // 本地盘上已有
+
+/**
  * 工具执行的结果：靠 `ok` 判别的可辨识联合。
  *
  * 失败不是异常而是返回值——循环把 `{ ok: false }` 原样回喂给模型，让它自己改道，
- * 一次工具失败不该终结整轮任务。`error` 因此是写给人和模型读的说明，不是堆栈。
+ * 一次工具失败不该终结整轮任务。`error` 因此是写给人和模型读的说明，不是堆栈；
+ * `errorKind` 是写给审计看的事实类别，`source`（成功分支）写给审计看来源。
  */
 export type ToolResult<TData extends string = string> =
-  | { readonly ok: true; readonly data: TData }
-  | { readonly ok: false; readonly error: string };
+  | { readonly ok: true; readonly data: TData; readonly source?: ToolResultSource }
+  | { readonly ok: false; readonly error: string; readonly errorKind?: ToolErrorKind };
 
 /**
  * 模型可以调用的能力。

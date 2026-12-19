@@ -75,11 +75,11 @@ export class SearchTool implements Tool {
       : undefined;
     if (this.cache !== undefined && cacheKey !== undefined) {
       const hit = await this.cache.get(cacheKey);
-      if (hit !== undefined) {return { ok: true, data: `[本地缓存命中]\n${hit}` };}
+      if (hit !== undefined) {return { ok: true, source: 'cache-fresh', data: `[本地缓存命中]\n${hit}` };}
     }
 
     const overBudget = this.budget.notice();
-    if (overBudget !== undefined) {return { ok: false, error: overBudget };}
+    if (overBudget !== undefined) {return { ok: false, errorKind: 'size', error: overBudget };}
     this.budget.consume();
 
     try {
@@ -95,14 +95,14 @@ export class SearchTool implements Tool {
       if (this.cache !== undefined && cacheKey !== undefined) {
         await this.cache.set(cacheKey, `search: ${query}`, formatted);
       }
-      return { ok: true, data: formatted };
+      return { ok: true, source: 'network', data: formatted };
     } catch (error: unknown) {
       // 超时/中止单独标注；其它失败带原因返回。
       if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
-        return { ok: false, error: 'Error: search timed out' };
+        return { ok: false, errorKind: 'timeout', error: 'Error: search timed out' };
       }
       const reason = error instanceof Error ? error.message : String(error);
-      return { ok: false, error: `Error: ${reason}` };
+      return { ok: false, errorKind: 'network', error: `Error: ${reason}` };
     }
   }
 }

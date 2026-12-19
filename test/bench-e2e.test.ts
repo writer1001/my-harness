@@ -127,7 +127,7 @@ describe('bench 整机链路（mock 网关 + 真进程）', () => {
     const fixture = {
       llmProviders: [{ type: 'openai-chat', baseUrl: 'http://127.0.0.1:9/none', model: 'placeholder', apiKey: 'unused' }],
       defaults: { maxTurns: 6, temperature: 0.2, topP: 1, maxTokens: 512 },
-      search: { apiKey: 'fake-tavily' },
+      search: { keys: { tavily: 'fake-tavily' } },
       profile: 'bench',
       traceDir: 'traces',
       // dsh is a regular file, so creating a mirror directory here must fail without blocking submission.

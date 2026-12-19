@@ -199,9 +199,11 @@ could bypass it.
   omit. The local copy keeps the generous version; the two audiences have different constraints.
 - Any tool that touches the filesystem takes its base directory from the mount context
   (`MountContext.root`, injectable via `buildRuntime({ root })`) rather than calling
-  `projectRoot()` itself. A plugin-style tool that resolves its own root silently writes into the
-  real repository during tests — this actually happened: a memory entry landed in the repo root
-  and then poisoned the next run's injected index.
+  `projectRoot()` itself. The `options.root ?? projectRoot()` fallback in tool constructors is
+  for direct instantiation in tests and CLI commands only; assembly must always inject `root`.
+  A plugin-style tool that resolves its own root silently writes into the real repository during
+  tests — this actually happened: a memory entry landed in the repo root and then poisoned the
+  next run's injected index.
 - Site session state (visitor cookies, referer trail) is memory-only: never seeded from the user's
   credential file, never persisted to disk, and cookie values never reach tool output, traces, or
   logs (diagnostics report counts only). It adds no pacing of its own — request intervals stay under
@@ -283,8 +285,10 @@ Comments and documentation describe the current contract, not how the code got h
 following rules for every comment, JSDoc block and prose paragraph.
 
 - Explain what a thing is, what it guarantees, and why the design is that way. State the
-  invariant or trade-off in the present tense. Do not narrate earlier versions, particular incidents,
-  dates, run measurements, specific counts, or what a previous implementation did wrong.
+  invariant or trade-off in the present tense. A comment may cite the **origin of a contract-relevant
+  constraint** (what failure a rule exists to prevent), but only in present tense and without dates,
+  version numbers, or incident details; narrative chronology of earlier implementations belongs in
+  commit messages, not in code.
 - Prefer declarative sentences over parenthetical asides. At most one bracket pair per line; an
   explanation long enough to be a clause belongs in the sentence.
 - Define a term in plain words at its first use. Every public interface field carries a JSDoc line

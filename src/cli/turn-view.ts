@@ -9,7 +9,7 @@
  * 调色板处，本文件与其它呈现面（panel/views）都按那份语义表取色，不各自另立约定。
  */
 import type { AgentEvent, AgentRunResult } from '../core/agent-loop/index.js';
-import { cacheHitText, cacheWriteText, formatBytes, formatTokens } from '../utils/format.js';
+import { cacheHitText, cacheWriteText, formatCount, formatTokens } from '../utils/format.js';
 import { stderrStyle, writeLine } from '../utils/logger.js';
 import type { ToolCallArguments } from '../types/index.js';
 
@@ -59,7 +59,7 @@ export function createTurnViewer(preBreak: () => void = () => {}): TurnViewer {
       const label = info?.label ?? '';
       const ms = event.ms > 0 ? event.ms : (info !== undefined ? Date.now() - info.start : 0);
       const mark = event.ok ? stderrStyle.green('✓') : stderrStyle.rose('✗');
-      const size = event.ok && event.bytes > 0 ? ` ${stderrStyle.slate(formatBytes(event.bytes))}` : '';
+      const size = event.ok && event.chars > 0 ? ` ${stderrStyle.slate(formatCount(event.chars))}` : '';
       // 工具名是播报主角（sky+粗）；参数摘要不上色——暖色只留给警告，日常行里不出现橙黄。
       const head = `  ${stderrStyle.sky(stderrStyle.bold(event.name))}${label !== '' ? ` ${label}` : ''}`
         + ` ${stderrStyle.slate(fmtMs(ms))} ${mark}${size}`;
@@ -97,7 +97,10 @@ export function summaryLine(result: AgentRunResult, elapsedMs: number): string {
     ? (result.finalized === true ? stderrStyle.amber('✓ 完成（收束窗内作答）') : stderrStyle.green('✓ 完成'))
     : result.finishReason === 'max_turns' ? stderrStyle.amber('⚠ 轮次上限')
       : result.finishReason === 'cancelled' ? stderrStyle.slate('⊘ 已取消')
-        : stderrStyle.rose('✗ 失败');
+        : result.finishReason === 'budget' ? stderrStyle.amber('◷ 工作预算用尽')
+          : result.finishReason === 'unknown' ? stderrStyle.amber('? 结束原因未知（端点未报 finish_reason）')
+            : result.finishReason === 'finalized_failed' ? stderrStyle.amber('✗ 收束失败（预算到点且收束调用未取回）')
+              : stderrStyle.rose('✗ 失败');
   const line = `${icon} ${stderrStyle.slate(stats)}`;
   return result.finishReason === 'error' && result.error !== undefined
     ? `${line} ${stderrStyle.rose(truncate(result.error, ERROR_MAX))}`

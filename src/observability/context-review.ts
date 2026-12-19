@@ -7,11 +7,12 @@
  *
  * 口径（有意固定，改动前先看这里）：
  * - 一切长度都是**字符数**（string.length，UTF-16 码元），不是字节；图片引用不计。
- * - chars 覆盖 run.messages 的全部片段（含 tool_calls 参数序列化长度），因为那正是
- *   发给模型的体积；toolChars 是其中 role==='tool' 的消息，占比据此算。
+ * - chars 覆盖 run.messages 全部片段的**对话体积**：文本、工具结果与工具调用参数。
+ *   它不含系统提示与工具表——那两项只在 promptAudit 里有指纹，不进本口径。
  * - 重复占比只统计完全相同的 text / tool_result 内容串：同串出现 n 次，重复量记
  *   (n-1) × 长度。tool_calls 参数不参与（几乎不重复，且序列化开销大），故该占比偏保守。
- * - folds 是各 run 末次投影折叠的 toolCallId 数之和（水位口径），不是折叠事件总数。
+ * - folds 是各 run 末次投影**真折叠**的 toolCallId 数之和（水位口径），不是折叠事件总数；
+ *   预览裁剪（未到折叠年龄但超上限）不计入。
  * - compact 的 usage 计入总用量（摘要调用也要花钱），但摘要正文不重复计入 chars
  *   ——它属于重放时生成的窗口，不在 run.messages 里。
  * - records 是续跑时 readTraceFile 必须逐行解析的记录条数：D8 的 O(n) 读放大仪表，
@@ -19,7 +20,7 @@
  * - dropped 是读取时被跳过的行数（由调用方从 reader 的计数传来，本模块不读盘）：
  *   它把"续跑后对话变短"从无从察觉变成可报，与 records 同属审计面，不进 chars 口径。
  */
-import type { MessagePart, TokenUsage } from '../types/index.js';
+import type { Message, TokenUsage } from '../types/index.js';
 import type { TraceRecord } from '../trace/recorder.js';
 import { COMPACT_EVENT } from '../trace/recorder.js';
 import { mergeUsage } from '../utils/usage.js';
@@ -48,12 +49,21 @@ export interface ContextReview {
   readonly dropped?: DroppedLines;
 }
 
-/** 单个片段的字符数：图片引用不进文本口径，工具调用按参数序列化长度计。 */
-function partChars(part: MessagePart): number {
-  if (part.type === 'text') {return part.text.length;}
-  if (part.type === 'tool_result') {return part.content.length;}
-  if (part.type === 'tool_calls') {return JSON.stringify(part.toolCalls).length;}
-  return 0;
+/**
+ * 一条消息 sent 给模型的字符数：文本与工具结果按正文长度，工具调用参数按顶层
+ * `message.toolCalls` 序列化长度（content 里没有 tool_calls part——那是从未被创建的
+ * 变体，旧口径整份漏算了工具调用参数）。图片引用不计。
+ */
+function messageCharsOf(message: Message): number {
+  let total = 0;
+  for (const part of message.content) {
+    if (part.type === 'text') {total += part.text.length;}
+    else if (part.type === 'tool_result') {total += part.content.length;}
+  }
+  if (message.toolCalls !== undefined && message.toolCalls.length > 0) {
+    total += JSON.stringify(message.toolCalls).length;
+  }
+  return total;
 }
 
 function share(part: number, whole: number): number {
@@ -91,9 +101,8 @@ export function reviewContext(records: readonly TraceRecord[], options: ReviewOp
     }
     for (const message of record.type === 'context' ? [record.message] : record.messages) {
       messages += 1;
-      let messageChars = 0;
+      const messageChars = messageCharsOf(message);
       for (const part of message.content) {
-        messageChars += partChars(part);
         if (part.type === 'text' || part.type === 'tool_result') {
           const s = part.type === 'text' ? part.text : part.content;
           if (s !== '') {seen.set(s, (seen.get(s) ?? 0) + 1);}

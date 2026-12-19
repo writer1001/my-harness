@@ -16,11 +16,10 @@ export type {
   TokenUsage,
   ToolCall,
   ToolCallArguments,
-  ToolCallPart,
   ToolResultPart,
 } from './message.js';
 
-export type { JSONSchema, Tool, ToolContext, ToolResult, ToolConcurrency } from './tool.js';
+export type { JSONSchema, Tool, ToolContext, ToolResult, ToolConcurrency, ToolErrorKind, ToolResultSource } from './tool.js';
 
 export type { ChatOptions, ChatResponse, LLMProvider, StreamChunk } from './llm.js';
 

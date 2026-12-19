@@ -232,7 +232,7 @@ export class FetchTool implements Tool {
 
     const { url, method = 'GET', headers, max_chars = 8_000, offset = 0, find, focus, retry_on, use_cache = true } = parsed.data;
     // 全空白的 find 会被编成"处处命中"的正则，把开头当成命中位置——宁可拒了让模型改写。
-    if (find !== undefined && find.trim() === '') {return { ok: false, error: 'Invalid arguments: find 不能只含空白' };}
+    if (find !== undefined && find.trim() === '') {return { ok: false, error: 'Invalid arguments: find 不能只含空白', errorKind: 'invalid-args' };}
 
     // URL 校验（绝对性/协议/公网/重定向逐跳）集中在 safeFetch，不在此重复。
     // robots 检查先于一切网络动作（含缓存再验证）：礼貌开关由用户配置决定，模型不可翻转；
@@ -243,7 +243,7 @@ export class FetchTool implements Tool {
       if (originUrl.protocol === 'http:' || originUrl.protocol === 'https:') {
         const policy = await this.robots.policy(originUrl.origin);
         if (!policy.allowed(originUrl.pathname + originUrl.search)) {
-          return { ok: false, error: `被 robots.txt 拒绝抓取：${url}（如需用站点请改用 web-search/web-crawl）` };
+          return { ok: false, errorKind: 'policy', error: `被 robots.txt 拒绝抓取：${url}（如需用站点请改用 web-search/web-crawl）` };
         }
         if (policy.crawlDelaySec !== undefined) {
           crawlDelayMs = policy.crawlDelaySec * 1_000;
@@ -273,7 +273,7 @@ export class FetchTool implements Tool {
       // 成功即清失败账：熔断只拦"连续失败"，缓存里有新鲜副本说明这个 URL 是活的。
       this.recentFailures.delete(url);
       this.router?.recordFetch([url]);
-      return { ok: true, data: annotateHit(stale.body, max_chars, offset, find, focus, '本地缓存命中') };
+      return { ok: true, source: 'cache-fresh', data: annotateHit(stale.body, max_chars, offset, find, focus, '本地缓存命中') };
     }
     const conditional: Record<string, string> = {};
     if (stale?.etag !== undefined) {conditional['If-None-Match'] = stale.etag;}
@@ -282,7 +282,7 @@ export class FetchTool implements Tool {
     // 配额闸门在缓存之后：模型要的是新内容，本地已有的就不再烧一次网络额度。
     // 命中时额度的"够用"信号由回执给出，不依赖软截止到点才硬杀。
     const overBudget = this.budget.notice();
-    if (overBudget !== undefined) {return { ok: false, error: overBudget };}
+    if (overBudget !== undefined) {return { ok: false, errorKind: 'size', error: overBudget };}
 
     // 连续失败的 URL 不再发起网络请求；新鲜缓存命中已在上方提前返回。
     const blocked = this.failureMemoHit(url);
@@ -291,7 +291,7 @@ export class FetchTool implements Tool {
     // 到这里确定要发真实网络请求，记一次配额（重试与预热不再重复计）。
     this.budget.consume();
     let attempt = 0;
-    const cancelled = { ok: false, error: '抓取已取消（用户中断或本轮预算到点），未返回内容' } as const;
+    const cancelled = { ok: false, errorKind: 'policy', error: '抓取已取消（用户中断或本轮预算到点），未返回内容' } as const;
 
       // 重试循环只有 return 一个出口，不存在循环体自然耗尽后的兜底死代码。
     for (;;) {
@@ -319,14 +319,16 @@ export class FetchTool implements Tool {
         if (response.status === 304 && cache !== undefined && cacheKey !== undefined && stale !== undefined) {
           await cache.touch(cacheKey);
           this.router?.recordFetch([url]);
-          return { ok: true, data: annotateHit(stale.body, max_chars, offset, find, focus, '缓存再验证命中(304)') };
+          return { ok: true, source: 'cache-revalidate', data: annotateHit(stale.body, max_chars, offset, find, focus, '缓存再验证命中(304)') };
         }
 
         // 非 2xx：不读体也要把连接还回池里，否则失败的页面会占着连接不放。
         if (!response.ok) {
           const detail = `HTTP ${response.status} ${response.statusText}`;
+          // 默认只对 429/503 重试，显式 retry_on 可扩；两条路径统一用 attempt < maxRetries，
+          // 与 timeoutMs 的预算公式（按 maxRetries 次重试算）保持同一口径。
           const retryable = retry_on === undefined
-            ? (response.status === 429 || response.status === 503) && attempt === 0 && this.maxRetries > 0
+            ? (response.status === 429 || response.status === 503) && attempt < this.maxRetries
             : retry_on.includes(response.status) && attempt < this.maxRetries;
           const retryAfter = response.headers.get('retry-after');
           const wait = Math.max(this.retryDelayMs * (attempt + 1), crawlDelayMs, retryAfterMs(retryAfter));
@@ -341,7 +343,7 @@ export class FetchTool implements Tool {
           await discardBody(response);
           const note = retryable && wait > MAX_CRAWL_DELAY_WAIT_MS ? ' · 站点要求等待过久，未重试；请稍后再试或换来源' : '';
           this.recordFailure(url, detail);
-          return { ok: false, error: detail + note + (why === '' ? '' : ` · ${why}`) };
+          return { ok: false, errorKind: 'network', error: detail + note + (why === '' ? '' : ` · ${why}`) };
         }
 
         // 成功：二进制判定 → 体积闸门下读 body → 按类型提取 → 超长截断 → 返回。
@@ -351,16 +353,16 @@ export class FetchTool implements Tool {
         const declaredBinary = classifyBinaryBody(contentType, undefined);
         if (declaredBinary !== undefined) {
           await discardBody(response);
-          return { ok: false, error: binaryNotice(declaredBinary, byteSizeOf(response.headers.get('content-length'))) };
+          return { ok: false, errorKind: 'binary', error: binaryNotice(declaredBinary, byteSizeOf(response.headers.get('content-length'))) };
         }
         const bodyRead = await readCappedText(response, this.maxBodyBytes);
-        if (!bodyRead.ok) {return { ok: false, error: bodyRead.error };}
+        if (!bodyRead.ok) {return { ok: false, errorKind: 'size', error: bodyRead.error };}
         const raw = bodyRead.text;
         // 魔数兜底：content-type 自称文本、正文却是二进制（%PDF/GIF8/RIFF…WEBP/PK 都是
         // ASCII 稳定序列，有损解码后仍在；PNG/JPEG 魔数含非 ASCII 字节，由替换字符密度兜底）。
         const sniffed = classifyBinaryBody(contentType, raw);
         if (sniffed !== undefined) {
-          return { ok: false, error: binaryNotice(sniffed, byteSizeOf(response.headers.get('content-length')) ?? raw.length) };
+          return { ok: false, errorKind: 'binary', error: binaryNotice(sniffed, byteSizeOf(response.headers.get('content-length')) ?? raw.length) };
         }
         const body = isHtmlContent(contentType, raw) ? extractReadableText(raw) : raw;
 
@@ -368,7 +370,7 @@ export class FetchTool implements Tool {
         if (body.trim() === '') {
           const empty = `HTTP ${response.status} 但正文为空（可能是访客墙、需要登录态或接口已变）；不要据此断定该页无内容`;
           this.recordFailure(url, empty);
-          return { ok: false, error: empty };
+          return { ok: false, errorKind: 'empty', error: empty };
         }
 
         const truncated = windowed(body, max_chars, offset, find, focus);
@@ -388,11 +390,11 @@ export class FetchTool implements Tool {
         // 成功即清失败账： intermittent 的成功说明站点是活的，熔断只针对"连续失败"。
         this.recentFailures.delete(url);
         this.router?.recordFetch([url]);
-        return { ok: true, data: truncated };
+        return { ok: true, source: 'network', data: truncated };
       } catch (error: unknown) {
         // 安全策略拒绝：不是网络错误，原样回喂模型。
         if (error instanceof FetchPolicyError) {
-          return { ok: false, error: error.message };
+          return { ok: false, errorKind: 'policy', error: error.message };
         }
         // 取消必须先看：它是"我们主动停手"，不是"网络坏了所以退回旧副本"。
         // 早先没有这一步，Ctrl+C 或预算到点时若本地恰好有旧缓存，本工具会返回 ok:true
@@ -402,7 +404,7 @@ export class FetchTool implements Tool {
         }
         // 再验证请求失败但本地有旧副本：降级用旧内容（stale 优于无）。
         if (stale !== undefined && cacheKey !== undefined) {
-          return { ok: true, data: annotateHit(stale.body, max_chars, offset, find, focus, '再验证失败，返回本地旧副本') };
+          return { ok: true, source: 'cache-stale', data: annotateHit(stale.body, max_chars, offset, find, focus, '再验证失败，返回本地旧副本') };
         }
         const hint = proxyHint(error);
         const reason = error instanceof Error ? error.message : String(error);
@@ -415,11 +417,11 @@ export class FetchTool implements Tool {
             continue;
           }
           this.recordFailure(url, `timed out after ${this.requestTimeoutMs}ms per hop`);
-          return { ok: false, error: `Network Error: request timed out after ${this.requestTimeoutMs}ms per hop (retry chain budget ${this.timeoutMs}ms)` };
+          return { ok: false, errorKind: 'timeout', error: `Network Error: request timed out after ${this.requestTimeoutMs}ms per hop (retry chain budget ${this.timeoutMs}ms)` };
         }
 
         this.recordFailure(url, reason);
-        return { ok: false, error: `Network Error: ${reason}${hint === undefined ? '' : `（${hint}）`}` };
+        return { ok: false, errorKind: 'network', error: `Network Error: ${reason}${hint === undefined ? '' : `（${hint}）`}` };
       }
     }
   }
@@ -449,6 +451,7 @@ export class FetchTool implements Tool {
     }
     return {
       ok: false,
+      errorKind: 'network',
       error: `该地址已连续失败 ${memo.count} 次（最近：${memo.lastError}）。重复抓同一 URL 不会更好：`
         + '请换来源、换方法（如用 web-search 找别的页面），或如实告知用户无法访问。',
     };

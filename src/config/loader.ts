@@ -19,6 +19,11 @@ import type { CacheConfig, RobotsPolicyMode,
   SearchBackendName,
 } from '../types/index.js';
 
+/** JSONC 解析结果里的对象判定：只认普通对象，数组与 null 不是配置块。 */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /** 人类单位与运行期单位的换算基数（配置写小时/兆，运行态用毫秒/字节）。 */
 export const HOUR_MS = 3_600_000;
 export const MB_BYTES = 1024 * 1024;
@@ -109,6 +114,14 @@ export interface ResolvedConfig {
   readonly traceAutoTitle: boolean;         // 首轮后 AI 自动命名（缺省开）
   readonly cache: CacheConfig;              // 已解析为绝对目录与毫秒/字节单位
   readonly bench: ResolvedBench;            // 评测适配层参数（见 src/bench/）
+  /**
+   * 高成本工具的单题配额（0=不限）。
+   *
+   * 只在 bench 作用域注入：配额的理由是"题内够用即可"，日常 REPL 没有"题"这个边界，
+   * 工具实例跨消息常驻，按题限额会把长期会话在第 7 次抓取时掐断。
+   */
+  readonly webFetchQuota: number;
+  readonly webSearchQuota: number;
 }
 
 export interface LoadConfigOverrides {
@@ -179,6 +192,9 @@ export async function loadConfig(
     memoryDir: fromFile.memory?.dir ?? 'memory',
     memoryIndexMaxChars: fromFile.memory?.indexMaxChars ?? 3000,
     cache,
+    // 日常装配不限额；benchScopedConfig 才会注入题内配额（见 src/bench/）。
+    webFetchQuota: 0,
+    webSearchQuota: 0,
     bench: {
       profile: fromFile.bench?.profile ?? 'bench',
       providerIndex: fromFile.bench?.providerIndex ?? 0,
@@ -262,6 +278,23 @@ async function readConfigFile(path: string): Promise<UserConfig> {
   } catch (error: unknown) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new Error(`配置文件 ${path} 不是合法 JSON: ${reason}`);
+  }
+
+  // 旧键必须响亮拒绝：zod 默认剥掉未声明的键，旧写法 search.apiKey 会静默变成
+  // "没有检索凭据"，web-search 悄悄降级到 DuckDuckGo，成绩塌方却不报错。
+  // 与 resolveDir 越界、preset 名字写错同级——配置迁移不允许走无声路。
+  if (isRecord(document)) {
+    const search = document['search'];
+    if (isRecord(search)) {
+      for (const legacy of ['apiKey', 'serperKey'] as const) {
+        if (Object.hasOwn(search, legacy)) {
+          throw new Error(
+            `配置文件 ${path} 使用了已迁移的键 search.${legacy}；`
+            + `请改为 search.keys.${legacy === 'apiKey' ? 'tavily' : 'serper'}（其余凭据键一并移入 search.keys）`,
+          );
+        }
+      }
+    }
   }
 
   const parsed = userConfigSchema.safeParse(document);

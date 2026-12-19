@@ -84,10 +84,7 @@ describe('reviewContext（离线上下文体检）', () => {
   it('tool_calls 参数计入 chars，但图像引用不计文本口径', () => {
     const message: Message = {
       id: 'm', role: 'assistant', createdAt: 0,
-      content: [
-        { type: 'tool_calls', toolCalls: [{ id: 'c', name: 'web-fetch', arguments: { url: 'https://a.test' } }] },
-        { type: 'image_url', imageUrl: { url: 'https://a.test/i.png' } },
-      ],
+      content: [{ type: 'image_url', imageUrl: { url: 'https://a.test/i.png' } }],
       toolCalls: [{ id: 'c', name: 'web-fetch', arguments: { url: 'https://a.test' } }],
     };
     const review = reviewContext([run([message])]);

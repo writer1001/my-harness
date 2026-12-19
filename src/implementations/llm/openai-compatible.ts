@@ -7,7 +7,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { endpointUrl } from './endpoint.js';
-import { isRetryableError, isRetryableStatus, retryDelayMs, waitBeforeRetry } from './retry.js';
+import { fetchWithRetry } from './retry.js';
 import { z } from 'zod';
 import { parseToolArguments } from '../../utils/arguments.js';
 import type {
@@ -171,6 +171,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = ''; // 存上一块里没收到行尾的残段
+    let ended = false; // 已发过 end 就不再补发：[DONE] 的 end 不带 finishReason，会覆盖真实结束原因
 
     // SSE 的 [DONE] 行之后服务端通常还挂着尾部字节；生成器无论怎么退出——读到 done、
     // 看到 [DONE] 早退、还是被消费方 .return() 掐断——都要把这条流处理干净，
@@ -197,7 +198,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
           const payload = trimmed.slice('data:'.length).trim();
 
           if (payload === '[DONE]') {
-            yield { type: 'end' };
+            if (!ended) {yield { type: 'end' };}
             return;
           }
 
@@ -209,12 +210,14 @@ export class OpenAICompatibleProvider implements LLMProvider {
           }
 
           for (const event of chunksFromSseData(parsed)) {
+            if (event.type === 'end') {ended = true;}
             yield event;
           }
         }
       }
 
-      yield { type: 'end' };
+      // 没有 [DONE] 就断流：补一个 end 让消费方收场，不覆盖已发出的 finishReason。
+      if (!ended) {yield { type: 'end' };}
     } finally {
       await reader.cancel().catch(() => {/* 已结束的流无需再处理 */});
     }
@@ -226,35 +229,20 @@ export class OpenAICompatibleProvider implements LLMProvider {
    */
   private async postStream(body: string, signal?: AbortSignal): Promise<Response> {
     const url = endpointUrl(this.baseUrl, '/chat/completions');
-    for (let attempt = 0; ; attempt += 1) {
-      let response: Response;
-      try {
-        response = await this.doFetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${this.apiKey}`,
-          },
-          body,
-          ...(signal !== undefined ? { signal } : {}),
-        });
-      } catch (error: unknown) {
-        if (attempt < this.maxRetries && isRetryableError(error, signal)) {
-          await waitBeforeRetry(retryDelayMs(attempt), signal);
-          continue;
-        }
-        throw error;
-      }
-
-      if (response.ok) {return response;}
+    const response = await fetchWithRetry(this.doFetch, url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.apiKey}`,
+      },
+      body,
+      ...(signal !== undefined ? { signal } : {}),
+    }, this.maxRetries);
+    if (!response.ok) {
       const detail = await response.text();
-      const status = response.status;
-      if (attempt < this.maxRetries && isRetryableStatus(status)) {
-        await waitBeforeRetry(retryDelayMs(attempt, response.headers.get('retry-after')), signal);
-        continue;
-      }
-      throw new Error(`${this.name} API 错误 ${status} ${response.statusText}: ${detail}`);
+      throw new Error(`${this.name} API 错误 ${response.status} ${response.statusText}: ${detail}`);
     }
+    return response;
   }
 
   /**
@@ -264,37 +252,20 @@ export class OpenAICompatibleProvider implements LLMProvider {
    */
   private async post(path: string, body: string, signal?: AbortSignal): Promise<unknown> {
     const url = endpointUrl(this.baseUrl, path);
-    for (let attempt = 0; ; attempt += 1) {
-      let response: Response;
-      try {
-        response = await this.doFetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${this.apiKey}`,
-          },
-          body,
-          ...(signal !== undefined ? { signal } : {}),
-        });
-      } catch (error: unknown) {
-        if (attempt < this.maxRetries && isRetryableError(error, signal)) {
-          await waitBeforeRetry(retryDelayMs(attempt), signal);
-          continue;
-        }
-        throw error;
-      }
-
-      if (!response.ok) {
-        const detail = await response.text();
-        const status = response.status;
-        if (attempt < this.maxRetries && isRetryableStatus(status)) {
-          await waitBeforeRetry(retryDelayMs(attempt, response.headers.get('retry-after')), signal);
-          continue;
-        }
-        throw new Error(`${this.name} API 错误 ${status} ${response.statusText}: ${detail}`);
-      }
-      return response.json();
+    const response = await fetchWithRetry(this.doFetch, url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.apiKey}`,
+      },
+      body,
+      ...(signal !== undefined ? { signal } : {}),
+    }, this.maxRetries);
+    if (!response.ok) {
+      const detail = await response.text();
+      throw new Error(`${this.name} API 错误 ${response.status} ${response.statusText}: ${detail}`);
     }
+    return response.json();
   }
 }
 

@@ -47,7 +47,7 @@ describe('无工具收束调用', () => {
     expect(session.getHistory().map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant']);
   });
 
-  it('收束调用失败或仍要工具时，照原样返回不覆盖', async () => {
+  it('收束调用失败或仍要工具时，照原样返回不覆盖，并把"讨不回"写进 error', async () => {
     const session = new Session();
     let calls = 0;
     const llm: LLMProvider = {
@@ -65,6 +65,9 @@ describe('无工具收束调用', () => {
     expect(calls).toBe(2);
     expect(result.finalized).toBeUndefined();
     expect(result.text).toBe('');
+    // 收束失败不把"缺席"读成"正常收场"：error 如实记下讨不回，收场原因仍是 max_turns。
+    expect(result.error).toContain('收束调用未取回答案');
+    expect(result.finishReason).toBe('max_turns');
   });
 
   it('finalAnswerCall: false 时不发起额外调用', async () => {

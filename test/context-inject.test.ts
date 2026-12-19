@@ -26,7 +26,7 @@ async function setup() {
   await writeFile(configPath, JSON.stringify({
     llmProviders: [{ type: 'openai-chat', baseUrl: 'http://127.0.0.1:9/v1', model: 'unused', apiKey: 'unused' }],
     defaults: { maxTurns: 4, temperature: 0.2, topP: 1, maxTokens: 256 },
-    search: { apiKey: 'unused' }, traceDir, trace: { autoTitle: false }, profile: 'spider', pluginDirs: [],
+    search: { keys: { tavily: 'unused' } }, traceDir, trace: { autoTitle: false }, profile: 'spider', pluginDirs: [],
   }));
   await mkdir(presetDir);
   await writeFile(join(presetDir, 'spider.json'), JSON.stringify({ systemPrompt: 'test', tools: [] }));

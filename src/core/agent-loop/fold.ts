@@ -35,13 +35,14 @@ const LEVEL_MULTIPLIER: Record<RetentionLevel, number> = {
 
 /**
  * 工具名 → 重取分级 + 指引。新工具接入必须在此登记，覆盖由 test/fold.test.ts 断言。
- * 工具侧要保证指引兑现得了："cached" 的前提是结果真进了 ResponseCache，
- * "on-disk" 的前提是产物确实落盘并写了账——指引是承诺，不是话术。
+ * 指引描述的是**折叠时刻的策略**，不是对未来的保证：缓存有 TTL 与淘汰，
+ * 几小时后"走本地缓存"可能已不成立——措辞按策略写，确定性靠 stub 字节不变。
+ * 工具侧要保证策略兑现得了："cached" 的前提是结果真进了 ResponseCache。
  */
 export const RETENTION: Readonly<Record<string, Retention>> = {
-  'web-fetch':  { level: 'cached',  hint: '重发同一 web-fetch 走本地缓存（0 网络）；找事实传 find，读后文传 offset' },
-  'web-search': { level: 'cached',  hint: '重发同查询走本地缓存' },
-  'site-crawl': { level: 'cached',  hint: '各页已入本地缓存：用 web-fetch 按 URL 单页重取' },
+  'web-fetch':  { level: 'cached',  hint: '缓存未淘汰时重发同一 web-fetch 走本地缓存（0 网络）；找事实传 find，读后文传 offset' },
+  'web-search': { level: 'cached',  hint: '缓存未淘汰时重发同查询走本地缓存' },
+  'site-crawl': { level: 'cached',  hint: '各页当时已入本地缓存：可用 web-fetch 按 URL 单页重取（未淘汰才免网络）' },
   'file-download':  { level: 'on-disk', hint: '产物已落盘（见调用参数/回报路径）：用 file-info / file-read 检视' },
   'media-download': { level: 'on-disk', hint: '产物已落盘（见调用参数/回报路径）：用 file-info / file-read 检视' },
   'bulk-fetch':     { level: 'on-disk', hint: '产物已落盘（见调用参数/回报路径）：用 file-info / file-read 检视' },
@@ -176,7 +177,9 @@ export function projectForModel(history: readonly Message[], freshTurns: number,
     out.push({...message,
       content: message.content.map((p) => (p.type === 'tool_result' ? { ...p, content: stub } : p)),
     });
-    foldedIds.push(message.toolCallId);
+    // 只登记真折叠：预览裁剪是另一种水位（原文仍在会话里），context-review 的 folds 口径
+    // 数的是折叠，不能把预览也算进去。
+    if (fold) {foldedIds.push(message.toolCallId);}
   }
   return { messages: out, foldedIds };
 }

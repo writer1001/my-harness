@@ -14,6 +14,7 @@ import { projectRoot } from '../../../utils/project-root.js';
 import { appendManifest } from '../support/manifest.js';
 import { classifyKind } from '../support/output-layout.js';
 import { safeRelativeFilename, withinRoot } from '../support/path-safety.js';
+import { secretWriteNote } from '../support/secret-path.js';
 import { parseToolArgs } from '../support/tool-args.js';
 
 export const fileWriteParameters = z.object({
@@ -44,6 +45,10 @@ export class FileWriteTool implements Tool {
     const parsed = parseToolArgs(fileWriteParameters, args);
     if (!parsed.ok) {return parsed;}
     const { filename, content } = parsed.data;
+
+    // 写入侧同守凭据名单：只拦读等于留了反向口子——能写就能覆盖 config.json / .env。
+    const secret = secretWriteNote(filename);
+    if (secret !== undefined) {return { ok: false, error: secret };}
 
     const loc = withinRoot(this.root, filename);
     if (!loc.ok) {return loc;}

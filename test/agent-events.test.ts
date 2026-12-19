@@ -48,7 +48,7 @@ describe('AgentLoop 过程事件（阻塞式）', () => {
     const res = events[2];
     if (res?.type !== 'tool-result') {throw new Error('shape');}
     expect(res.ok).toBe(true);
-    expect(res.bytes).toBe(2); // 'hi'
+    expect(res.chars).toBe(2); // 'hi'
 
     const last = events[3];
     if (last?.type !== 'llm-done') {throw new Error('shape');}

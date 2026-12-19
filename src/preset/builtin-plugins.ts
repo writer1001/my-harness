@@ -80,7 +80,7 @@ const webPlugin: ToolPlugin<MountContext> = {
           viaProxy: proxyKnown(config),
           session: sessionFor(config),
           router: routerFor(),
-          maxCalls: config.bench.maxWebFetchCalls,
+          maxCalls: config.webFetchQuota,
           ...(cache !== undefined ? { cache } : {}),
         });
       }),
@@ -102,7 +102,7 @@ const webPlugin: ToolPlugin<MountContext> = {
             onFallback: (text) => {diag('search', text);},
           }),
           ...(cache !== undefined ? { cache } : {}),
-          maxCalls: config.bench.maxWebSearchCalls,
+          maxCalls: config.webSearchQuota,
         });
       }),
       registry.register('web-crawl', (config) =>

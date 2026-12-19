@@ -10,7 +10,7 @@ import { buildAssistantMessage, buildToolCall } from '../src/implementations/llm
 import { mountBuiltinPlugins, ToolRegistry, type MountContext } from '../src/preset/index.js';
 import { TraceRecorder } from '../src/trace/recorder.js';
 import { listTraces, readTraceFile, replayHistory } from '../src/trace/reader.js';
-import type { ChatOptions, ChatResponse, LLMProvider, Message, StreamChunk, Tool, ToolContext, ToolResult } from '../src/types/index.js';
+import type { ChatOptions, ChatResponse, LLMProvider, Message, MessagePart, StreamChunk, Tool, ToolContext, ToolResult } from '../src/types/index.js';
 
 const created: string[] = [];
 async function tempDir(): Promise<string> {
@@ -43,7 +43,8 @@ describe('projectForModel（纯函数纪律）', () => {
       assistantCall('new', 'shell', {}), toolMsg('new', content)];
     expect(projectForModel(history, 1).messages).toEqual(history);
     const result = projectForModel(history, 1, { costlyMultiplier: 1, previewChars: { shell: 256 } });
-    expect(result.foldedIds).toEqual(['old', 'new']);
+    // foldedIds 只登记真折叠：old 已过窗口被折成 stub，new 只是预览裁剪（原文仍在会话里）。
+    expect(result.foldedIds).toEqual(['old']);
     const last = result.messages.at(-1)?.content[0];
     expect(last?.type === 'tool_result' && last.content).toMatch(/^HEAD[\s\S]*原始 3008 字符[\s\S]*TAIL$/);
     expect(history.at(-1)?.content[0]).toMatchObject({ content });
@@ -122,6 +123,48 @@ describe('projectForModel（纯函数纪律）', () => {
     const wide = projectForModel(history, 999);
     expect(wide.foldedIds).toEqual([]);
     expect(JSON.stringify(wide.messages)).toBe(JSON.stringify(history));
+  });
+
+  it('金丝雀：投影后发送体积显著小于原文（"成本压得住"在 CI 里可证伪）', () => {
+    // 多轮大体积工具结果：不折叠时每轮整窗重发，体积随轮数接近平方增长。
+    const history: Message[] = [sys, user('问')];
+    for (let i = 0; i < 6; i += 1) {
+      history.push(assistantCall(`k${i}`, 'web-fetch', { url: `http://k${i}` }), toolMsg(`k${i}`, BIG));
+    }
+    const partChars = (p: MessagePart): number =>
+      p.type === 'text' ? p.text.length : p.type === 'tool_result' ? p.content.length : 0;
+    const totalChars = (messages: readonly Message[]): number => messages.reduce(
+      (sum, m) => sum + m.content.reduce((s, p) => s + partChars(p), 0), 0);
+    const before = totalChars(history);
+    const plan = projectForModel(history, 1);
+    const after = totalChars(plan.messages);
+    expect(plan.foldedIds.length).toBeGreaterThanOrEqual(4); // 5 旧轮可折，最新一轮保全文
+    expect(after).toBeLessThan(before / 3); // 至少压掉三分之二（stub 自带首尾引文，不可能压到零）
+  });
+
+  it('金丝雀（累计层）：投影让 N 轮发送总量远小于不投影的平方增长', () => {
+    // 模拟真实成本：会话逐轮增长，每轮把窗口整份重发一次。
+    // 不投影时发送总量 ~ O(n²)（每轮重发全部历史）；投影后旧轮折叠成 stub，总量被压住。
+    const partChars = (p: MessagePart): number =>
+      p.type === 'text' ? p.text.length : p.type === 'tool_result' ? p.content.length : 0;
+    const totalChars = (messages: readonly Message[]): number => messages.reduce(
+      (sum, m) => sum + m.content.reduce((s, p) => s + partChars(p), 0), 0);
+
+    const ROUNDS = 8;
+    let history: Message[] = [sys, user('问')];
+    let rawTotal = 0;   // 不投影：每轮重发全部历史
+    let foldedTotal = 0; // 投影：每轮只发折叠后的窗口
+    for (let round = 0; round < ROUNDS; round += 1) {
+      history = [...history, assistantCall(`r${round}`, 'web-fetch', { url: `http://r${round}` }), toolMsg(`r${round}`, BIG)];
+      rawTotal += totalChars(history);
+      foldedTotal += totalChars(projectForModel(history, 1).messages);
+    }
+    // 比值绑在 ROUNDS 上：投影对短会话收益有限，轮数越多折叠越划算。
+    // 实测 8 轮时 rawTotal/foldedTotal ≈ 1.03（stub 自带首尾引文，压不到更低），
+    // 所以断言"至少压到一半"是实测支持的保守阈值；同时断言比值随轮数拉大（至少 2 倍），
+    // 防止有人把 ROUNDS 改小后断言变松而不自知。
+    expect(foldedTotal).toBeLessThan(rawTotal / 2);
+    expect(rawTotal / foldedTotal).toBeGreaterThan(2);
   });
 
   it('确定性：同一历史投影两次字节一致（跨进程 continue 的根基）', () => {

@@ -187,3 +187,7 @@ main.ts                         瘦入口：解析 → 配置 → 派发
 pnpm typecheck     # 只检查 src
 pnpm typecheck:all # src 与 test 同受严格类型门禁
 pnpm test          # 跑全部测试
+
+# bench 出口真验（真转发代理 + 真子进程，依赖回环网络，主套件默认跳过）：
+HB_EGRESS=1 pnpm vitest run test/bench-egress.test.ts
+```

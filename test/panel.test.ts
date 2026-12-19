@@ -59,6 +59,7 @@ async function fixture(): Promise<{ ctx: PanelContext; base: string; root: strin
       profile: 'spider', searchKeys: { tavily: 'k' }, searchOrder: ['serper', 'tavily', 'duckduckgo'], traceDir,
       crawlRobots: 'ignore', crawlSession: true, traceAutoTitle: false, pluginDirs: [],
       memoryDir: 'memory', memoryIndexMaxChars: 3000, cache: cacheCfg,
+      webFetchQuota: 0, webSearchQuota: 0,
       bench: { platformLimitMs: 600_000, toolResultReserveMs: 12_000, profile: 'bench', budgetMs: 500_000, toolCapMs: 120_000, maxWebFetchCalls: 6, maxWebSearchCalls: 12, providerIndex: 0, finalizeReserveMs: 30_000, persist: false, persistDir: 'bench-runs' },
     },
     configPath,

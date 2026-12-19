@@ -17,6 +17,7 @@ import { SearchTool } from '../src/implementations/tools/web/search/search-tool.
 import { extractRelevant } from '../src/implementations/tools/web/relevant-excerpt.js';
 import type { SearchProvider, SearchProviderResult } from '../src/implementations/tools/web/search/search-provider.js';
 import { loadConfig } from '../src/config/loader.js';
+import { benchScopedConfig } from '../src/bench/run-bench.js';
 import { writeFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -178,6 +179,32 @@ describe('7. 配置旋钮与模型探测口径', () => {
       expect(cfg.bench.model).toBeUndefined();
       expect(cfg.bench.maxWebFetchCalls).toBe(6);
       expect(cfg.bench.maxWebSearchCalls).toBe(12);
+      // S1：日常配额必须是 0（不限），benchScopedConfig 才注入题内值。
+      expect(cfg.webFetchQuota).toBe(0);
+      expect(cfg.webSearchQuota).toBe(0);
+      const scoped = benchScopedConfig(cfg, join(dir, 'task'));
+      expect(scoped.webFetchQuota).toBe(6);
+      expect(scoped.webSearchQuota).toBe(12);
+      expect(cfg.webFetchQuota).toBe(0); // 注入不可变：原配置不被改写
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('S2：旧配置键 search.apiKey / search.serperKey 响亮拒绝，不静默降级', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'peer-up-'));
+    try {
+      const base = {
+        profile: 'spider', traceDir: 'traces',
+        defaults: { maxTurns: 4, temperature: 0.2, topP: 1, maxTokens: 1024, toolFreshTurns: 1 },
+        llmProviders: [{ type: 'openai-chat', baseUrl: 'https://x.test', model: 'm', apiKey: '' }],
+      };
+      for (const legacy of ['apiKey', 'serperKey']) {
+        await writeFile(join(dir, 'config.json'), JSON.stringify({
+          ...base, search: { [legacy]: 'old-key' },
+        }), 'utf8');
+        await expect(loadConfig(join(dir, 'config.json'))).rejects.toThrow(`search.${legacy}`);
+      }
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

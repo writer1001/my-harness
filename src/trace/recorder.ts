@@ -4,6 +4,27 @@ import type { CompactionEvent, Message, TokenUsage } from '../types/index.js';
 import type { TodoItem } from '../implementations/tools/agent/todo-write-tool.js';
 import { diag } from '../utils/logger.js';
 
+/**
+ * prompt 审计：本轮"装配提示"的指纹。
+ *
+ * 它补上 trace 的一个盲区：run 事件只记对话增量，不含系统提示、记忆索引与工具表——
+ * 而这三项才是每轮固定成本的大头。存哈希与长度而非全文：全文会让每条 run 膨胀几 KB，
+ * 哈希足以回答"这一轮模型读到的提示是不是同一份"。
+ *
+ * 覆盖边界（说清省略，才是诚实的审计）：它记的是**装配提示**，不是模型读到的全文。
+ * 收束指令（SALVAGE_DIRECTIVE、finalizing 提示）在发送瞬间拼进消息数组、从不进 session，
+ * 故收束轮次不计入——那两段是挽具的临时指令，不是装配产物。
+ */
+export interface TracePromptAudit {
+  /** 系统提示全文（含拼在末尾的记忆索引）的字符数与 sha256 前 8 位。 */
+  readonly systemChars: number;
+  readonly systemHash: string;
+  /** 工具表（name/description/parameters 序列化）的条数、字符数与哈希。 */
+  readonly toolsCount: number;
+  readonly toolsChars: number;
+  readonly toolsHash: string;
+}
+
 /** run 事件：一轮 run 的消息增量。 */
 export interface TraceRunRecord {
   readonly type: 'run';
@@ -17,8 +38,10 @@ export interface TraceRunRecord {
   readonly toolCallsCount: number;
   readonly usage?: TokenUsage;
   readonly error?: string;
-  /** 末次发送被折叠的 toolCallId 水位（"模型所见"审计；投影本身是确定性重算，不靠它恢复）。 */
+  /** 末次发送被真折叠的 toolCallId 水位（预览裁剪不计入；投影本身是确定性重算，不靠它恢复）。 */
   readonly folded?: readonly string[];
+  /** 本轮装配提示的指纹（可选：旧 trace 没有；重放不依赖它）。 */
+  readonly promptAudit?: TracePromptAudit;
   readonly messages: readonly Message[];
 }
 

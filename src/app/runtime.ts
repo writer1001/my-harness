@@ -6,19 +6,20 @@
  * 并把"压缩 → 执行 → 落 trace → 同步 todo"这条固定序列收在一处。
  */
 import { createSilentViewer, createTurnViewer, type TurnViewer } from '../cli/turn-view.js';
+import { createHash } from 'node:crypto';
 import { aborted } from '../utils/abort.js';
 import type { WelcomeInfo } from '../cli/banner.js';
 import type { ResolvedConfig } from '../config/loader.js';
 import { AgentLoop, compactSession, type AgentRunResult } from '../core/agent-loop/index.js';
 import { createLLMProvider, LLMProviderRouter, type LLMProviderConfig } from '../implementations/llm/index.js';
-import { createMessage, createSystemMessage, Session } from '../implementations/session/index.js';
+import { createMessage, createSystemMessage, isOriginalSystem, Session } from '../implementations/session/index.js';
 import { isTodoStore, type TodoItem, type TodoStore } from '../implementations/tools/agent/todo-write-tool.js';
 import { isMemoryStore, type MemoryUsage } from '../implementations/tools/memory/memory-write-tool.js';
 import { MemoryStore } from '../implementations/memory/store.js';
 import type { SubagentOutcome, SubagentSpawner } from '../implementations/tools/index.js';
 import { loadPreset, mountBuiltinPlugins, ToolRegistry, type MountContext } from '../preset/index.js';
 import { createPluginServices, loadExternalPlugins } from '../plugin/index.js';
-import { lastRunProfile, readTodos, readTraceFile, replayHistory, resolveTracePath, TraceRecorder, type TraceContextRecord } from '../trace/index.js';
+import { lastRunProfile, readTodos, readTraceFile, replayHistory, resolveTracePath, TraceRecorder, type TraceContextRecord, type TracePromptAudit } from '../trace/index.js';
 import type { ContextConfig, LLMProvider, Message, MessageContent, TokenUsage, Tool } from '../types/index.js';
 import { mergeUsage } from '../utils/usage.js';
 import { diag } from '../utils/logger.js';
@@ -407,6 +408,8 @@ export async function runAndRecord(
     : result;
 
   // ② 落盘 run 事件；再同步 todo。
+  // prompt 审计：把"模型当时读到的装配提示"钉成指纹（哈希+长度），补上 trace 只记对话的盲区。
+  const promptAudit = buildPromptAudit(runtime.session.getHistory(), runtime.agent.tools);
   await runtime.recorder.recordRun({
     type: 'run',
     sessionId: runtime.session.id,
@@ -420,6 +423,7 @@ export async function runAndRecord(
     ...(usage !== undefined ? { usage } : {}),
     ...(result.error !== undefined ? { error: result.error } : {}),
     ...(result.folded !== undefined ? { folded: result.folded } : {}),
+    promptAudit,
     messages: runtime.session.getHistory().slice(startSize),
   });
 
@@ -443,4 +447,24 @@ export async function runAndRecord(
   }
 
   return settled;
+}
+
+/**
+ * 算本轮"装配好的提示"的指纹：系统提示（含记忆索引）与工具表各取字符数 + sha256 前 8 位。
+ * 哈希而不是全文：全文会让每条 run 膨胀几 KB，指纹足以回答"两轮读的是不是同一份提示"。
+ */
+function buildPromptAudit(history: readonly Message[], tools: readonly Tool[]): TracePromptAudit {
+  const systemMessage = history.find(isOriginalSystem);
+  const systemText = systemMessage === undefined
+    ? ''
+    : systemMessage.content.map((part) => (part.type === 'text' ? part.text : '')).join('');
+  const toolTable = tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters }));
+  const toolText = JSON.stringify(toolTable);
+  return {
+    systemChars: systemText.length,
+    systemHash: createHash('sha256').update(systemText).digest('hex').slice(0, 8),
+    toolsCount: tools.length,
+    toolsChars: toolText.length,
+    toolsHash: createHash('sha256').update(toolText).digest('hex').slice(0, 8),
+  };
 }

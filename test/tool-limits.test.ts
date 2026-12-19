@@ -172,7 +172,8 @@ describe('运行级取消', () => {
       expect(part.content).toBe('真实产出');
       expect(part.content).not.toContain('no result was produced');
     }
-    expect(result.finishReason).toBe('cancelled'); // 预算归零后下一轮轮首即停
+    expect(result.finishReason).toBe('budget'); // 预算归零后下一轮轮首即停，与用户取消分开记账
+    expect(result.error).toContain('工作预算已用尽');
     // 第二次模型调用没发生：窗口里只有一条 assistant，配对完整。
     expect(session.getHistory().map((m) => m.role)).toEqual(['user', 'assistant', 'tool']);
   });
@@ -222,6 +223,30 @@ describe('运行级取消', () => {
     expect(session.getHistory().map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant']);
   });
 
+  it('收束窗内工具被拒且收束调用也失败：finalized_failed，不是 cancelled', async () => {
+    const session = new Session();
+    let requests = 0;
+    const llm: LLMProvider = {
+      model: 'test',
+      async chat() {
+        requests += 1;
+        // 两次都仍要工具：收束调用拿不到答案，模拟"讨不回"。
+        return { message: buildAssistantMessage('', [buildToolCall('hang', {}, `c${requests}`)]) };
+      },
+      async *chatStream() {yield { type: 'end' };},
+    };
+    const loop = new AgentLoop({ llm, session, tools: [blocker('hang', false)], maxTurns: 4,
+      remainingWorkMs: () => 20, toolResultReserveMs: 25 });
+    const result = await loop.run('q');
+    expect(requests).toBe(2);
+    expect(result.finishReason).toBe('finalized_failed');
+    expect(result.error).toContain('收束窗内工具被拒');
+    // 配对完整：每个工具调用都有回执（收束窗内被拒 + 收束调用失败补的回执）。
+    const calls = session.getHistory().filter((m) => m.role === 'assistant').flatMap((m) => m.toolCalls ?? []);
+    const results = session.getHistory().filter((m) => m.role === 'tool');
+    expect(results.length).toBe(calls.length);
+  });
+
   it('采集中的模型请求跨线时取消它，仍给最终请求单独的信号和窗口', async () => {
     const session = new Session();
     const outer = new AbortController();
@@ -258,7 +283,7 @@ describe('运行级取消', () => {
     const session = new Session();
     const llm = scriptedWithUsage([{ reply: buildAssistantMessage('不可到达') }]);
     const loop = new AgentLoop({ llm, session, maxTurns: 3, remainingWorkMs: () => 0 });
-    expect((await loop.run('q')).finishReason).toBe('cancelled');
+    expect((await loop.run('q')).finishReason).toBe('budget');
     expect(session.getHistory().map((m) => m.role)).toEqual(['user']);
   });
   it('已 abort 的 signal：轮首即停，finishReason=cancelled，配对不破', async () => {

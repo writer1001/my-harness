@@ -6,7 +6,7 @@ import type { TodoItem } from '../implementations/tools/agent/todo-write-tool.js
 import type { TraceCompactRecord, TraceMetaRecord, TraceRecord, TraceRunRecord } from './recorder.js';
 import { COMPACT_EVENT } from './recorder.js';
 import { diag } from '../utils/logger.js';
-import { createSummaryMessage } from '../implementations/session/index.js';
+import { compactionStart, createSummaryMessage } from '../implementations/session/index.js';
 
 export interface TraceListEntry {
   readonly sessionId: string;
@@ -171,7 +171,7 @@ export function replayHistory(records: readonly TraceRecord[]): Message[] {
     } else if (record.type === 'context') {
       history.push(record.message);
     } else if (record.type === COMPACT_EVENT) {
-      const recent = history.slice(-record.keepRecent);
+      const recent = history.slice(compactionStart(history, record.keepRecent));
       history.splice(0);
       history.push(createSummaryMessage(record.summary), ...recent);
     }

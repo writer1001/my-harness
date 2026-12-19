@@ -295,7 +295,13 @@ async function mirrorOrFail(args: {
  * 既不污染日常使用，也不让下一题白拿上一题新抓的内容（复用只发生在此前已存在的条目上）。
  */
 export function benchScopedConfig(config: ResolvedConfig, workdir: string): ResolvedConfig {
-  return { ...config, traceDir: join(workdir, 'traces'), traceAutoTitle: false, cache: { ...config.cache, readOnly: true } };
+  return {
+    ...config,
+    traceDir: join(workdir, 'traces'), traceAutoTitle: false, cache: { ...config.cache, readOnly: true },
+    // 配额只在这里注入：日常装配传 0（不限），题内才有"够用即可"的边界。
+    webFetchQuota: config.bench.maxWebFetchCalls,
+    webSearchQuota: config.bench.maxWebSearchCalls,
+  };
 }
 
 export { PREFERRED_BENCH_MODEL, preferPlatformModel } from './model.js';

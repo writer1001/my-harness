@@ -12,6 +12,30 @@ import { randomUUID } from 'node:crypto';
 import type { Message } from '../../types/index.js';
 import { createSummaryMessage, isOriginalSystem } from './message-factory.js';
 
+/**
+ * 压缩保留区的起点：从末尾数 keepRecent 条，但切点不得拆开 assistant(toolCalls) 与
+ * 它的 tool 结果。两处调用（Session.compact 与 trace 重放）共用这一把尺，
+ * 否则续跑重建出的窗口会与当时实际使用的窗口不同形。
+ */
+export function compactionStart(history: readonly Message[], keepRecent: number): number {
+  const desired = Math.max(0, history.length - Math.max(0, keepRecent));
+  // 从期望切点向前找最近的安全边界：一条 assistant 且其全部 tool 结果都在其后的位置。
+  // 直接退一格可能落到上一轮的孤儿 tool 上——那是本函数要防的形态，不能自己制造。
+  for (let start = desired; start > 0; start -= 1) {
+    const first = history[start];
+    if (first?.role === 'tool') {continue;} // 起点不能是 tool（没有可见的调用）
+    if (first?.role !== 'assistant' || (first.toolCalls?.length ?? 0) === 0) {return start;}
+    const needed = new Set(first.toolCalls?.map((call) => call.id));
+    for (let i = start + 1; i < history.length; i += 1) {
+      const message = history[i];
+      if (message?.role !== 'tool' || message.toolCallId === undefined) {break;}
+      needed.delete(message.toolCallId);
+    }
+    if (needed.size === 0) {return start;} // 调用与其结果都在保留区里
+  }
+  return 0;
+}
+
 
 /** Session 构造选项。 */
 export interface SessionOptions {
@@ -57,11 +81,15 @@ export class Session {
   /**
    * 上下文压缩（过程之外）：保留原始 system 指令与最近 keepRecent 条对话，
    * 更早的对话替换为一条摘要。摘要带 SUMMARY_KIND 标记，与原始 system 区分。
+   *
+   * 切点必须落在工具轮边界：assistant(toolCalls) 与其 tool 结果是一个不可分的组，
+   * 把它们拆开会让窗口以孤儿 tool 消息开头，OpenAI/Anthropic 直接 400。
    */
   compact(summary: string, keepRecent: number): void {
     const system = this.history.filter(isOriginalSystem);
     const conversation = this.history.filter((message) => !isOriginalSystem(message));
-    const recent = conversation.slice(-keepRecent);
+    const start = compactionStart(conversation, keepRecent);
+    const recent = conversation.slice(start);
     this.history = [...system, createSummaryMessage(summary), ...recent];
   }
 }

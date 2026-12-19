@@ -12,6 +12,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { endpointUrl } from './endpoint.js';
+import { fetchWithRetry } from './retry.js';
 import type {
   ChatOptions,
   ChatResponse,
@@ -64,6 +65,7 @@ export interface GeminiProviderOptions {
   readonly baseUrl: string;
   readonly supportsVision?: boolean;   // 本方言不生效：见文件头的图片说明
   readonly fetchImpl?: typeof fetch;
+  readonly maxRetries?: number;
 }
 
 export class GeminiProvider implements LLMProvider {
@@ -72,6 +74,7 @@ export class GeminiProvider implements LLMProvider {
   private readonly apiKey: string;
   private readonly baseUrl: string;
   private readonly doFetch: typeof fetch;
+  private readonly maxRetries: number;
 
   constructor(options: GeminiProviderOptions) {
     this.name = options.name ?? 'gemini';
@@ -80,6 +83,7 @@ export class GeminiProvider implements LLMProvider {
     // 站点根或带 /v1beta 的写法都接受，统一归一到站点根。
     this.baseUrl = options.baseUrl.replace(/\/+$/, '').replace(/\/v1beta$/, '');
     this.doFetch = options.fetchImpl ?? fetch;
+    this.maxRetries = Math.max(0, Math.floor(options.maxRetries ?? 2));
   }
 
   async chat(history: readonly Message[], options: ChatOptions = {}): Promise<ChatResponse> {
@@ -96,12 +100,12 @@ export class GeminiProvider implements LLMProvider {
     options: ChatOptions = {},
   ): AsyncGenerator<StreamChunk, void, undefined> {
     const url = endpointUrl(this.baseUrl, `/v1beta/models/${encodeURIComponent(this.model)}:streamGenerateContent`) + '?alt=sse';
-    const response = await this.doFetch(url, {
+    const response = await fetchWithRetry(this.doFetch, url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': this.apiKey },
       body: JSON.stringify(this.requestBody(history, options)),
       ...(options.signal !== undefined ? { signal: options.signal } : {}),
-    });
+    }, this.maxRetries);
     if (!response.ok) {
       const detail = await response.text();
       throw new Error(`${this.name} API 错误 ${response.status} ${response.statusText}: ${detail}`);
@@ -173,12 +177,12 @@ export class GeminiProvider implements LLMProvider {
   }
 
   private async post(method: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
-    const response = await this.doFetch(endpointUrl(this.baseUrl, `/v1beta/models/${encodeURIComponent(this.model)}:${method}`), {
+    const response = await fetchWithRetry(this.doFetch, endpointUrl(this.baseUrl, `/v1beta/models/${encodeURIComponent(this.model)}:${method}`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': this.apiKey },
       body: JSON.stringify(body),
       ...(signal !== undefined ? { signal } : {}),
-    });
+    }, this.maxRetries);
     if (!response.ok) {
       const detail = await response.text();
       throw new Error(`${this.name} API 错误 ${response.status} ${response.statusText}: ${detail}`);
@@ -231,7 +235,19 @@ function toGeminiContents(history: readonly Message[]): { contents: GeminiConten
             id: p.toolCallId,
           },
         }));
-      contents.push({ role: 'user', parts });
+      // 与 Anthropic 层同口径：连续 tool 结果并入同一个 user content。
+      // 只在上一包确实是纯 tool 结果时合并——历史里偶尔出现 [user 文本, tool] 时，
+      // 把工具结果并进用户文本会改变语义，此时另起一条 user content。
+      const lastIndex = contents.length - 1;
+      const last = contents[lastIndex];
+      const lastIsToolResults = last?.role === 'user'
+        && last.parts.length > 0
+        && last.parts.every((part) => 'functionResponse' in part);
+      if (lastIsToolResults) {
+        contents[lastIndex] = { role: 'user', parts: [...last.parts, ...parts] };
+      } else {
+        contents.push({ role: 'user', parts });
+      }
       continue;
     }
     const parts: GeminiPart[] = [];

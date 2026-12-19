@@ -7,7 +7,7 @@
 | 文件 | 职责 |
 |---|---|
 | `openai-compatible.ts` | OpenAI chat-completions 方言（也是兼容面最广的一家）：报文翻译、SSE 解析、阻塞与流式收发 |
-| `retry.ts` | 模型请求的可重试判定、指数退避 + 抖动、尊重 `Retry-After` |
+| `retry.ts` | 模型请求的可重试判定、指数退避 + 抖动、尊重 `Retry-After`；三家方言共用的 `fetchWithRetry` |
 | `anthropic-provider.ts` | Claude Messages 方言：system 顶层化、tool_use/tool_result 块、双行 SSE |
 | `gemini-provider.ts` | Google generateContent 方言：模型名进路径、model 角色、functionCall/functionResponse |
 | `tool-text-protocol.ts` | 文本工具协议装饰器：给不支持原生调用的端点补上工具能力 |
@@ -33,7 +33,7 @@
   后端故障**：signal 已起效或调用中收到中止，立即上抛而不轮换——对所有后端换着试一遍
   只会产生多余的日志与调用，把"调用方取消"误报为"各后端故障"。流式模式一旦已吐出增量就不再切换，避免重复输出；
   实例跨用途共用，分流只是路由器换子序列。
-- **单请求重试**：OpenAI 兼容方言对网络故障与 408/429/5xx 重试（缺省额外 2 次，指数退避 +
+- **单请求重试**：三家方言统一走 `retry.ts` 的 `fetchWithRetry`——网络故障与 408/429/5xx 重试（缺省额外 2 次，指数退避 +
   抖动，尊重 `Retry-After` 但单次等待封顶 8 秒）。4xx（除 408/429）不重试，取消不重试；
   流式只在拿到响应体之前重试，已开始吐增量就如实上抛，避免消费方看到重复文本。
   重试只发生在一个 provider 内部，Router 的后端轮换仍只处理"这一家彻底不可用"。

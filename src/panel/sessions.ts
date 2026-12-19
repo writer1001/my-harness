@@ -107,7 +107,7 @@ export interface ToolPill {
   readonly name: string;
   readonly label: string;      // 参数摘要（与 CLI 播报同源：formatToolLabel）
   toolIndex: number;           // 结果消息的全局下标（懒加载路由用；构造期回填）
-  bytes: number;               // 结果体量（构造期回填）
+  chars: number;               // 结果体量（字符数，构造期回填；度量名如实反映量的本体）
   readonly folded: boolean;    // run 水位：模型当时看到的是 stub 而非全文
 }
 
@@ -116,7 +116,7 @@ export type TimelineItem =
   | { readonly kind: 'user'; readonly index: number; readonly text: string }
   | { readonly kind: 'assistant'; readonly index: number; readonly html?: string; readonly pills: readonly ToolPill[] }
   | { readonly kind: 'compact'; readonly summary: string; readonly keepRecent: number }
-  | { readonly kind: 'fold-note'; readonly index: number; readonly text: string; readonly label: string; readonly bytes: number };
+  | { readonly kind: 'fold-note'; readonly index: number; readonly text: string; readonly label: string; readonly chars: number };
 
 export interface Timeline {
   readonly sessionId: string;
@@ -161,7 +161,7 @@ export async function timeline(ctx: PanelContext, sessionId: string): Promise<Ti
         for (const call of message.toolCalls ?? []) {
           const pill: ToolPill = {
             callId: call.id, name: call.name, label: formatToolLabel(call.name, call.arguments),
-            toolIndex: -1, bytes: 0, folded: foldedSet.has(call.id),
+            toolIndex: -1, chars: 0, folded: foldedSet.has(call.id),
           };
           pending.set(call.id, pill);
           pills.push(pill);
@@ -179,13 +179,13 @@ export async function timeline(ctx: PanelContext, sessionId: string): Promise<Ti
       const callId = message.toolCallId ?? '';
       const pill = pending.get(callId);
       const part = message.content.find((p) => p.type === 'tool_result');
-      const bytes = part?.type === 'tool_result' ? part.content.length : 0;
+      const chars = part?.type === 'tool_result' ? part.content.length : 0;
       if (pill !== undefined) {
         pill.toolIndex = at;
-        pill.bytes = bytes;
+        pill.chars = chars;
       } else {
         // 找不到调用记录（旧 trace/异常）：独立展示，避免内容凭空消失
-        items.push({ kind: 'fold-note', index: at, text: part?.type === 'tool_result' ? part.content.slice(0, 40) : '', label: 'tool', bytes });
+        items.push({ kind: 'fold-note', index: at, text: part?.type === 'tool_result' ? part.content.slice(0, 40) : '', label: 'tool', chars });
       }
     }
   }
@@ -278,13 +278,15 @@ export async function sessionMarkdown(ctx: PanelContext, sessionId: string): Pro
     const when = record.startedAt.replace('T', ' ').slice(0, 16);
     lines.push(`## 第 ${n} 轮 · ${when} · ${record.finishReason}`, '', `**提问**：${record.input}`, '');
     for (const message of record.messages) {
-      if (message.role === 'user' || message.role === 'tool') {continue;}
+      if (message.role === 'user') {continue;}
       const parts: string[] = [];
       for (const part of message.content) {
         if (part.type === 'text' && part.text.trim() !== '') {parts.push(extractText({ ...message, content: [part] }));}
-        else if (part.type === 'tool_calls') {
-          for (const call of part.toolCalls) {parts.push(`- 工具调用 \`${call.name}\` ${JSON.stringify(call.arguments)}`);}
-        }
+        else if (part.type === 'tool_result') {parts.push(`- 工具结果：${part.content.slice(0, 120)}`);}
+      }
+      // 工具调用在消息顶层字段，不在 content part 里（content 里的 tool_calls 变体从未被创建）。
+      for (const call of message.toolCalls ?? []) {
+        parts.push(`- 工具调用 \`${call.name}\` ${JSON.stringify(call.arguments)}`);
       }
       if (parts.length > 0) {lines.push(...parts, '');}
     }

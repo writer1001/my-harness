@@ -8,13 +8,12 @@
 import { createReadStream } from 'node:fs';
 import { readdir, readFile, rm, stat } from 'node:fs/promises';
 import { Readable } from 'node:stream';
-import { extname, join } from 'node:path';
+import { extname, join, relative, resolve, sep } from 'node:path';
 import { DocumentReadTool } from '../implementations/tools/fs/document-read-tool.js';
 import { withinRoot } from '../implementations/tools/support/path-safety.js';
 import { readManifest, type ManifestEntry } from '../implementations/tools/support/manifest.js';
 import { listTraces } from '../trace/reader.js';
 import { renderMarkdown } from './sanitize.js';
-import type {  } from '../types/index.js';
 import type { PanelContext } from './context.js';
 import { paginate, type PageQuery, type Paged } from './paging.js';
 
@@ -122,7 +121,11 @@ export type PanelPath = PanelPathOk | PanelPathDeny;
 export function panelPath(ctx: PanelContext, rel: string): PanelPath {
   const gate = withinRoot(ctx.root, rel);
   if (!gate.ok) {return { ok: false, reason: 'outside' };}
-  const top = gate.target.slice(ctx.root.length + 1).split('/')[0] ?? '';
+  // withinRoot 内部已 resolve(root)，这里必须同样归一后再取相对路径：
+  // 直接按 ctx.root.length 切片，传入 "." 或带尾斜杠的 root 会让顶层判定错位。
+  const relToRoot = relative(resolve(ctx.root), gate.target);
+  // Windows 上 relative() 返回反斜杠分隔，必须按 sep 切（withinRoot 内部也已归一）。
+  const top = relToRoot.split(sep)[0] ?? '';
   if (!ALLOWED_TOP.has(top)) {return { ok: false, reason: 'notallowed' };}
   return { ok: true, target: gate.target };
 }

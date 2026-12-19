@@ -417,7 +417,7 @@ ${hit !== undefined ? `<span>${esc(hit)}</span>` : ''}${written !== undefined ? 
     case 'compact':
       return `<hr class="compact"><details class="box"><summary>上下文压缩 · 保留最近 ${item.keepRecent} 条</summary><div>${esc(item.summary)}</div></details>`;
     case 'fold-note':
-      return `<div class="pill"><div class="pillhead"><b>${esc(item.label)}</b><span class="pbytes">${formatBytes(item.bytes)}</span></div>
+      return `<div class="pill"><div class="pillhead"><b>${esc(item.label)}</b><span class="pbytes">${formatCount(item.chars)}</span></div>
 <div class="pillbody open-note"><pre class="ph">孤儿结果，片段：${esc(item.text)}…</pre></div></div>`;
     default: {
       const unexpected: never = item;
@@ -432,7 +432,7 @@ function renderPill(sid: string, p: ToolPill): string {
   }
   const base = `/api/s/${encodeURIComponent(sid)}/m/${p.toolIndex}`;
   return `<div class="pill"><div class="pillhead"><b>${esc(p.name)}</b><span class="plabel">${esc(p.label)}</span>`
-    + `<span class="pbytes" data-bytes="${p.bytes}">${p.bytes > 0 ? formatBytes(p.bytes) : ''}</span>`
+    + `<span class="pbytes" data-chars="${p.chars}">${p.chars > 0 ? formatCount(p.chars) : ''}</span>`
     + (p.folded ? '<span class="folded">窗口中已折叠</span>' : '') + '</div>'
     + `<div class="pillbody"><div class="tool-slot" data-head="${base}?head=2048" data-full="${base}">`
     + '<span class="ph">结果将在滚动到此加载…</span><pre hidden></pre></div>'

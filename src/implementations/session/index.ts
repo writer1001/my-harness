@@ -7,5 +7,6 @@
 
 export { createMessage, createSystemMessage,createSummaryMessage, isOriginalSystem, isSummaryMessage, SUMMARY_KIND } from './message-factory.js';
 export type { CreateMessageInput } from './message-factory.js';
+export { compactionStart } from './session.js';
 export { Session } from './session.js';
 export type { SessionOptions } from './session.js';

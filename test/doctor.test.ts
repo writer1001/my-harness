@@ -63,7 +63,7 @@ async function fixture(options: FixtureOptions = {}): Promise<{ root: string; co
   await writeFile(configPath, JSON.stringify({
     llmProviders: [{ type: 'openai-chat', baseUrl: 'http://gateway.invalid/v1', model: 'm-used', apiKey: 'sk-test' }],
     defaults: { maxTurns: 4, temperature: 0.2, topP: 1, maxTokens: 1024 },
-    search: { apiKey: 'tvly-fake' },
+    search: { keys: { tavily: 'tvly-fake' } },
     profile: 'selftest',
     traceDir,
     cache: { enabled: true, ttlHours: 6, maxEntries: 20, maxMb: 1, dir: '.cache/web' },

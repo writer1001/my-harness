@@ -9,6 +9,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { endpointUrl } from './endpoint.js';
+import { fetchWithRetry } from './retry.js';
 import { z } from 'zod';
 import type {
   ChatOptions,
@@ -99,6 +100,7 @@ export interface AnthropicProviderOptions {
    */
   readonly cacheControl?: boolean;
   readonly fetchImpl?: typeof fetch;
+  readonly maxRetries?: number;
 }
 
 export class AnthropicProvider implements LLMProvider {
@@ -109,6 +111,7 @@ export class AnthropicProvider implements LLMProvider {
   private readonly supportsVision: boolean;
   private readonly cacheControl: boolean;
   private readonly doFetch: typeof fetch;
+  private readonly maxRetries: number;
 
   constructor(options: AnthropicProviderOptions) {
     this.name = options.name ?? 'anthropic';
@@ -119,16 +122,17 @@ export class AnthropicProvider implements LLMProvider {
     this.supportsVision = options.supportsVision ?? false;
     this.cacheControl = options.cacheControl ?? false;
     this.doFetch = options.fetchImpl ?? fetch;
+    this.maxRetries = Math.max(0, Math.floor(options.maxRetries ?? 2));
   }
 
   async chat(history: readonly Message[], options: ChatOptions = {}): Promise<ChatResponse> {
     const body = JSON.stringify(this.requestBody(history, options, false));
-    const response = await this.doFetch(endpointUrl(this.baseUrl, '/v1/messages'), {
+    const response = await fetchWithRetry(this.doFetch, endpointUrl(this.baseUrl, '/v1/messages'), {
       method: 'POST',
       headers: this.headers(),
       body,
       ...(options.signal !== undefined ? { signal: options.signal } : {}),
-    });
+    }, this.maxRetries);
     if (!response.ok) {
       const detail = await response.text();
       throw new Error(`${this.name} API 错误 ${response.status} ${response.statusText}: ${detail}`);
@@ -146,12 +150,12 @@ export class AnthropicProvider implements LLMProvider {
     options: ChatOptions = {},
   ): AsyncGenerator<StreamChunk, void, undefined> {
     const body = JSON.stringify(this.requestBody(history, options, true));
-    const response = await this.doFetch(endpointUrl(this.baseUrl, '/v1/messages'), {
+    const response = await fetchWithRetry(this.doFetch, endpointUrl(this.baseUrl, '/v1/messages'), {
       method: 'POST',
       headers: { ...this.headers(), Accept: 'text/event-stream' },
       body,
       ...(options.signal !== undefined ? { signal: options.signal } : {}),
-    });
+    }, this.maxRetries);
     if (!response.ok) {
       const detail = await response.text();
       throw new Error(`${this.name} API 错误 ${response.status} ${response.statusText}: ${detail}`);

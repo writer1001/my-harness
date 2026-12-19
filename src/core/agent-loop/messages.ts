@@ -6,7 +6,7 @@
  * 这条约定是报文层与测试都依赖的，工厂保证了它结构上不可能被绕过。
  */
 
-import type { Message, MessageContent, ToolCall, ToolResultPart } from '../../types/index.js';
+import type { Message, MessageContent, ToolCall, ToolErrorKind, ToolResultPart, ToolResultSource } from '../../types/index.js';
 import { createMessage } from '../../implementations/session/index.js';
 
 /** 取出消息里的全部文本片段并拼接；工具相关片段忽略（只关心可读正文）。 */
@@ -23,8 +23,15 @@ export function createUserMessage(input: string | MessageContent): Message {
 }
 
 /** 构造 tool 消息：携带一次工具调用的结果，靠 toolCallId 回链到该次调用。 */
-export function createToolMessage(toolCallId: string, content: string, isError: boolean): Message {
-  const part: ToolResultPart = { type: 'tool_result', toolCallId, content, isError };
+export function createToolMessage(
+  toolCallId: string, content: string, isError: boolean,
+  audit?: { readonly errorKind?: ToolErrorKind; readonly source?: ToolResultSource },
+): Message {
+  const part: ToolResultPart = {
+    type: 'tool_result', toolCallId, content, isError,
+    ...(audit?.errorKind !== undefined ? { errorKind: audit.errorKind } : {}),
+    ...(audit?.source !== undefined ? { source: audit.source } : {}),
+  };
 
   return createMessage({ role: 'tool', content: [part], toolCallId });
 }

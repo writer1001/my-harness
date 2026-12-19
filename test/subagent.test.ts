@@ -118,10 +118,10 @@ describe('TaskTool（委托与回报形状）', () => {
       expect(r1.data).toContain('已查到一半');
     }
 
-    const byBudget = new TaskTool({ spawner: fakeSpawner({ sessionId: 'c2', finishReason: 'cancelled', text: '已读到第三页' }).spawner });
+    const byBudget = new TaskTool({ spawner: fakeSpawner({ sessionId: 'c2', finishReason: 'budget', text: '已读到第三页' }).spawner });
     const r2 = await byBudget.execute({ prompt: '做个会超预算的任务' }, ctx);
     expect(r2.ok).toBe(true);
-    if (r2.ok) {expect(r2.data).toContain('挂钟预算耗尽');}
+    if (r2.ok) {expect(r2.data).toContain('工作预算耗尽');}
   });
 
   it('父信号已断：不算子任务的失败，如实报「随本轮取消」', async () => {
@@ -182,6 +182,7 @@ async function configFixture(): Promise<{ config: ResolvedConfig; traceDir: stri
     profile: 'boss', searchKeys: { tavily: 'k' }, searchOrder: ['serper', 'tavily', 'duckduckgo'], traceDir,
     crawlRobots: 'ignore', crawlSession: true, traceAutoTitle: false, pluginDirs: [],
     memoryDir: 'memory', memoryIndexMaxChars: 3000,
+    webFetchQuota: 0, webSearchQuota: 0,
     bench: { platformLimitMs: 600_000, toolResultReserveMs: 12_000, profile: 'bench', budgetMs: 500_000, toolCapMs: 120_000, maxWebFetchCalls: 6, maxWebSearchCalls: 12, providerIndex: 0, finalizeReserveMs: 30_000, persist: false, persistDir: 'bench-runs' },
     cache: { enabled: true, ttlMs: 60_000, maxEntries: 10, maxBytes: 100_000, dir: join(root, '.cache') },
   };

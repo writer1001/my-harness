@@ -69,16 +69,16 @@ const usage = { prompt: 247_583, completion: 2_033, total: 249_616 } as const;
 
 /** 过程播报的合成事件：每个工具的参数摘要走一条，覆盖各分支与两处截断闸门。 */
 const TOOL_ROWS = [
-  { name: 'web-search', args: { query: '示例主题 口径 比对' }, ms: 930, ok: true, bytes: 512 },
-  { name: 'web-fetch', args: { url: 'https://example.test/reports/alpha' }, ms: 1_420, ok: true, bytes: 20_480 },
-  { name: 'site-crawl', args: { url: 'https://example.test', mode: 'links' }, ms: 2_400, ok: true, bytes: 2_464_300 },
-  { name: 'web-fetch', args: { url: 'https://missing.test/page' }, ms: 210, ok: false, bytes: 0, error: 'HTTP 404 Not Found' },
-  { name: 'shell', args: { command: 'python3 - <<PY\nprint("这一行的后半段会被四十个字符的摘要闸门截掉，用来目检省略号位置")\nPY' }, ms: 41, ok: true, bytes: 1_048_576 },
-  { name: 'file-write', args: { filename: 'output/text/合成调研报告.md' }, ms: 8, ok: true, bytes: 4_096 },
-  { name: 'todo-write', args: { todos: [{ content: 'a' }, { content: 'b' }, { content: 'c' }] }, ms: 0, ok: true, bytes: 0 },
-  { name: 'bilibili', args: { target: 'https://example.test/video', kind: 'posts', page_size: 20 }, ms: 320, ok: true, bytes: 12_345 },
-  { name: 'unknown-ish', args: { only_number: 7 }, ms: 15, ok: true, bytes: 2 },
-  { name: 'file-read', args: { filename: 'a'.repeat(60) }, ms: 60, ok: true, bytes: 987 },
+  { name: 'web-search', args: { query: '示例主题 口径 比对' }, ms: 930, ok: true, chars: 512 },
+  { name: 'web-fetch', args: { url: 'https://example.test/reports/alpha' }, ms: 1_420, ok: true, chars: 20_480 },
+  { name: 'site-crawl', args: { url: 'https://example.test', mode: 'links' }, ms: 2_400, ok: true, chars: 2_464_300 },
+  { name: 'web-fetch', args: { url: 'https://missing.test/page' }, ms: 210, ok: false, chars: 0, error: 'HTTP 404 Not Found' },
+  { name: 'shell', args: { command: 'python3 - <<PY\nprint("这一行的后半段会被四十个字符的摘要闸门截掉，用来目检省略号位置")\nPY' }, ms: 41, ok: true, chars: 1_048_576 },
+  { name: 'file-write', args: { filename: 'output/text/合成调研报告.md' }, ms: 8, ok: true, chars: 4_096 },
+  { name: 'todo-write', args: { todos: [{ content: 'a' }, { content: 'b' }, { content: 'c' }] }, ms: 0, ok: true, chars: 0 },
+  { name: 'bilibili', args: { target: 'https://example.test/video', kind: 'posts', page_size: 20 }, ms: 320, ok: true, chars: 12_345 },
+  { name: 'unknown-ish', args: { only_number: 7 }, ms: 15, ok: true, chars: 2 },
+  { name: 'file-read', args: { filename: 'a'.repeat(60) }, ms: 60, ok: true, chars: 987 },
 ] as const;
 
 /** 超长错误文案：目检 90 字的截断闸门（贴边与越边各一条）。 */
@@ -110,7 +110,7 @@ export async function runPreview(mode: 'stream' | 'block'): Promise<void> {
     if (mode === 'stream') {await sleep(Math.min(tool.ms, 120));}
     viewer.onEvent({
       type: 'tool-result', turn: 1, name: tool.name, ms: tool.ms,
-      ok: tool.ok, bytes: tool.bytes, ...(tool.ok ? {} : { error: tool.error ?? '未知失败' }),
+      ok: tool.ok, chars: tool.chars, ...(tool.ok ? {} : { error: tool.error ?? '未知失败' }),
     });
   }
   // 第二条轮首行：token 进千位档（1.2k），并演示"本轮无用量"的缺席形态。

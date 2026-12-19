@@ -64,6 +64,44 @@ export function parseRetryAfter(header: string): number {
   return Number.isNaN(when) ? 0 : Math.max(0, when - Date.now());
 }
 
+/**
+ * 带重试的 fetch：网络故障与可重试状态码按退避重发，返回首个成功（或最后一个失败）响应。
+ *
+ * 三家方言共用这一个循环，重试口径才不会分叉。失败响应要被读空体再丢，连接才回池；
+ * 但读体只是丢弃，不做任何内容判定——判据只在状态码里，响应体留给调用方拼错误文案。
+ * 流式方言只能用它拿到响应头，拿到可读 body 后的中途失败不重试（否则重复吐增量）。
+ *
+ * @param doFetch - 可注入的 fetch 实现。
+ * @param url - 请求地址。
+ * @param init - 请求参数（signal 也在其中，取消时不重试）。
+ * @param maxRetries - 额外尝试次数。
+ */
+export async function fetchWithRetry(
+  doFetch: typeof fetch, url: string | URL, init: RequestInit, maxRetries: number,
+): Promise<Response> {
+  const signal = init.signal ?? undefined;
+  for (let attempt = 0; ; attempt += 1) {
+    let response: Response;
+    try {
+      response = await doFetch(url, init);
+    } catch (error: unknown) {
+      if (attempt < maxRetries && isRetryableError(error, signal)) {
+        await waitBeforeRetry(retryDelayMs(attempt), signal);
+        continue;
+      }
+      throw error;
+    }
+
+    if (response.ok) {return response;}
+    if (attempt < maxRetries && isRetryableStatus(response.status)) {
+      await response.text().catch(() => ''); // 先读空失败响应，连接回池再等待
+      await waitBeforeRetry(retryDelayMs(attempt, response.headers.get('retry-after')), signal);
+      continue;
+    }
+    return response; // 不可重试或已耗尽：原样交回，由调用方按方言拼错误文案
+  }
+}
+
 /** 等到点或被取消；取消时抛错，由调用方按取消语义收场。 */
 export async function waitBeforeRetry(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) {return;}

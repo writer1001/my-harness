@@ -5,6 +5,7 @@
  * 各家报文的差异由后端适配层消化。多模态是预留能力——一条消息可以携带文本、图片、
  * 工具调用片段的任意组合，工具结果以 tool 角色写回对话。
  */
+import type { ToolErrorKind, ToolResultSource } from './tool.js';
 
 /**
  * 框架能够理解的消息角色。
@@ -51,12 +52,6 @@ export interface ToolCall {
   readonly arguments: ToolCallArguments;
 }
 
-/** 模型发出的调用工具的请求。 */
-export interface ToolCallPart {
-  readonly type: 'tool_calls';
-  readonly toolCalls: readonly ToolCall[];
-}
-
 /** 执行 {@link ToolCall} 的输出，被发送回模型。 */
 export interface ToolResultPart {
   readonly type: 'tool_result';
@@ -66,10 +61,14 @@ export interface ToolResultPart {
   readonly content: string;
   /** 当工具执行失败时为 `true`；让模型能够自我恢复而不是中止整个流程。 */
   readonly isError: boolean;
+  /** 失败类别（工具给了才带）：随 trace 落盘，审计按它聚合失败模式。 */
+  readonly errorKind?: ToolErrorKind;
+  /** 成功来源（工具给了才带）：随 trace 落盘，审计据此区分新抓与缓存。 */
+  readonly source?: ToolResultSource;
 }
 
 /** 一条消息能够携带的任意内容片段。 */
-export type MessagePart = TextPart | ImageUrlPart | ToolCallPart | ToolResultPart;
+export type MessagePart = TextPart | ImageUrlPart | ToolResultPart;
 
 /**
  * 消息的内容：始终是片段组成的数组。

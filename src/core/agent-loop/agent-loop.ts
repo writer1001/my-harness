@@ -41,7 +41,7 @@ export interface ModelDefaults {
 export type AgentEvent =
   | { readonly type: 'llm-done'; readonly turn: number; readonly ms: number; readonly usage?: TokenUsage; readonly toolCallCount: number }
   | { readonly type: 'tool-start'; readonly turn: number; readonly name: string; readonly args: ToolCallArguments }
-  | { readonly type: 'tool-result'; readonly turn: number; readonly name: string; readonly ms: number; readonly ok: boolean; readonly bytes: number; readonly error?: string };
+  | { readonly type: 'tool-result'; readonly turn: number; readonly name: string; readonly ms: number; readonly ok: boolean; readonly chars: number; readonly error?: string };
 
 export type AgentEventHandler = (event: AgentEvent) => void;
 
@@ -82,7 +82,7 @@ export interface AgentLoopOptions {
   readonly toolResultReserveMs?: number;
 }
 
-export type AgentFinishReason = 'stop' | 'max_turns' | 'error' | 'cancelled';
+export type AgentFinishReason = 'stop' | 'max_turns' | 'error' | 'cancelled' | 'budget' | 'unknown' | 'finalized_failed';
 
 export interface AgentRunResult {
   /** 本轮最终文本。 */
@@ -95,7 +95,10 @@ export interface AgentRunResult {
   readonly error?: string;
   readonly usage?: TokenUsage;
   readonly toolCallsCount: number;
-  /** 末次发送时被折叠的工具调用 id（"模型所见"水位，落 trace 供审计/跨进程验证）。 */
+  /**
+   * 末次发送时被**真折叠**的工具调用 id（水位口径；投影本身是确定性重算，不靠它恢复）。
+   * 预览裁剪不计入：那类结果原文仍在会话里，模型只是少看了中段，不是"没看到"。
+   */
   readonly folded?: readonly string[];
   /**
    * 答案是在**收束窗**内交回的：轮次已到顶，或剩余工作时间已跌进 toolResultReserveMs——
@@ -111,6 +114,11 @@ export interface AgentRunResult {
 const REPEAT_LIMIT = 3;
 /** 重复登记的时效；超时后重新计数，长会话里不会永久拦住同一调用。 */
 const REPEAT_TTL_MS = 60_000;
+/**
+ * TTL 量的是**空闲间隔**而非调用总时长：从上次结果回来，到本次发起之间的等待。
+ * 工具自身跑得久不应把计数清零——那正是慢工具永远不熔断的根因。
+ */
+const REPEAT_IDLE_MS = REPEAT_TTL_MS;
 /** 登记簿条目上限，超出逐出最旧的条目。 */
 const REPEAT_MEMO_CAP = 200;
 
@@ -150,6 +158,7 @@ type RaceOutcome =
 interface CallResult {
   readonly message: Message;
   readonly cancelled: boolean;
+  readonly budget?: boolean;
   readonly events: readonly AgentEvent[];
 }
 
@@ -167,12 +176,13 @@ interface LoopLedger {
 type GoGate = { readonly kind: 'go'; readonly finalizing: boolean; readonly modelSignal?: AbortSignal };
 
 /** 轮首闸门：继续本轮，还是取消/工作窗耗尽即收场。 */
-type TurnGate = { readonly kind: 'out' } | GoGate;
+type TurnGate = { readonly kind: 'out'; readonly budget?: boolean } | GoGate;
 
 export class AgentLoop {
   private readonly llm: LLMProvider;
   private readonly session: Session;
-  private readonly tools: readonly Tool[];
+  /** 公开只读：审计层据此算"本轮工具表"的体积与哈希（promptAudit），不持有可变状态。 */
+  readonly tools: readonly Tool[];
   private readonly defaultMaxTurns: number;
   private readonly modelDefaults: ModelDefaults;
   private readonly freshTurns: number;
@@ -183,8 +193,8 @@ export class AgentLoop {
   private readonly toolResultReserveMs: number;
   private readonly remainingWorkMs: (() => number) | undefined;
   private readonly finalAnswerCall: boolean;
-  /** 重复调用登记簿：调用签名 → 上次结果指纹、连续相同次数、时刻。循环内跨轮复用，故为实例字段。 */
-  private readonly repeats = new Map<string, { fingerprint: string; count: number; at: number }>();
+  /** 重复调用登记簿：调用签名 → 上次结果指纹、连续相同次数、上次结果回来时刻与上次发起时刻。 */
+  private readonly repeats = new Map<string, { fingerprint: string; count: number; finishedAt: number; startedAt: number }>();
 
   constructor(options: AgentLoopOptions) {
     this.llm = options.llm;
@@ -222,7 +232,7 @@ export class AgentLoop {
 
     for (let turn = 1; turn <= maxTurns; turn += 1) {
       const gate = this.beginTurn(signal, turn, maxTurns);
-      if (gate.kind === 'out') {return this.finishCancelled(turn, ledger);}
+      if (gate.kind === 'out') {return this.finishOut(gate.budget === true, turn, ledger);}
       const began = Date.now();
       // 发送前投影：旧工具结果折叠为 stub；id 清单持续覆盖，留下的即末次发送所见。
       const plan = projectForModel(this.session.getHistory(), this.freshTurns, this.toolProjection);
@@ -269,9 +279,10 @@ export class AgentLoop {
 
     for (let turn = 1; turn <= maxTurns; turn += 1) {
       const gate = this.beginTurn(signal, turn, maxTurns);
-      if (gate.kind === 'out') {return this.finishCancelled(turn, ledger);}
+      if (gate.kind === 'out') {return this.finishOut(gate.budget === true, turn, ledger);}
       const began = Date.now();
       let text = '';
+      let emitted = false; // 本轮是否已把增量推给消费者：推过就不能重试，否则屏幕上出现半截+重来一遍
       let finishReason: string | undefined;
       let turnUsage: TokenUsage | undefined;
       const pending = new Map<number, { id: string; name: string; argumentsRaw: string }>();
@@ -284,6 +295,7 @@ export class AgentLoop {
         for await (const chunk of stream) {
           if (chunk.type === 'text-delta') {
             text += chunk.delta;
+            emitted = emitted || chunk.delta.length > 0;
             onText(chunk.delta);
           } else if (chunk.type === 'tool-call-delta') {
             const existing = pending.get(chunk.index);
@@ -298,10 +310,14 @@ export class AgentLoop {
             // 用量在流里就到齐，此处直接进账本（不像 run 那样在轮末再 tally 一次，否则会翻倍）。
             turnUsage = addUsage(turnUsage, chunk.usage);
             ledger.usage = addUsage(ledger.usage, chunk.usage);
-          } else if (chunk.type === 'end') {finishReason = chunk.finishReason;}
+          } else if (chunk.type === 'end' && chunk.finishReason !== undefined) {
+            // 只在带 finishReason 的 end 上赋值：兼容端点可能在 [DONE] 时再发一个空 end，
+            // 若无条件覆盖会把 length 截断等真实结束原因抹成 undefined。
+            finishReason = chunk.finishReason;
+          }
         }
       } catch (error: unknown) {
-        const failed = this.modelFailure(error, gate, turn, maxTurns, signal, ledger);
+        const failed = this.modelFailure(error, gate, turn, maxTurns, signal, ledger, emitted);
         if (failed.kind === 'result') {return failed.result;}
         continue;
       }
@@ -335,7 +351,8 @@ export class AgentLoop {
    * 收束窗的判据只在这里定义一次：轮次到顶，或剩余工作窗只剩预留量。两种情况下本轮起不再向模型提供工具。
    */
   private beginTurn(signal: AbortSignal | undefined, turn: number, maxTurns: number): TurnGate {
-    if (aborted(signal) || (this.remainingWorkMs?.() ?? Infinity) <= 0) {return { kind: 'out' };}
+    if (aborted(signal)) {return { kind: 'out' };}
+    if ((this.remainingWorkMs?.() ?? Infinity) <= 0) {return { kind: 'out', budget: true };}
     const finalizing = this.toolResultReserveMs > 0
       && (turn === maxTurns || (this.remainingWorkMs?.() ?? Infinity) <= this.toolResultReserveMs);
     const modelSignal = this.modelSignal(signal, finalizing);
@@ -348,10 +365,12 @@ export class AgentLoop {
    */
   private modelFailure(
     error: unknown, gate: GoGate, turn: number, maxTurns: number, signal: AbortSignal | undefined, ledger: LoopLedger,
+    emitted = false,
   ): { readonly kind: 'retry' } | { readonly kind: 'result'; readonly result: AgentRunResult } {
     if (aborted(signal)) {return { kind: 'result', result: this.finishCancelled(turn, ledger) };}
     // 非收束窗的那次掐断来自 modelSignal 的工具边界超时：本轮还没产出，重试不重复计费答案。
-    if (!gate.finalizing && aborted(gate.modelSignal) && turn < maxTurns) {return { kind: 'retry' };}
+    // 流式若已把增量推给消费者，重试会在屏幕上拼出"半截 + 重来一遍"，此时宁可如实收场。
+    if (!gate.finalizing && aborted(gate.modelSignal) && turn < maxTurns && !emitted) {return { kind: 'retry' };}
     const reason = error instanceof Error ? error.message : String(error);
     return { kind: 'result', result: this.result('error', '', turn, ledger, reason) };
   }
@@ -365,7 +384,10 @@ export class AgentLoop {
     if (finishReason === 'length' && text.length === 0) {
       throw new Error('Model output truncated by length limit');
     }
-    return { ...this.result('stop', text, turn, ledger), ...(finalizing ? { finalized: true } : {}) };
+    // 结束原因缺席是"不知道"，不是"正常结束"：与 cachedTokens 缺席不填零同一条认识论。
+    // 正文照交（模型确实说完了），但收场原因如实记 unknown，审计不把它算成成功收束。
+    const reason: AgentFinishReason = finishReason === undefined ? 'unknown' : 'stop';
+    return { ...this.result(reason, text, turn, ledger), ...(finalizing ? { finalized: true } : {}) };
   }
 
   /** 本轮工具的回合：执行、入账，返回 undefined 表示继续下一轮，返回值即收场结论。 */
@@ -375,14 +397,19 @@ export class AgentLoop {
   ): Promise<AgentRunResult | undefined> {
     const batch = await this.runToolCalls(toolCalls, turn, gate.finalizing, onEvent, signal);
     ledger.toolCalls += batch.count;
+    // 预算耗尽：runToolCalls 已给剩余调用补好预算回执，配对完整后按 budget 收场——
+    // 不能与用户取消混为一谈（统计与退出码都按这个字段分流）。
+    if (batch.budget) {return this.finishOut(true, turn, ledger);}
     // 外部取消：runToolCalls 已给剩余调用补好回执，配对完整后直接收场——没时间再问一次。
     if (batch.cancelled) {return this.finishCancelled(turn, ledger);}
     // 收束窗内工具一律被拒（finishToolWindow）：模型这轮仍想要工具，但预算已不许。
     // 此时它手里有证据却交不出结论，补一次无工具调用讨回；讨不到才按原样收场。
     if (gate.finalizing) {
       const salvaged = await this.salvageAnswer(turn, ledger, signal);
+      // 收束窗失败是"被迫收场"，不是"用户取消"：借用 cancelled 会让统计把收束失败读成取消。
+      // 独立原因 finalized_failed 把"预算到点 + 收束调用也失败"钉成一个可审计的收场形态。
       return salvaged === undefined
-        ? this.finishCancelled(turn, ledger)
+        ? this.result('finalized_failed', '', turn, ledger, '收束窗内工具被拒；收束调用也未取回答案')
         : this.result('stop', salvaged, turn, ledger, undefined, true);
     }
     return undefined;
@@ -391,12 +418,17 @@ export class AgentLoop {
   /**
    * 轮次耗尽的收场：最后一条助手消息往往是"现在我来整理答案"这类意图句（带着工具调用），
    * 直接交出去等于用半截话冒充结论。补一次无工具调用讨回真答案，讨不到才照旧交出。
+   *
+   * 收束失败时把"讨不回"写进 error：收场原因仍是 max_turns（那是本轮的事实），
+   * 但 error 如实记下收束调用没拿到结果——不把"缺席"读成"正常收场"。
    */
   private async finishExhausted(
     maxTurns: number, text: string, ledger: LoopLedger, signal: AbortSignal | undefined,
   ): Promise<AgentRunResult> {
     const salvaged = await this.salvageAnswer(maxTurns, ledger, signal);
-    return this.result('max_turns', salvaged ?? text, maxTurns, ledger, undefined, salvaged !== undefined);
+    const salvagedOk = salvaged !== undefined;
+    return this.result('max_turns', salvaged ?? text, maxTurns, ledger,
+      salvagedOk ? undefined : '轮次耗尽；收束调用未取回答案（调用失败或仍要求工具）', salvagedOk);
   }
 
   /**
@@ -452,7 +484,7 @@ export class AgentLoop {
     };
   }
 
-  /** Stop a search-phase model request at the tool boundary, not inside the reserved final turn. */  /** Stop a search-phase model request at the tool boundary, not inside the reserved final turn. */
+  /** Stop a search-phase model request at the tool boundary, not inside the reserved final turn. */
   private modelSignal(signal: AbortSignal | undefined, finalizing: boolean): AbortSignal | undefined {
     const remaining = this.remainingWorkMs?.() ?? Infinity;
     if (finalizing || this.toolResultReserveMs <= 0 || !Number.isFinite(remaining)) {return signal;}
@@ -489,12 +521,14 @@ export class AgentLoop {
   ): Promise<CallResult> {
     const start = Date.now();
     const events: AgentEvent[] = [{ type: 'tool-start', turn, name: call.name, args: call.arguments }];
-    const resultEvent = (ok: boolean, bytes: number, error?: string): void => {
-      events.push({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok, bytes, ...(error !== undefined ? { error } : {}) });
+    // chars 是字符数（UTF-16 码元），不是字节：度量名如实反映量的本体。
+    const resultEvent = (ok: boolean, chars: number, error?: string): void => {
+      events.push({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok, chars, ...(error !== undefined ? { error } : {}) });
     };
 
     const remaining = this.remainingWorkMs?.() ?? Infinity;
-    if (aborted(signal) || remaining <= 0) {return this.finishCancelledCall(call, turn);}
+    if (aborted(signal)) {return this.finishCancelledCall(call, turn);}
+    if (remaining <= 0) {return this.finishBudgetCall(call, turn);}
     const toolRemaining = remaining - this.toolResultReserveMs;
     if (toolRemaining <= 0) {return this.finishToolWindow(call, turn);}
     const tool = this.tools.find((candidate) => candidate.name === call.name);
@@ -510,7 +544,7 @@ export class AgentLoop {
     const key = callKey(call.name, call.arguments);
     const memo = this.repeats.get(key);
     const now = Date.now();
-    if (memo !== undefined && now - memo.at <= REPEAT_TTL_MS && memo.count >= REPEAT_LIMIT) {
+    if (memo !== undefined && now - memo.finishedAt <= REPEAT_IDLE_MS && memo.count >= REPEAT_LIMIT) {
       const note = `Tool "${call.name}" 已连续返回相同结果，本次不再执行。请换用不同的参数或方法，或直接用已核实的信息作答。`;
       resultEvent(false, note.length, '重复调用');
       return { message: createToolMessage(call.id, note, true), cancelled: false, events };
@@ -574,24 +608,35 @@ export class AgentLoop {
     // 谎称"未产出结果"会破坏取消文案的如实性，也会让重放与审计失真）；预算撞线由
     // 下一轮轮首的 remainingWorkMs 拦住，既不破配对也不冒充史实。
     const result = outcome.result;
-    this.recordRepeat(key, resultFingerprint(result), now);
+    this.recordRepeat(key, resultFingerprint(result), now, Date.now());
     if (result.ok) {
       resultEvent(true, result.data.length);
-      return { message: createToolMessage(call.id, result.data, false), cancelled: false, events };
+      return {
+        message: createToolMessage(call.id, result.data, false,
+          result.source !== undefined ? { source: result.source } : undefined),
+        cancelled: false, events,
+      };
     }
     const note = `Tool "${call.name}" failed:${result.error}。若反复失败，请改用其他方法或直接告知用户。`;
     resultEvent(false, result.error.length, result.error);
-    return { message: createToolMessage(call.id, note, true), cancelled: false, events };
+    return {
+      message: createToolMessage(call.id, note, true,
+        result.errorKind !== undefined ? { errorKind: result.errorKind } : undefined),
+      cancelled: false, events,
+    };
   }
 
   /** 登记一次结果：相同指纹累加计数，不同指纹重新计数；过期条目重置。 */
-  private recordRepeat(key: string, fingerprint: string, now: number): void {
+  private recordRepeat(key: string, fingerprint: string, startedAt: number, finishedAt: number): void {
     const memo = this.repeats.get(key);
-    const count = memo !== undefined && now - memo.at <= REPEAT_TTL_MS && memo.fingerprint === fingerprint
+    // 空闲间隔超过 TTL 才重置：工具自身耗时（finishedAt - startedAt）不参与判断，
+    // 否则一个跑十分钟的慢工具永远累计不到阈值。
+    const idle = memo === undefined ? Infinity : startedAt - memo.finishedAt;
+    const count = memo !== undefined && idle <= REPEAT_IDLE_MS && memo.fingerprint === fingerprint
       ? memo.count + 1
       : 1;
     this.repeats.delete(key);
-    this.repeats.set(key, { fingerprint, count, at: now });
+    this.repeats.set(key, { fingerprint, count, finishedAt, startedAt });
     while (this.repeats.size > REPEAT_MEMO_CAP) {
       const oldest = this.repeats.keys().next();
       if (oldest.done === true) {break;}
@@ -603,7 +648,7 @@ export class AgentLoop {
     const note = `Tool "${call.name}" 未交回结果：工具工作窗口结束。请立即用已核实的信息作答，不再调用工具；如有未完成项请说明。`;
     return {
       message: createToolMessage(call.id, note, true), cancelled: false,
-      events: [{ type: 'tool-result', turn, name: call.name, ms: 0, ok: false, bytes: note.length, error: '工具窗口结束' }],
+      events: [{ type: 'tool-result', turn, name: call.name, ms: 0, ok: false, chars: note.length, error: '工具窗口结束' }],
     };
   }
 
@@ -612,7 +657,16 @@ export class AgentLoop {
     const note = `Tool "${call.name}" was cancelled by the user; no result was produced.`;
     return {
       message: createToolMessage(call.id, note, true), cancelled: true,
-      events: [{ type: 'tool-start', turn, name: call.name, args: {} }, { type: 'tool-result', turn, name: call.name, ms: 0, ok: false, bytes: note.length, error: '已取消' }],
+      events: [{ type: 'tool-start', turn, name: call.name, args: {} }, { type: 'tool-result', turn, name: call.name, ms: 0, ok: false, chars: note.length, error: '已取消' }],
+    };
+  }
+
+  /** 工作预算耗尽的回执：与用户取消同形配对，但记账口径不同（budget 而非 cancelled）。 */
+  private finishBudgetCall(call: ToolCall, turn: number): CallResult {
+    const note = `Tool "${call.name}" 未执行：本轮工作预算已用尽。请基于已取得的信息作答。`;
+    return {
+      message: createToolMessage(call.id, note, true), cancelled: true, budget: true,
+      events: [{ type: 'tool-start', turn, name: call.name, args: {} }, { type: 'tool-result', turn, name: call.name, ms: 0, ok: false, chars: note.length, error: '工作预算已用尽' }],
     };
   }
 
@@ -629,8 +683,9 @@ export class AgentLoop {
   private async runToolCalls(
     toolCalls: readonly ToolCall[], turn: number, finalizing: boolean,
     onEvent: AgentEventHandler | undefined, signal?: AbortSignal,
-  ): Promise<{ count: number; cancelled: boolean }> {
+  ): Promise<{ count: number; cancelled: boolean; budget: boolean }> {
     const results: CallResult[] = new Array(toolCalls.length);
+    let budgetFlagged = false;
     let i = 0;
     while (i < toolCalls.length) {
       const call = toolCalls[i];
@@ -675,18 +730,26 @@ export class AgentLoop {
     for (let index = 0; index < toolCalls.length; index += 1) {
       const call = toolCalls[index];
       if (call === undefined) {continue;}
-      const result = results[index] ?? (cancelled ? this.finishCancelledCall(call, turn) : undefined);
+      const result = results[index] ?? (cancelled ? (budgetFlagged ? this.finishBudgetCall(call, turn) : this.finishCancelledCall(call, turn)) : undefined);
       if (result === undefined) {continue;}
       for (const event of result.events) {onEvent?.(event);}
       this.session.append(result.message);
       if (result.cancelled) {cancelled = true;}
+      if (result.budget === true) {budgetFlagged = true;}
       count += 1;
     }
-    return { count, cancelled };
+    return { count, cancelled, budget: budgetFlagged };
   }
 
   private finishCancelled(turn: number, ledger: LoopLedger): AgentRunResult {
     return { ...this.result('cancelled', '', turn, ledger), error: '已取消' };
+  }
+
+  /** 轮首停下的两种原因分开记账：用户取消 vs 工作时间预算耗尽。 */
+  private finishOut(budget: boolean, turn: number, ledger: LoopLedger): AgentRunResult {
+    return budget
+      ? { ...this.result('budget', '', turn, ledger), error: '工作预算已用尽' }
+      : this.finishCancelled(turn, ledger);
   }
 
   private toolNames(): string {return this.tools.map((tool) => tool.name).join(', ') || 'none';}
