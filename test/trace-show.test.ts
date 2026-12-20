@@ -6,7 +6,7 @@ import type { TraceRecord } from '../src/trace/recorder.js';
 // vitest 的 stdout 非 TTY：renderMarkdown 按设计透传原始 Markdown——
 // 正好用这点断言排版结构（TTY 上色路径由 `dsh preview` 目检，不进断言集）。
 const records: TraceRecord[] = [
-  { type: 'meta', sessionId: 's', title: 't', at: 'x', origin: 'auto' },
+  { type: 'meta', kind: 'title', sessionId: 's', title: 't', at: 'x', origin: 'auto' },
   {
     type: 'run', sessionId: 's', profileName: 'spider',
     startedAt: new Date().toISOString(), endedAt: new Date().toISOString(),

@@ -10,6 +10,14 @@
 import { readFile, stat } from 'node:fs/promises';
 import { formatBytes } from '../../../utils/format.js';
 
+/** 读文件类工具整读进内存的缺省上限（MB）：file-read / input-read / document-read 共用，避免三份 50 漂移。 */
+export const DEFAULT_MAX_FILE_MB = 50;
+
+/** maxFileMb 选项 → 字节上限；缺省用 DEFAULT_MAX_FILE_MB。MB→字节的换算只此一处。 */
+export function maxFileBytesFromMb(maxFileMb: number | undefined): number {
+  return (maxFileMb ?? DEFAULT_MAX_FILE_MB) * 1024 * 1024;
+}
+
 export async function readCapped(
   path: string,
   maxBytes: number,

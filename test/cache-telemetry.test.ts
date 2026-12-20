@@ -18,7 +18,7 @@ const json = (obj: unknown): Response => new Response(JSON.stringify(obj), {
 
 describe('缓存命中遥测：三家方言的阻塞响应', () => {
   it('OpenAI 风格：prompt_tokens_details.cached_tokens 映射为 cachedTokens', async () => {
-    const p = new OpenAICompatibleProvider({
+    const p = new OpenAICompatibleProvider({ supportsVision: false,
       name: 'openai', apiKey: 'k', model: 'm', baseUrl: 'https://api.openai.com',
       fetchImpl: async () => json({
         choices: [{ message: { content: '答' }, finish_reason: 'stop' }],
@@ -31,7 +31,7 @@ describe('缓存命中遥测：三家方言的阻塞响应', () => {
   });
 
   it('DeepSeek 经典：prompt_cache_hit_tokens 也映射为 cachedTokens', async () => {
-    const p = new OpenAICompatibleProvider({
+    const p = new OpenAICompatibleProvider({ supportsVision: false,
       name: 'deepseek', apiKey: 'k', model: 'm', baseUrl: 'https://api.deepseek.com',
       fetchImpl: async () => json({
         choices: [{ message: { content: '答' }, finish_reason: 'stop' }],
@@ -44,7 +44,7 @@ describe('缓存命中遥测：三家方言的阻塞响应', () => {
   });
 
   it('Anthropic：cache_read_input_tokens 映射为 cachedTokens', async () => {
-    const p = new AnthropicProvider({
+    const p = new AnthropicProvider({ supportsVision: false, cacheControl: false,
       apiKey: 'k', model: 'm', baseUrl: 'https://api.anthropic.com',
       fetchImpl: async () => json({
         content: [{ type: 'text', text: '答' }], stop_reason: 'end_turn',
@@ -56,7 +56,7 @@ describe('缓存命中遥测：三家方言的阻塞响应', () => {
   });
 
   it('Gemini：cachedContentTokenCount 映射为 cachedTokens', async () => {
-    const p = new GeminiProvider({
+    const p = new GeminiProvider({ supportsVision: false,
       apiKey: 'k', model: 'm', baseUrl: 'https://generativelanguage.googleapis.com',
       fetchImpl: async () => json({
         candidates: [{ content: { parts: [{ text: '答' }] }, finishReason: 'STOP' }],
@@ -68,7 +68,7 @@ describe('缓存命中遥测：三家方言的阻塞响应', () => {
   });
 
   it('厂商不报缓存字段时 cachedTokens 缺席，不伪造 0', async () => {
-    const p = new OpenAICompatibleProvider({
+    const p = new OpenAICompatibleProvider({ supportsVision: false,
       name: 'plain', apiKey: 'k', model: 'm', baseUrl: 'https://x.test',
       fetchImpl: async () => json({
         choices: [{ message: { content: '答' }, finish_reason: 'stop' }],
@@ -109,7 +109,7 @@ describe('缓存写入溢价遥测（F2：判断显式断点划不划算）', ()
   const history = [{ id: '1', role: 'user' as const, content: [{ type: 'text' as const, text: 'hi' }], createdAt: 0 }];
 
   it('Anthropic 阻塞响应：cache_creation_input_tokens 映射为 cacheCreationTokens', async () => {
-    const p = new AnthropicProvider({
+    const p = new AnthropicProvider({ supportsVision: false, cacheControl: false,
       apiKey: 'k', model: 'm', baseUrl: 'https://api.anthropic.com',
       fetchImpl: async () => json({
         content: [{ type: 'text', text: '答' }], stop_reason: 'end_turn',
@@ -135,7 +135,7 @@ describe('缓存写入溢价遥测（F2：判断显式断点划不划算）', ()
       'data: {"type":"message_stop"}',
       '',
     ].join('\n');
-    const p = new AnthropicProvider({
+    const p = new AnthropicProvider({ supportsVision: false, cacheControl: false,
       apiKey: 'k', model: 'm', baseUrl: 'https://x.test',
       fetchImpl: async () => new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
     });

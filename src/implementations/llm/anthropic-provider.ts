@@ -26,6 +26,9 @@ const ANTHROPIC_VERSION = '2023-06-01';
 /** Anthropic 强制要求 max_tokens；配置缺席时的兜底值。 */
 const DEFAULT_MAX_TOKENS = 4096;
 
+/** 缺省重试次数：网关抖动在限时评测里等于零分，重试一次多半就好了（与 openai-chat 方言同口径）。 */
+const DEFAULT_MAX_RETRIES = 2;
+
 /** 阻塞响应：content 是异构块数组，按 type 分流。 */
 const messagesResponseSchema = z.object({
   content: z.array(z.object({
@@ -68,13 +71,21 @@ const streamEventSchema = z.object({
   error: z.object({ message: z.string().optional() }).optional(),
 });
 
+/** 线报文里的用量块：四个字段都可缺，缺席即该后端不报这项遥测。 */
+interface AnthropicWireUsage {
+  readonly input_tokens?: number | undefined;
+  readonly output_tokens?: number | undefined;
+  readonly cache_read_input_tokens?: number | undefined;
+  readonly cache_creation_input_tokens?: number | undefined;
+}
+
 interface AnthropicWireBlock {
   readonly type: string;
   readonly text?: string;
   readonly id?: string;
   readonly name?: string;
   readonly input?: unknown;
-  readonly source?: { readonly type: string; readonly url: string };
+  readonly source?: { readonly type: string; readonly url?: string; readonly media_type?: string; readonly data?: string };
   readonly tool_use_id?: string;
   readonly content?: string;
   readonly is_error?: boolean;
@@ -90,15 +101,15 @@ export interface AnthropicProviderOptions {
   readonly apiKey: string;
   readonly model: string;
   readonly baseUrl: string;
-  readonly supportsVision?: boolean;
+  readonly supportsVision: boolean;
   /**
    * 是否在稳定前缀上插入显式提示缓存断点。
    * Anthropic 不像 OpenAI/DeepSeek 那样自动缓存，必须显式打 cache_control 才命中；
    * 断点只落在 system（角色提示+工具声明之前的最稳定块）上，会话内字节不变，
    * 后续每轮复用。收益需以 TokenUsage.cachedTokens 遥测验证（见 config.cacheControl）。
-   * 缺省 false：不改写报文形状，保持既有调用兼容。
+   * 装配层由 config 解析后传入。
    */
-  readonly cacheControl?: boolean;
+  readonly cacheControl: boolean;
   readonly fetchImpl?: typeof fetch;
   readonly maxRetries?: number;
 }
@@ -117,12 +128,14 @@ export class AnthropicProvider implements LLMProvider {
     this.name = options.name ?? 'anthropic';
     this.apiKey = options.apiKey;
     this.model = options.model;
-    // 兼容两种写法：配置填站点根或填到 /v1 皆可，统一剥掉尾斜杠与版本段再拼。
-    this.baseUrl = options.baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '');
-    this.supportsVision = options.supportsVision ?? false;
-    this.cacheControl = options.cacheControl ?? false;
+    // baseUrl 只接受站点根：本方言自行拼 /v1/messages，拒绝带 /v1 的写法。
+    const root = options.baseUrl.replace(/\/+$/, '');
+    if (root.endsWith('/v1')) {throw new Error('anthropic 的 baseUrl 只接受站点根，不要带 /v1');}
+    this.baseUrl = root;
+    this.supportsVision = options.supportsVision;
+    this.cacheControl = options.cacheControl;
     this.doFetch = options.fetchImpl ?? fetch;
-    this.maxRetries = Math.max(0, Math.floor(options.maxRetries ?? 2));
+    this.maxRetries = Math.max(0, Math.floor(options.maxRetries ?? DEFAULT_MAX_RETRIES));
   }
 
   async chat(history: readonly Message[], options: ChatOptions = {}): Promise<ChatResponse> {
@@ -338,6 +351,13 @@ function blocksOf(message: Message, supportsVision: boolean): AnthropicWireBlock
       } else {
         blocks.push({ type: 'text', text: `[图片: ${part.imageUrl.url.slice(0, 200)}]` });
       }
+    } else if (part.type === 'image_data') {
+      // 本地图片产物必须走 base64 源：Anthropic 的 url 源不接受 data: URL。
+      if (supportsVision) {
+        blocks.push({ type: 'image', source: { type: 'base64', media_type: part.mediaType, data: part.data } });
+      } else {
+        blocks.push({ type: 'text', text: `[图片: ${part.mediaType}, ${part.data.length} 字符]` });
+      }
     } else if (part.type === 'tool_result') {
       blocks.push({ type: 'tool_result', tool_use_id: part.toolCallId, content: part.content, is_error: part.isError });
     }
@@ -382,12 +402,7 @@ function fromAnthropicResponse(data: z.infer<typeof messagesResponseSchema>): Ch
   };
 }
 
-function toUsage(usage: {
-  readonly input_tokens?: number | undefined;
-  readonly output_tokens?: number | undefined;
-  readonly cache_read_input_tokens?: number | undefined;
-  readonly cache_creation_input_tokens?: number | undefined;
-}): TokenUsage {
+function toUsage(usage: AnthropicWireUsage): TokenUsage {
   const prompt = usage.input_tokens ?? 0;
   const completion = usage.output_tokens ?? 0;
   return {

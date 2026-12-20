@@ -44,7 +44,7 @@ describe('多模态 wire 序列化（image_url）', () => {
 
   it('supportsVision=false（默认）：降级为文字占位，绝不发数组（文本模型会 400）', async () => {
     const seen: WireBody[] = [];
-    const provider = new OpenAICompatibleProvider({
+    const provider = new OpenAICompatibleProvider({ supportsVision: false,
       name: 'text-only', apiKey: 'k', model: 'chat', baseUrl: 'https://api.test/v1',
       fetchImpl: capturing(seen),
     });

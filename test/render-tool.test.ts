@@ -57,11 +57,11 @@ afterEach(async () => {
 async function localTool(extra: { defaultCookiesFile?: string; proxy?: string } = {}): Promise<{ tool: RenderTool; root: string }> {
   const root = await mkdtemp(join(tmpdir(), 'myharness-render-'));
   created.push(root);
-  return { tool: new RenderTool({ root, allowPrivate: true, robotsDefault: 'ignore', ...extra }), root };
+  return { tool: new RenderTool({ viaProxy: false, root, allowPrivate: true, robotsDefault: 'ignore', ...extra }), root };
 }
 
 describe('RenderTool（web-render）参数与安全（不启浏览器）', () => {
-  const tool = new RenderTool(); // 默认 allowPrivate:false
+  const tool = new RenderTool({ robotsDefault: 'respect', viaProxy: false }); // 默认 allowPrivate:false
 
   it('坏 URL / 非 http(s) 协议 / 私有地址 → 执行前拒绝', async () => {
     await expect(tool.execute({ url: 'not-a-url' }, ctx)).resolves.toMatchObject({ ok: false });

@@ -10,6 +10,7 @@
  * 不变量；登记表的覆盖由 test/fold.test.ts 执法。本文件只实现规则，不复述规则。
  */
 import type { Message, ToolCall } from '../../types/index.js';
+import { createMessage } from '../../implementations/session/index.js';
 
 /** 低于此字符数不折：stub 自带 HEAD_CHARS 字引文。 */
 export const FOLD_MIN_CHARS = 1_500;
@@ -48,6 +49,8 @@ export const RETENTION: Readonly<Record<string, Retention>> = {
   'bulk-fetch':     { level: 'on-disk', hint: '产物已落盘（见调用参数/回报路径）：用 file-info / file-read 检视' },
   'file-write':     { level: 'on-disk', hint: '产物已落盘（见调用参数/回报路径）：用 file-info / file-read 检视' },
   'file-read':    { level: 'on-disk', hint: '源文件在仓库内，可用同名工具重读' },
+  'image-view':   { level: 'on-disk', hint: '图片文件在仓库内，可用同名工具重新看图' },
+  'platform-extract': { level: 'costly', hint: '平台页面元数据未入本地缓存：重发会重请站点（可能遇 502 或登录墙）；关键信息应已记进回答' },
   'input-read':   { level: 'on-disk', hint: '源文件在仓库内，可用同名工具重读' },
   'list-dir':     { level: 'on-disk', hint: '源文件在仓库内，可用同名工具重读' },
   'search-file':  { level: 'on-disk', hint: '源文件在仓库内，可用同名工具重读' },
@@ -79,7 +82,7 @@ export function retentionOf(name: string): Retention {
 }
 
 export interface FoldPlan {
-  /** 发给模型的投影历史（未折叠条目与原数组同引用）。 */
+  /** 折叠产生的新消息（投影用）；未折叠条目与原数组同引用。 */
   readonly messages: readonly Message[];
   /** 本次投影中被折叠的工具调用 id（落 trace run 事件作"模型所见"水位）。 */
   readonly foldedIds: readonly string[];
@@ -120,8 +123,11 @@ export interface ToolProjectionOptions {
  * ——刚回来的工具结果 age=1，freshTurns=1 时保全文，符合"模型正等这份结果"的语义。
  * 有效窗口 = freshTurns × 分级倍率，失败结果再 ×2；lost 级为无穷。
  *
+ * 工具图片附件（metadata.kind='tool-image'，role='user'）与对应 tool 结果同尺折叠：
+ * base64 图片离开新鲜窗口后折成一句回取指引，避免后续每一轮完整重发数百万字符。
+ *
  * 不可变执法点：绝不改动传入数组或其消息，折叠产生新数组、新消息对象；
- * 只动 tool_result 正文，role/toolCallId/结构原样保留（wire 合法性）。
+ * 只动 tool_result 正文与 tool-image 片段，role/toolCallId/结构原样保留（wire 合法性）。
  */
 export function projectForModel(history: readonly Message[], freshTurns: number, options: ToolProjectionOptions = {}): FoldPlan {
   if ((freshTurns <= 0 && options.previewChars === undefined) || history.length === 0) {
@@ -143,6 +149,26 @@ export function projectForModel(history: readonly Message[], freshTurns: number,
   let turn = 0;
   for (const message of history) {
     if (message.role === 'assistant') {turn += 1;}
+    // 工具图片附件：与对应 tool 结果同尺折叠，离开新鲜窗口后只留回取指引。
+    if (message.role === 'user' && message.metadata?.['kind'] === 'tool-image') {
+      const toolCallId = message.metadata['toolCallId'];
+      const hasImage = message.content.some((p) => p.type === 'image_data');
+      const call = typeof toolCallId === 'string' ? calls.get(toolCallId) : undefined;
+      const level = call !== undefined ? retentionOf(call.name).level : 'on-disk';
+      const multiplier = level === 'costly' ? options.costlyMultiplier ?? LEVEL_MULTIPLIER.costly : LEVEL_MULTIPLIER[level];
+      const fold = freshTurns > 0 && level !== 'lost' && hasImage && currentTurn - turn > freshTurns * multiplier;
+      if (fold) {
+        const hint = call !== undefined ? retentionOf(call.name).hint : '图片文件在仓库内，可用 image-view 重新看图';
+        out.push(createMessage({
+          role: 'user', content: `[已折叠] 工具返回的图片附件已查看；${hint}`,
+          metadata: { ...message.metadata, foldedImage: true },
+        }));
+        if (typeof toolCallId === 'string') {foldedIds.push(toolCallId);}
+      } else {
+        out.push(message);
+      }
+      continue;
+    }
     if (message.role !== 'tool' || message.toolCallId === undefined) {
       out.push(message);
       continue;

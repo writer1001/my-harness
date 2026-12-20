@@ -27,6 +27,10 @@ export interface ExpiredSession {
   readonly ageDays: number;
   /** 文件体积。 */
   readonly bytes: number;
+  /** 子会话入列原因标记：值为父会话 id——或因父过期连带入列，或为孤儿（见 orphan）。普通超期项无此字段。 */
+  readonly viaParent?: string | undefined;
+  /** 孤儿标记：父会话已不在册（父被非级联路径删除）；与 viaParent 同时出现。 */
+  readonly orphan?: boolean | undefined;
 }
 export interface StraySidecar {
   /** 侧车声称归属的会话 id。 */
@@ -78,18 +82,45 @@ function isExpired(age: number, keepDays: number): boolean {
 /**
  * 会话侧扫描：过期会话 + 无主侧车。
  * 侧车的"无主"以**在册会话 id**为准，而非"文件是否存在"。
+ * 子会话（origin='sub'）是父会话的审计材料，不独立按龄清理：
+ * 父在则子保留，父会话本身过期才连带子会话过期。
+ * 连带项也进 expired 清单（以 viaParent 标记）——执行侧 removeTrace 本就级联删子，
+ * 预览少列就会与实际删除不符。孤儿（父不在册）同样连带入列（另以 orphan 标记），
+ * 否则孤儿永不过期、永不清理。
  */
 export async function auditTraces(traceDir: string, keepDays: number, now: number): Promise<TraceAudit> {
-  const entries = await listTraces(traceDir);
+  const entries = await listTraces(traceDir, { includeSub: true });
+  const expiredIds = new Set<string>();
   const expired: ExpiredSession[] = [];
   for (const entry of entries) {
     const info = await stat(entry.filePath).catch(() => undefined);
     if (info === undefined) {continue;}
     const age = ageDays(info.mtimeMs, now);
-    if (isExpired(age, keepDays)) {expired.push({ id: entry.sessionId, title: entry.title, filePath: entry.filePath, ageDays: age, bytes: info.size });}
+    if (isExpired(age, keepDays)) {expiredIds.add(entry.sessionId);}
+  }
+  // 父会话在册判定：父不在册即孤儿（父被非级联路径删除，如手动 rm）。
+  const live = new Set(entries.map((e) => e.sessionId));
+  for (const entry of entries) {
+    const info = await stat(entry.filePath).catch(() => undefined);
+    if (info === undefined) {continue;}
+    const age = ageDays(info.mtimeMs, now);
+    if (entry.parentSession !== undefined) {
+      // 父在则子保留：子 trace 停在创建时刻，独立按龄判会在父仍活跃时被单独清掉，审计价值就丢了。
+      // 父过期则子连带过期，且必须入列：执行侧 removeTrace 级联删子，少列会造成预览与执行不符。
+      // 孤儿同样连带入列：父已不在，子的审计价值已失；若按自身年龄判，
+      // 孤儿将永不过期，与 removeTrace"父删则子删"的级联语义不符。
+      if (expiredIds.has(entry.parentSession)) {
+        expired.push({ id: entry.sessionId, title: entry.title, filePath: entry.filePath, ageDays: age, bytes: info.size, viaParent: entry.parentSession });
+      } else if (!live.has(entry.parentSession)) {
+        expired.push({ id: entry.sessionId, title: entry.title, filePath: entry.filePath, ageDays: age, bytes: info.size, viaParent: entry.parentSession, orphan: true });
+      }
+      continue;
+    }
+    if (expiredIds.has(entry.sessionId)) {
+      expired.push({ id: entry.sessionId, title: entry.title, filePath: entry.filePath, ageDays: age, bytes: info.size });
+    }
   }
 
-  const live = new Set(entries.map((e) => e.sessionId));
   const straySidecars: StraySidecar[] = [];
   let names: string[] = [];
   try {names = await readdir(join(traceDir, 'todo'));} catch {/* 无 todo 目录 = 无残留可言 */}

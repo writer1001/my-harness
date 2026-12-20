@@ -19,6 +19,58 @@ import type {
   ProfileView, SessionSummary, Timeline, TimelineItem, ToolPill,
 } from './api.js';
 
+/** 布局选项：宽体页用于表格与查看器。 */
+interface LayoutOptions {
+  readonly wide?: boolean;
+}
+
+/** 分页条的输入：当前页、总页数、总条数。 */
+interface PagerView {
+  readonly page: number;
+  readonly pages: number;
+  readonly total: number;
+}
+
+/** 产物页的筛选条件。 */
+interface FilesFilter {
+  readonly q: string;
+  readonly job: string;
+  readonly kind: string;
+}
+
+/** 缓存页的筛选条件。 */
+interface CacheFilter {
+  readonly q: string;
+  readonly since: string;
+}
+
+/** 缓存配额：条目与字节上限，用于展示占用率。 */
+interface CacheQuota {
+  readonly maxEntries: number;
+  readonly maxBytes: number;
+}
+
+/** 缓存详情页的条目视图。 */
+interface CacheEntryView {
+  readonly body: string;
+  readonly label: string;
+  readonly storedAt: number;
+  readonly expiresAt: number;
+}
+
+/** 清理确认页的执行结果（刚执行过时才有）。 */
+interface GovernanceExecuted {
+  readonly scope: string;
+  readonly removed: number;
+}
+
+/** 文件查看器的正文载荷：markdown 渲染结果或纯文本。 */
+interface FileViewBody {
+  readonly kind: 'md' | 'text';
+  readonly html?: string;
+  readonly text?: string;
+}
+
 function fmtTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) {return iso;}
@@ -50,7 +102,7 @@ const CSP = [
   "form-action 'self'", "base-uri 'none'", "object-src 'none'",
 ].join('; ');
 
-export function layout(title: string, active: string, body: string, opts: { wide?: boolean } = {}): string {
+export function layout(title: string, active: string, body: string, opts: LayoutOptions = {}): string {
   const nav = NAV.map(([key, label, href]) =>
     `<a class="${key === active ? 'on' : ''}" href="${href}">${label}</a>`).join('');
   return `<!doctype html><html lang="zh"><head><meta charset="utf-8">
@@ -249,7 +301,7 @@ function filterForm(q: string, selects: Array<[name: string, label: string, opti
 <input type="search" name="q" placeholder="${esc(placeholder)}" value="${esc(q)}"><button>筛选</button></form>`;
 }
 
-function pager(view: { page: number; pages: number; total: number }, link: (p: number) => string): string {
+function pager(view: PagerView, link: (p: number) => string): string {
   if (view.pages <= 1) {return `<p class="mut small">共 ${view.total} 条。</p>`;}
   const btn = (p: number, text: string, disabled = false): string =>
     disabled ? `<span class="mut">‹${text}›</span>` : `<a href="${link(p)}">${text}</a>`;
@@ -415,7 +467,7 @@ ${hit !== undefined ? `<span>${esc(hit)}</span>` : ''}${written !== undefined ? 
       return `<div class="msg bot">${item.html !== undefined ? `<div class="md">${item.html}</div>` : ''}${pills}</div>`;
     }
     case 'compact':
-      return `<hr class="compact"><details class="box"><summary>上下文压缩 · 保留最近 ${item.keepRecent} 条</summary><div>${esc(item.summary)}</div></details>`;
+      return `<hr class="compact"><details class="box"><summary>上下文压缩 · 锚点 ${esc(item.startMessageId.slice(0, 8))}…</summary><div>${esc(item.summary)}</div></details>`;
     case 'fold-note':
       return `<div class="pill"><div class="pillhead"><b>${esc(item.label)}</b><span class="pbytes">${formatCount(item.chars)}</span></div>
 <div class="pillbody open-note"><pre class="ph">孤儿结果，片段：${esc(item.text)}…</pre></div></div>`;
@@ -442,7 +494,7 @@ function renderPill(sid: string, p: ToolPill): string {
 // —— 产物 / 缓存 / 素材 / todo ——
 
 export function filesPage(
-  view: Paged<FileRow>, f: { q: string; job: string; kind: string }, link: (p: number) => string,
+  view: Paged<FileRow>, f: FilesFilter, link: (p: number) => string,
 ): string {
   const facets = view.facets ?? {};
   const bar = filterForm(f.q, [
@@ -485,8 +537,8 @@ function sourceLink(url: string): string {
 }
 
 export function cachePage(
-  view: Paged<CacheRow>, dir: string, f: { q: string; since: string }, link: (p: number) => string,
-  quota?: { maxEntries: number; maxBytes: number },
+  view: Paged<CacheRow>, dir: string, f: CacheFilter, link: (p: number) => string,
+  quota?: CacheQuota,
 ): string {
   const trs = view.rows.map((r) => `<tr><td data-label="标签"><a href="/cache/k/${encodeURIComponent(r.key)}">${esc(r.label)}</a></td>
 <td class="num mut" data-label="体量">${formatBytes(r.bytes)}</td>
@@ -510,7 +562,7 @@ ${filterForm(f.q, [['since', '写入时间', [['1h', '1 小时内'], ['6h', '6 �
 <div class="scrollx"><table><thead><tr><th>标签（URL/查询）</th><th class="num">体量</th><th>新鲜度</th><th>写入</th><th>过期</th><th></th></tr></thead><tbody>${trs || '<tr><td colspan="6" class="mut">无匹配条目</td></tr>'}</tbody></table></div>${pager(view, link)}${SCRIPT}`);
 }
 
-export function cacheEntryPage(key: string, entry: { body: string; label: string; storedAt: number; expiresAt: number }): string {
+export function cacheEntryPage(key: string, entry: CacheEntryView): string {
   return layout('缓存条目', 'cache', `<h1 class="mut" style="font-size:15px">${esc(entry.label)}</h1>
 <p class="mut small">key <span class="mono">${esc(key)}</span> · ${formatBytes(Buffer.byteLength(entry.body, 'utf8'))} · 写入 ${fmtTime(new Date(entry.storedAt).toISOString())} · 过期 ${fmtTime(new Date(entry.expiresAt).toISOString())}
 · <a href="${esc(safeHref(entry.label.startsWith('search:') ? '#' : entry.label) ?? '#')}">打开原网页</a>
@@ -651,11 +703,11 @@ export function helpPage(): string {
 }
 
 export function governancePage(
-  preview: GovernancePreview, keepDays: number, executed?: { scope: string; removed: number },
+  preview: GovernancePreview, keepDays: number, executed?: GovernanceExecuted,
 ): string {
   const q = (n: number): string => String(n);
   const expired = preview.expired.map((e) => `<tr><td data-label="会话"><a href="/s/${encodeURIComponent(e.id)}">${esc(e.title)}</a></td>
-<td class="num" data-label="闲置">${e.ageDays} 天</td><td class="num mut" data-label="体量">${formatBytes(e.bytes)}</td></tr>`).join('');
+<td class="num" data-label="闲置">${e.viaParent !== undefined ? (e.orphan === true ? '父不在册' : '随父连带') : `${e.ageDays} 天`}</td><td class="num mut" data-label="体量">${formatBytes(e.bytes)}</td></tr>`).join('');
   const sidecars = preview.straySidecars.map((e) => `<tr><td class="mono small" data-label="路径">${esc(e.path)}</td>
 <td class="num" data-label="闲置">${e.ageDays} 天</td><td class="num mut" data-label="体量">${formatBytes(e.bytes)}</td></tr>`).join('');
   const unlisted = preview.unlisted.map((e) => `<tr><td class="mono small" data-label="路径">${esc(e.path)}</td>
@@ -685,7 +737,7 @@ ${unlisted === '' ? empty('没有未入账文件。') : `<div class="scrollx"><t
 }
 
 /** 文件查看页：按类型交给浏览器，文本/MD/docx 内联。查看类宽体。 */
-export function fileViewPage(path: string, viewer: FileRow['viewer'], body?: { kind: 'md' | 'text'; html?: string; text?: string }): string {
+export function fileViewPage(path: string, viewer: FileRow['viewer'], body?: FileViewBody): string {
   const head = `<h1 class="mut" style="font-size:15px">${esc(path)}</h1><p class="mut small"><a href="/files">← 产物</a> · <a href="/api/file?p=${encodeURIComponent(path)}" download>下载原件</a></p>`;
   const src = `/api/file?p=${encodeURIComponent(path)}`;
   const media = {

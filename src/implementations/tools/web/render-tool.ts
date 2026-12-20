@@ -21,7 +21,6 @@ import type { Browser, Frame, Page } from 'playwright';
 import { z } from 'zod';
 import type { JSONSchema, RobotsPolicyMode, Tool, ToolContext, ToolResult } from '../../../types/index.js';
 import { isPrivateTarget } from '../support/private-ip.js';
-import { proxyActiveFromEnv } from '../../../utils/net-error.js';
 import {
   BLOCKED_FOR_SHOT, BLOCKED_FOR_TEXT, browserContextOptions, browserLaunchOptions, decideRoute, proxyHasCredentials,
 } from '../support/browser-launch.js';
@@ -66,10 +65,10 @@ export type RenderToolArgs = z.infer<typeof renderParameters>;
 export interface RenderToolOptions {
   readonly root?: string;        // 截图/cookies 落盘根，默认项目根
   readonly allowPrivate?: boolean; // 放行私有地址（仅测试本地服务器/内网演示用）
-  readonly robotsDefault?: RobotsPolicyMode; // 礼貌策略（装配层注入），默认 respect
+  readonly robotsDefault: RobotsPolicyMode; // 礼貌策略（装配层由 config crawl.robots 注入）
   readonly defaultCookiesFile?: string;      // config crawl.cookiesPath：参数缺省时的登录态文件
   readonly proxy?: string;                   // config network.proxy：Chromium 在 Linux 上会读代理环境变量，但绕开启动器直接跑产物时读不到，所以仍显式递；带凭据时 browser-launch 改直连（Chromium 不支持代理认证）
-  readonly viaProxy?: boolean;               // 缺省由 proxy/环境推导：为真时 SSRF 只按字面量判（见 private-ip）
+  readonly viaProxy: boolean;               // 装配层按代理解析注入：为真时 SSRF 只按字面量判（见 private-ip）
 }
 
 /**
@@ -98,13 +97,13 @@ export class RenderTool implements Tool {
   /** hostname → 是否私有 的跨调用缓存：route 拦截逐请求触发，每次都 DNS 解析太慢。 */
   private readonly privateCache = new Map<string, Promise<boolean>>();
 
-  constructor(options: RenderToolOptions = {}) {
+  constructor(options: RenderToolOptions) {
     this.root = resolve(options.root ?? projectRoot());
     this.allowPrivate = options.allowPrivate ?? false;
-    this.robotsDefault = options.robotsDefault ?? 'respect';
+    this.robotsDefault = options.robotsDefault;
     this.defaultCookiesFile = options.defaultCookiesFile;
     this.proxy = options.proxy;
-    this.viaProxy = options.viaProxy ?? (options.proxy !== undefined || proxyActiveFromEnv());
+    this.viaProxy = options.viaProxy;
     this.robots = new RobotsCache({ allowPrivate: this.allowPrivate, viaProxy: this.viaProxy });
   }
 
@@ -251,13 +250,17 @@ export class RenderTool implements Tool {
           ...(job !== undefined ? { job: sanitizeJob(job) } : {}),
           session: context.sessionId,
         });
-        return { ok: true, data: `${header}\n已整页截图 → ${rel}` };
+        return { ok: true, data: `${header}\n已整页截图 → ${rel}（若需读图中文字或榜单，用 image-view 打开 ${rel}）` };
       }
 
       const html = await scope.content();
       const body = mode === 'text' ? extractReadableText(html) : html;
+      // 可读性正文在脚本生成的列表页上常被洗成页脚；给出换通道指引，别让模型在默认模式反复抓。
+      const shortText = mode === 'text' && body.trim().length < 200
+        ? '\n（可读性正文很短：列表可能由脚本生成而被洗掉，请改用 mode=html 看 DOM，或 mode=screenshot 截图后用 image-view 看图）'
+        : '';
       const truncated = truncateText(body, max_chars);
-      return { ok: true, data: `${header}${selectorNote}\n---\n${truncated}` };
+      return { ok: true, data: `${header}${selectorNote}${shortText}\n---\n${truncated}` };
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : String(error);
       if (reason.includes("Executable doesn't exist")) {

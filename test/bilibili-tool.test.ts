@@ -21,7 +21,7 @@ function toolReturning(result: FetchResult, captured?: { url?: string }[]): Bili
     },
     async close() {},
   };
-  return new BilibiliTool({ fetcher });
+  return new BilibiliTool({ fetcher, viaProxy: false });
 }
 
 const VIEW = JSON.stringify({

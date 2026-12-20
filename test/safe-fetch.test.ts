@@ -27,21 +27,21 @@ function stubFetch(steps: Array<{ status: number; location?: string; setCookies?
 describe('safeFetch（SSRF 逐跳校验）', () => {
   it('普通 200 直接透传', async () => {
     const { impl, seen } = stubFetch([{ status: 200 }]);
-    const res = await safeFetch('http://8.8.8.8/page', { method: 'GET' }, { fetchImpl: impl });
+    const res = await safeFetch('http://8.8.8.8/page', { method: 'GET' }, { viaProxy: false, fetchImpl: impl });
     expect(res.status).toBe(200);
     expect(seen).toEqual(['http://8.8.8.8/page']);
   });
 
   it('跟随到公网地址的重定向', async () => {
     const { impl, seen } = stubFetch([{ status: 302, location: 'http://8.8.8.8/final' }, { status: 200 }]);
-    const res = await safeFetch('http://8.8.8.8/start', { method: 'GET' }, { fetchImpl: impl });
+    const res = await safeFetch('http://8.8.8.8/start', { method: 'GET' }, { viaProxy: false, fetchImpl: impl });
     expect(res.status).toBe(200);
     expect(seen).toEqual(['http://8.8.8.8/start', 'http://8.8.8.8/final']);
   });
 
   it('重定向指向内网 → 拒绝，且该跳根本不发请求', async () => {
     const { impl, seen } = stubFetch([{ status: 302, location: 'http://127.0.0.1/secret' }]);
-    await expect(safeFetch('http://8.8.8.8/start', { method: 'GET' }, { fetchImpl: impl }))
+    await expect(safeFetch('http://8.8.8.8/start', { method: 'GET' }, { viaProxy: false, fetchImpl: impl }))
       .rejects.toThrow(FetchPolicyError);
     expect(seen).toEqual(['http://8.8.8.8/start']);
   });
@@ -49,19 +49,19 @@ describe('safeFetch（SSRF 逐跳校验）', () => {
   it('重定向链超过上限 → 拒绝', async () => {
     const steps = Array.from({ length: 10 }, () => ({ status: 302, location: 'http://8.8.8.8/loop' }));
     const { impl } = stubFetch(steps);
-    await expect(safeFetch('http://8.8.8.8/start', { method: 'GET' }, { fetchImpl: impl, maxRedirects: 3 }))
+    await expect(safeFetch('http://8.8.8.8/start', { method: 'GET' }, { viaProxy: false, fetchImpl: impl, maxRedirects: 3 }))
       .rejects.toThrow('redirect chain exceeds 3 hops');
   });
 
   it('拒绝非 http(s) 协议', async () => {
     const { impl } = stubFetch([{ status: 200 }]);
-    await expect(safeFetch('file:///etc/passwd', { method: 'GET' }, { fetchImpl: impl }))
+    await expect(safeFetch('file:///etc/passwd', { method: 'GET' }, { viaProxy: false, fetchImpl: impl }))
       .rejects.toThrow('unsupported protocol');
   });
 
   it('相对/坏 URL → 拒绝', async () => {
     const { impl } = stubFetch([{ status: 200 }]);
-    await expect(safeFetch('not-a-url', { method: 'GET' }, { fetchImpl: impl }))
+    await expect(safeFetch('not-a-url', { method: 'GET' }, { viaProxy: false, fetchImpl: impl }))
       .rejects.toThrow('absolute URL');
   });
 });
@@ -72,8 +72,8 @@ describe('safeFetch 的逐跳会话头', () => {
       { status: 302, location: 'http://m.weibo.cn/api/x', setCookies: ['WEIBOCN_FROM=1234; Domain=weibo.cn; Path=/; Max-Age=3600'] },
       { status: 200 },
     ]);
-    const session = new SiteSession();
-    await safeFetch('http://m.weibo.cn/', { method: 'GET' }, { fetchImpl: impl, session });
+    const session = new SiteSession({ enabled: true });
+    await safeFetch('http://m.weibo.cn/', { method: 'GET' }, { viaProxy: false, fetchImpl: impl, session });
     expect(headers[0]?.['Cookie']).toBeUndefined();       // 首跳无前序状态
     expect(headers[1]?.['Cookie']).toBe('WEIBOCN_FROM=1234');
   });
@@ -83,8 +83,8 @@ describe('safeFetch 的逐跳会话头', () => {
       { status: 302, location: 'http://other.test/page', setCookies: ['secret-token=abc; Domain=weibo.cn; Path=/'] },
       { status: 200 },
     ]);
-    const session = new SiteSession();
-    await safeFetch('http://m.weibo.cn/', { method: 'GET' }, { fetchImpl: impl, session });
+    const session = new SiteSession({ enabled: true });
+    await safeFetch('http://m.weibo.cn/', { method: 'GET' }, { viaProxy: false, fetchImpl: impl, session });
     expect(headers[1]?.['Cookie']).toBeUndefined();
   });
 
@@ -94,10 +94,10 @@ describe('safeFetch 的逐跳会话头', () => {
       { status: 200, url: 'http://x.test/b' },
       { status: 200, url: 'http://x.test/b' },
     ]);
-    const session = new SiteSession();
-    await safeFetch('http://x.test/a', { method: 'GET' }, { fetchImpl: impl, session });
-    await safeFetch('http://x.test/b', { method: 'GET' }, { fetchImpl: impl, session });
-    await safeFetch('http://x.test/b', { method: 'GET' }, { fetchImpl: impl, session });
+    const session = new SiteSession({ enabled: true });
+    await safeFetch('http://x.test/a', { method: 'GET' }, { viaProxy: false, fetchImpl: impl, session });
+    await safeFetch('http://x.test/b', { method: 'GET' }, { viaProxy: false, fetchImpl: impl, session });
+    await safeFetch('http://x.test/b', { method: 'GET' }, { viaProxy: false, fetchImpl: impl, session });
     expect(headers[0]?.Referer).toBeUndefined();
     expect(headers[1]?.Referer).toBe('http://x.test/a');
     expect(headers[2]?.Referer).toBeUndefined();  // 与上一跳同页：不 refer 自己
@@ -109,7 +109,7 @@ describe('safeFetch 的逐跳会话头', () => {
       { status: 200 },
     ]);
     const session = new SiteSession({ enabled: false });
-    await safeFetch('http://m.weibo.cn/', { method: 'GET' }, { fetchImpl: impl, session });
+    await safeFetch('http://m.weibo.cn/', { method: 'GET' }, { viaProxy: false, fetchImpl: impl, session });
     expect(headers[1]?.['Cookie']).toBeUndefined();
     expect(headers[1]?.Referer).toBeUndefined();
   });
@@ -119,9 +119,9 @@ describe('safeFetch 的逐跳会话头', () => {
       { status: 200, setCookies: ['site-issued=1; Path=/'] },
       { status: 200 },
     ]);
-    const session = new SiteSession();
-    await safeFetch('http://x.test/a', { method: 'GET' }, { fetchImpl: impl, session });   // 先让 jar 有货
-    await safeFetch('http://x.test/b', { method: 'GET', headers: { Cookie: 'model-guess=9' } }, { fetchImpl: impl, session });
+    const session = new SiteSession({ enabled: true });
+    await safeFetch('http://x.test/a', { method: 'GET' }, { viaProxy: false, fetchImpl: impl, session });   // 先让 jar 有货
+    await safeFetch('http://x.test/b', { method: 'GET', headers: { Cookie: 'model-guess=9' } }, { viaProxy: false, fetchImpl: impl, session });
     expect(headers[1]?.['Cookie']).toBe('site-issued=1');
   });
 });

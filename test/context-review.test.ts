@@ -57,7 +57,7 @@ describe('reviewContext（离线上下文体检）', () => {
   it('用量合并含压缩摘要调用；命中率按 cachedTokens / promptTokens', () => {
     const records: readonly TraceRecord[] = [
       run([textMsg('user', 'q')], { usage: usage(100, 20, 80) }),
-      { type: 'compact', summary: '摘要', keepRecent: 2, usage: usage(50, 10, 40) },
+      { type: 'compact', summary: '摘要', startMessageId: 'anchor-1', summaryMessageId: 'summary-1', usage: usage(50, 10, 40) },
       run([textMsg('assistant', 'a')], { usage: usage(50, 10) }),
     ];
     const review = reviewContext(records);
@@ -67,10 +67,23 @@ describe('reviewContext（离线上下文体检）', () => {
     expect(row(review, '前缀缓存')).toBe('缓存命中 60% (120)');
   });
 
+  it('内联图片的 base64 计入体积与最大消息，审计看得见最大成本项', () => {
+    const data = 'A'.repeat(1000);
+    const records: readonly TraceRecord[] = [
+      run([{
+        ...textMsg('user', '看图'),
+        content: [{ type: 'text', text: '看图' }, { type: 'image_data', mediaType: 'image/png', data }],
+      }]),
+    ];
+    const review = reviewContext(records);
+    expect(review.chars).toBe(2 + 1000);
+    expect(review.largestMessageChars).toBe(1002);
+  });
+
   it('折叠水位是各 run 末次投影之和；压缩正文不重复计入 chars', () => {
     const records: readonly TraceRecord[] = [
       run([textMsg('user', 'abcd')], { folded: ['a', 'b'] }),
-      { type: 'compact', summary: '很长很长的摘要正文', keepRecent: 1 },
+      { type: 'compact', summary: '很长很长的摘要正文', startMessageId: 'anchor-1', summaryMessageId: 'summary-1' },
       run([textMsg('user', 'ef')], { folded: ['c'] }),
     ];
     const review = reviewContext(records);

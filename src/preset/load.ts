@@ -9,6 +9,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { ContextConfig, Tool } from '../types/index.js';
 import { presetConfigSchema } from './schema.js';
+import type { ToolProjectionOptions } from '../core/agent-loop/fold.js';
 import type { ToolRegistry } from './registry.js';
 import { parseJsonc } from '../utils/jsonc.js';
 import { projectRoot } from '../utils/project-root.js';
@@ -28,11 +29,11 @@ export interface LoadedPreset {
   readonly topP?: number;
   readonly maxTokens?: number;
   readonly toolFreshTurns?: number;
-  readonly toolProjection?: { readonly costlyMultiplier?: number; readonly previewChars?: Readonly<Record<string, number>> };
+  readonly toolProjection?: ToolProjectionOptions;
   readonly context?: ContextConfig;
 }
 
-const DEFAULT_PRESET_DIR = 'profiles';
+export const DEFAULT_PRESET_DIR = 'profiles';
 
 /**
  * 缺省角色目录锚项目根而不是 cwd：bench 每题在临时目录启动也要认得仓库里的角色库。

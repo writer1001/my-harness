@@ -19,13 +19,20 @@ import { basename, dirname, extname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import type { JSONSchema, Tool, ToolContext, ToolResult } from '../../../types/index.js';
 import { isPrivateTarget } from '../support/private-ip.js';
-import { proxyActiveFromEnv } from '../../../utils/net-error.js';
+import { aborted } from '../../../utils/abort.js';
 import { resolveWithin } from '../support/path-safety.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { projectRoot } from '../../../utils/project-root.js';
 import { appendManifest } from '../support/manifest.js';
 import { planMediaDir, sanitizeJob } from '../support/output-layout.js';
 import { parseToolArgs } from '../support/tool-args.js';
+
+/** 外部下载器的缺省路径：走 PATH 解析，binaryPath 可覆盖。 */
+const DEFAULT_BINARY = 'yt-dlp';
+/** 单次下载的缺省总时限（毫秒）：HLS 分片流可能很长，比直链下载宽。 */
+const DEFAULT_RUN_TIMEOUT_MS = 900_000;
+/** 落盘看门狗的缺省盘点间隔（毫秒）。 */
+const DEFAULT_GUARD_POLL_MS = 2_000;
 
 /** yt-dlp --cookies-from-browser 的合法目标；白名单外一律拒，堵住"拿任意本地资源"的探索面。 */
 const COOKIES_BROWSERS = ['chrome', 'edge', 'firefox', 'brave', 'opera', 'safari', 'vivaldi'] as const;
@@ -80,7 +87,7 @@ export interface MediaDownloadToolOptions {
   readonly root?: string;
   readonly cookiesFile?: string;  // 缺省 cookies（相对项目根，config crawl.cookiesPath）；与 web-render 同源
   readonly proxy?: string;        // 出站代理（config network.proxy）：外部进程自带网络栈，显式传 --proxy 而不依赖环境继承
-  readonly viaProxy?: boolean;   // 缺省由 proxy/环境推导：为真时 SSRF 只按字面量判（见 private-ip）
+  readonly viaProxy: boolean;     // 装配层按代理解析注入：为真时 SSRF 只按字面量判（见 private-ip）
   readonly timeoutMs?: number;    // 单次下载总时限，默认 15 分钟
   readonly guardPollMs?: number;  // 看门狗盘点间隔，默认 2000
   readonly runner?: YtDlpRunner;
@@ -106,19 +113,19 @@ export class MediaDownloadTool implements Tool {
   private readonly run: YtDlpRunner;
   private readonly guardPollMs: number;
 
-  constructor(options: MediaDownloadToolOptions = {}) {
-    this.binary = options.binaryPath ?? 'yt-dlp';
+  constructor(options: MediaDownloadToolOptions) {
+    this.binary = options.binaryPath ?? DEFAULT_BINARY;
     this.root = resolve(options.root ?? projectRoot());
     // 可显式覆盖（测试）；否则每次调用按 job/audio_only 现算目录，不在实例里缓存任务态。
     this.fixedDir = options.outputDir !== undefined ? resolve(options.outputDir) : undefined;
     this.cookiesFile = options.cookiesFile;
     this.proxy = options.proxy;
-    this.viaProxy = options.viaProxy ?? (options.proxy !== undefined || proxyActiveFromEnv());
+    this.viaProxy = options.viaProxy;
     // 两层截止分工：runTimeoutMs 杀外部进程（自报 timedOut 带文案），Tool.timeoutMs 再加
     // 余量——让内部强杀先到期，编排层 race 只兜"进程杀不动"的极端情况。
-    this.runTimeoutMs = options.timeoutMs ?? 900_000;
+    this.runTimeoutMs = options.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
     this.timeoutMs = this.runTimeoutMs + 120_000;
-    this.guardPollMs = options.guardPollMs ?? 2_000;
+    this.guardPollMs = options.guardPollMs ?? DEFAULT_GUARD_POLL_MS;
     this.run = options.runner ?? ((binary, args, timeoutMs, guard, signal) =>
       spawnYtDlp(binary, args, timeoutMs, guard, this.guardPollMs, signal));
   }
@@ -318,13 +325,11 @@ export function spawnYtDlp(
       let stderr = '';
       let timedOut = false;
       let sizeExceeded = false;
-      let aborted = false;
+      let wasAborted = false;
 
-      const onAbort = (): void => { aborted = true; child.kill('SIGKILL'); };
+      const onAbort = (): void => { wasAborted = true; child.kill('SIGKILL'); };
       if (signal !== undefined) {
-        // 就地读而非 utils/abort 的 aborted()：本作用域里那个同名布尔量把助手遮蔽了；
-        // 且此处是首次读取不是 await 后的陈旧读点，不存在收窄陷阱。
-        if (signal.aborted) {onAbort();} else {signal.addEventListener('abort', onAbort, { once: true });}
+        if (aborted(signal)) {onAbort();} else {signal.addEventListener('abort', onAbort, { once: true });}
       }
 
       const timer = setTimeout(() => {
@@ -355,7 +360,7 @@ export function spawnYtDlp(
       child.on('close', () => {
         stopWatcher();
         void (async () => {
-          if ((sizeExceeded || aborted) && guard !== undefined) {
+          if ((sizeExceeded || wasAborted) && guard !== undefined) {
             // 只清半成品（.part/.ytdl）；完整成品不属该后缀，不会误删。
             try {
               const names = await readdir(guard.dir);
@@ -364,7 +369,7 @@ export function spawnYtDlp(
                 .map((name) => rm(join(guard.dir, name), { force: true })));
             } catch {/* 清理失败不阻断报错回喂 */}
           }
-          resolvePromise({ exitCode: child.exitCode, stdout, stderr, timedOut, sizeExceeded, ...(aborted ? { aborted } : {}) });
+          resolvePromise({ exitCode: child.exitCode, stdout, stderr, timedOut, sizeExceeded, ...(wasAborted ? { aborted: wasAborted } : {}) });
         })();
       });
     }),

@@ -47,14 +47,19 @@ const MAX_COOKIES = 256;
 /** 轨迹闲置超此值即淘汰：长时间不碰的站，它的"上一跳"已无拟人意义。 */
 const TRAIL_TTL_MS = 30 * 60_000;
 
+/** SiteSession 的构造契约：enabled 由装配层按 crawl.session 传入。 */
+export interface SiteSessionOptions {
+  readonly enabled: boolean;
+}
+
 export class SiteSession {
   private cookies: CookieRecord[] = [];
   private readonly trails = new Map<string, HostTrail>();
   /** 关闭后本模块退化成"什么都不加"：装配层由 crawl.session 决定。 */
   readonly enabled: boolean;
 
-  constructor(options: { enabled?: boolean } = {}) {
-    this.enabled = options.enabled ?? true;
+  constructor(options: SiteSessionOptions) {
+    this.enabled = options.enabled;
   }
 
   /**

@@ -41,8 +41,8 @@ const HEAD_BYTES = 4096;
 
 export interface MemoryStoreOptions {
   readonly root: string;
-  /** 相对项目根的记忆目录（默认 memory）。 */
-  readonly dir?: string;
+  /** 相对项目根的记忆目录（装配层由 config memory.dir 注入）。 */
+  readonly dir: string;
 }
 
 export class MemoryStore {
@@ -51,7 +51,7 @@ export class MemoryStore {
 
   constructor(options: MemoryStoreOptions) {
     this.root = resolve(options.root);
-    this.dir = options.dir ?? 'memory';
+    this.dir = options.dir;
   }
 
   /** 记忆目录的绝对路径。 */
@@ -108,7 +108,9 @@ export class MemoryStore {
     let omitted = 0;
 
     for (const entry of entries) {
-      const row = `- ${entry.title}｜何时看：${entry.when || '（未标注）'}｜${entry.file}`;
+      const title = sanitizeIndexField(entry.title, 120);
+      const when = sanitizeIndexField(entry.when, 160);
+      const row = `- ${title}｜何时看：${when || '（未标注）'}｜${entry.file}`;
       if (used + row.length + 1 > maxChars) {omitted += 1; continue;}
       used += row.length + 1;
       lines.push(row);
@@ -167,6 +169,19 @@ export class MemoryStore {
 
 function render(title: string, when: string, body: string): string {
   return `# ${title}\nwhen: ${when}\n\n${body}\n`;
+}
+
+/**
+ * 索引字段净化：标题与"何时看"来自模型或用户手改的文件，属于不可信数据。
+ * 索引行用 `｜` 分列、用换行分行，因此这两类字符必须剥掉，否则一条记忆可以伪造出
+ * 额外的索引行、把文字伪装成框架注入；控制符同样会破坏阅读与前缀缓存。
+ */
+function sanitizeIndexField(value: string, maxChars: number): string {
+  return value
+    .replace(/[\r\n\t\u0000-\u001f\u007f｜|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxChars);
 }
 
 /**

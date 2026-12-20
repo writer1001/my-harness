@@ -10,7 +10,7 @@ import { createMessage } from '../src/implementations/session/index.js';
 
 function recorder(url: string): { provider: OpenAICompatibleProvider; captured: string[] } {
   const captured: string[] = [];
-  const provider = new OpenAICompatibleProvider({
+  const provider = new OpenAICompatibleProvider({ supportsVision: false,
     name: 't', apiKey: 'k', model: 'm', baseUrl: url,
     fetchImpl: (async (input: string | URL | Request) => {
       captured.push(String(input));

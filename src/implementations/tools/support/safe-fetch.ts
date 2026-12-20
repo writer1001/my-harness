@@ -13,6 +13,23 @@ import { discardBody } from './safe-body.js';
 import { isPrivateTarget } from './private-ip.js';
 import type { SiteSession } from './site-session.js';
 
+/** 重定向跳数的缺省上限：更长的链要么是环要么是攻击面，宁可拒绝也不继续跟。 */
+export const DEFAULT_MAX_REDIRECTS = 5;
+
+export interface SafeFetchOptions {
+  readonly fetchImpl?: typeof fetch;
+  readonly maxRedirects?: number;
+  /** 仅供集成测试本地服务器；对外装配不开放。 */
+  readonly allowPrivate?: boolean;
+  /** 装配层注入：已知走代理时域名解析层判定跳过（见 private-ip）。 */
+  readonly viaProxy: boolean;
+  /** 站点浏览态：逐跳附加会话头、逐跳吃 Set-Cookie。省略则完全不加头。 */
+  readonly session?: SiteSession;
+}
+
+/** 安全策略拒绝（协议不在白名单、目标是私有地址、重定向跳数超限）；与网络错误区分，回喂模型时原样呈现。 */
+export class FetchPolicyError extends Error {}
+
 /**
  * 单次请求的超时信号叠加外层取消：工具用它把自己的挂钟和运行级取消（循环注入的
  * signal）合成一个——fetch 同时响应两者。timeoutMs<=0 视为不限；两者皆无返回一个
@@ -24,20 +41,6 @@ export function deadlineSignal(timeoutMs: number, outer?: AbortSignal): AbortSig
   return inner ?? outer ?? new AbortController().signal;
 }
 
-/** 安全策略拒绝（协议不在白名单、目标是私有地址、重定向跳数超限）；与网络错误区分，回喂模型时原样呈现。 */
-export class FetchPolicyError extends Error {}
-
-export interface SafeFetchOptions {
-  readonly fetchImpl?: typeof fetch;
-  readonly maxRedirects?: number;
-  /** 仅供集成测试本地服务器；对外装配不开放。 */
-  readonly allowPrivate?: boolean;
-  /** 装配层已知走代理：域名解析层判定跳过，字面量与 localhost 照旧（理由见 private-ip）。 */
-  readonly viaProxy?: boolean;
-  /** 站点浏览态：逐跳附加会话头、逐跳吃 Set-Cookie。省略则完全不加头。 */
-  readonly session?: SiteSession;
-}
-
 /**
  * 发请求并手动跟随重定向，每一跳都过 SSRF 校验。
  * 3xx 无 Location 时原样返回（由调用方按状态码处理）。
@@ -45,12 +48,12 @@ export interface SafeFetchOptions {
 export async function safeFetch(
   input: string,
   init: RequestInit,
-  options: SafeFetchOptions = {},
+  options: SafeFetchOptions,
 ): Promise<Response> {
   const fetchImpl = options.fetchImpl ?? fetch;
-  const maxRedirects = options.maxRedirects ?? 5;
+  const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
   const allowPrivate = options.allowPrivate ?? false;
-  const viaProxy = options.viaProxy ?? false;
+  const viaProxy = options.viaProxy;
   const session = options.session;
   const baseHeaders = toPlainHeaders(init.headers);
   // 前置拦下相对/碎片串：不先判就直接 new URL 会抛技术语法的 TypeError，与策略拒绝混为一谈。

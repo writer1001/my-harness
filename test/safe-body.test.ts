@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { FetchTool } from '../src/implementations/tools/web/fetch-tool.js';
 import { MAX_TEXT_BODY, readCappedText } from '../src/implementations/tools/support/safe-body.js';
+import { SiteSession } from '../src/implementations/tools/support/site-session.js';
 
 /** 无 content-length 的分块流（undici 对流式体不自动补声明，正是闸门的主战场）。 */
 function streamed(chunks: string[], headers: Record<string, string> = {}): Response {
@@ -56,7 +57,7 @@ describe('readCappedText', () => {
 describe('web-fetch 接入体积闸门', () => {
   it('超限响应报错误；默认常量与选项注入同时生效', async () => {
     expect(MAX_TEXT_BODY).toBeGreaterThan(1024);
-    const tool = new FetchTool({
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }),
       robotsDefault: 'ignore',
       maxBodyBytes: 1024,
       fetchImpl: async () => streamed(['x'.repeat(900), 'y'.repeat(900)]),
@@ -67,7 +68,7 @@ describe('web-fetch 接入体积闸门', () => {
   });
 
   it('限内正常返回不受闸门影响', async () => {
-    const tool = new FetchTool({
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }),
       robotsDefault: 'ignore',
       maxBodyBytes: 4096,
       fetchImpl: async () => streamed(['短正文'], { 'content-type': 'text/plain' }),

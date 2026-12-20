@@ -89,7 +89,8 @@ export interface OpenAICompatibleOptions {
   readonly apiKey: string;
   readonly model: string;
   readonly baseUrl: string;
-  readonly supportsVision?: boolean; // 该模型能否看图；false 时图片降级为文字占位，避免被 400 拒绘
+  /** 该模型能否看图；false 时图片降级为文字占位，避免被 400 拒绘。装配层由 config 解析后传入。 */
+  readonly supportsVision: boolean;
   readonly fetchImpl?: typeof fetch; // 测试可注入 mock
   /** 额外重试次数（缺省 2）：网关抖动在限时评测里等于零分，重试一次多半就好了。 */
   readonly maxRetries?: number;
@@ -109,7 +110,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
     this.apiKey = options.apiKey;
     this.model = options.model;
     this.baseUrl = options.baseUrl.replace(/\/$/, ''); // 去尾斜杠防双斜杠
-    this.supportsVision = options.supportsVision ?? false;
+    this.supportsVision = options.supportsVision;
     this.doFetch = options.fetchImpl ?? fetch;
     this.maxRetries = Math.max(0, Math.floor(options.maxRetries ?? DEFAULT_MAX_RETRIES));
   }
@@ -311,7 +312,7 @@ function toWireMessages(history: readonly Message[], supportsVision: boolean): W
  * 而不是静默丢弃（静默丢会让模型以为自己已经看过）。
  */
 function toWireContent(message: Message, supportsVision: boolean): string | readonly WirePart[] {
-  const hasImage = message.content.some((part) => part.type === 'image_url');
+  const hasImage = message.content.some((part) => part.type === 'image_url' || part.type === 'image_data');
   if (!hasImage) {return textOf(message, supportsVision);}
   if (!supportsVision) {return textOf(message, false);}
 
@@ -326,6 +327,11 @@ function toWireContent(message: Message, supportsVision: boolean): string | read
           url: part.imageUrl.url,
           ...(part.imageUrl.detail !== undefined ? { detail: part.imageUrl.detail } : {}),
         },
+      });
+    } else if (part.type === 'image_data') {
+      parts.push({
+        type: 'image_url',
+        image_url: { url: `data:${part.mediaType};base64,${part.data}` },
       });
     } else if (part.type === 'tool_result') {
       parts.push({ type: 'text', text: part.content });
@@ -347,6 +353,9 @@ function textOf(message: Message, supportsVision: boolean): string {
         // 图片不可用时给占位（supportsVision=true 的分支不会走到这里）；
         // ToolCallPart 无文字表示，落为空串。
         return supportsVision ? '' : `[图片: ${part.imageUrl.url.slice(0, 200)}]`;
+      }
+      if (part.type === 'image_data') {
+        return `[图片: ${part.mediaType}, ${part.data.length} 字符]`;
       }
       return '';
     })

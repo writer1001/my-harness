@@ -46,13 +46,14 @@ describe('continue + compact 组合', () => {
 
     // 落一份含压缩痕迹的历史：run(3 对) → compact(保留2) → run(1 对)。
     const rec = new TraceRecorder({ outputDir: traceDir });
+    const firstRun = [...qa(1), ...qa(2), ...qa(3)];
     await rec.recordRun({
       type: 'run', sessionId: 'one', profileName: 'spider',
       startedAt: '2026-01-01T00:00:00.000Z', endedAt: '2026-01-01T00:01:00.000Z',
       input: 'q1', turns: 3, finishReason: 'stop', toolCallsCount: 0,
-      messages: [...qa(1), ...qa(2), ...qa(3)],
+      messages: firstRun,
     });
-    await rec.recordCompaction('one', '早前摘要ABC', 2);
+    await rec.recordCompaction('one', '早前摘要ABC', firstRun[4]?.id ?? '', 'summary-1');
     await rec.recordRun({
       type: 'run', sessionId: 'one', profileName: 'spider',
       startedAt: '2026-01-02T00:00:00.000Z', endedAt: '2026-01-02T00:00:30.000Z',
@@ -86,7 +87,7 @@ describe('continue + compact 组合', () => {
     expect(window.some((m) => m.content.some((p) => p.type === 'text' && p.text === '早前摘要ABC'))).toBe(false); // 旧摘要文本不再单独驻留
 
     // 压缩过的窗口继续跑循环：wire 上首条是 system（摘要），user 提问正常追加。
-    const agent = new AgentLoop({ llm, session, maxTurns: 5 });
+    const agent = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm, session, maxTurns: 5 });
     const run = await agent.run('继续做什么');
     expect(run.finishReason).toBe('stop');
     expect(run.text).toBe('续跑答案');
@@ -97,7 +98,7 @@ describe('continue + compact 组合', () => {
 
   it('摘要参与重放只来自 compact 事件；meta 不进窗口', () => {
     const records = replayHistory([
-      { type: 'meta', sessionId: 'x', title: 't', at: 'a', origin: 'default' },
+      { type: 'meta', kind: 'title', sessionId: 'x', title: 't', at: 'a', origin: 'default' },
       { type: 'run', sessionId: 'x', profileName: 'p', startedAt: 's', endedAt: 'e', input: 'q', turns: 1, finishReason: 'stop', toolCallsCount: 0, messages: qa(1) },
     ]);
     expect(records).toHaveLength(2);

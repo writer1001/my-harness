@@ -35,7 +35,7 @@ describe('1. 模型请求重试', () => {
     const doFetch = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse('busy', 503))
       .mockResolvedValueOnce(jsonResponse(OK_BODY));
-    const provider = new OpenAICompatibleProvider({
+    const provider = new OpenAICompatibleProvider({ supportsVision: false,
       name: 'test', apiKey: 'k', model: 'm', baseUrl: 'https://api.test', fetchImpl: doFetch, maxRetries: 2,
     });
     const result = await provider.chat([{ id: '1', role: 'user', content: [{ type: 'text', text: 'q' }], createdAt: 0 }]);
@@ -45,7 +45,7 @@ describe('1. 模型请求重试', () => {
 
   it('4xx 不重试，取消不重试，网络故障才重试', async () => {
     const doFetch = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse('bad key', 401));
-    const provider = new OpenAICompatibleProvider({
+    const provider = new OpenAICompatibleProvider({ supportsVision: false,
       name: 'test', apiKey: 'k', model: 'm', baseUrl: 'https://api.test', fetchImpl: doFetch, maxRetries: 3,
     });
     await expect(provider.chat([])).rejects.toThrow('401');

@@ -12,6 +12,9 @@ const modelsResponseSchema = z.object({
   data: z.array(z.object({ id: z.string() }).passthrough()),
 });
 
+/** 清单探测的缺省超时（毫秒）：清单是辅助信息，不值得让启动等它。 */
+const DEFAULT_PROBE_TIMEOUT_MS = 8_000;
+
 export interface ModelProbeOptions {
   readonly baseUrl: string;
   readonly apiKey: string;
@@ -34,7 +37,7 @@ export async function probeModels(options: ModelProbeOptions): Promise<ModelProb
     const response = await doFetch(endpointUrl(options.baseUrl, '/models'), {
       method: 'GET',
       headers: { Authorization: `Bearer ${options.apiKey}` },
-      signal: AbortSignal.any([AbortSignal.timeout(options.timeoutMs ?? 8_000), ...(options.signal ? [options.signal] : [])]),
+      signal: AbortSignal.any([AbortSignal.timeout(options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS), ...(options.signal ? [options.signal] : [])]),
     });
     if (!response.ok) {return { error: `HTTP ${response.status}` };}
     let parsed: unknown;

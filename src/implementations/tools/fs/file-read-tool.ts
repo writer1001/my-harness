@@ -12,7 +12,7 @@ import { truncateText } from '../../../utils/truncate.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { projectRoot } from '../../../utils/project-root.js';
 import { safeRelativeFilename, withinRoot } from '../support/path-safety.js';
-import { readCapped } from '../support/read-cap.js';
+import { maxFileBytesFromMb, readCapped } from '../support/read-cap.js';
 import { secretReadNote } from '../support/secret-path.js';
 import { parseToolArgs } from '../support/tool-args.js';
 
@@ -28,7 +28,7 @@ export type FileReadToolArgs = z.infer<typeof fileReadParameters>;
 
 export interface FileReadToolOptions {
   readonly root?: string; // 项目根，缺省取 projectRoot()（不是 cwd：装配层靠注入 root 隔离每题/每测的落点）
-  readonly maxFileMb?: number; // 读入预检上限（返回虽被 max_chars 截断，readFile 仍是全量进内存），默认 50
+  readonly maxFileMb?: number; // 读入预检上限（返回虽被 max_chars 截断，readFile 仍是全量进内存）；缺省用 read-cap 的 DEFAULT_MAX_FILE_MB
 }
 
 export class FileReadTool implements Tool {
@@ -43,7 +43,7 @@ export class FileReadTool implements Tool {
 
   constructor(options: FileReadToolOptions = {}) {
     this.root = resolve(options.root ?? projectRoot());
-    this.maxFileBytes = (options.maxFileMb ?? 50) * 1024 * 1024;
+    this.maxFileBytes = maxFileBytesFromMb(options.maxFileMb);
   }
 
   async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {

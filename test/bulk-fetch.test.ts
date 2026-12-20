@@ -25,7 +25,7 @@ const RESPONSES: Record<string, { body: string; type: string }> = {
 };
 
 function makeTool(root: string, calls?: string[]): BulkFetchTool {
-  return new BulkFetchTool({
+  return new BulkFetchTool({ robotsDefault: 'respect', viaProxy: false,
     root,
     fetchImpl: (async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -104,7 +104,7 @@ describe('BulkFetchTool（bulk-fetch）', () => {
     await writeFile(join(root, 'urls.txt'),
       'http://x.test/a.png\nhttp://x.test/b.png\n', 'utf8');
     // 预算为负 = 开局即过期 → 0 条处理，全部计入剩余（选项为内部配置，不对外）。
-    const tool = new BulkFetchTool({
+    const tool = new BulkFetchTool({ robotsDefault: 'respect', viaProxy: false,
       root, budgetMs: -1,
       fetchImpl: (async () => new Response('x', { status: 200, headers: { 'content-type': 'image/png' } })) as typeof fetch,
     });

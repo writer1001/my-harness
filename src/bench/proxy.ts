@@ -7,14 +7,6 @@ import { diag } from '../utils/logger.js';
 const PROXY_KEYS = ['https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY'] as const;
 const PROBE_MS = 2_000;
 
-export class ProxyUnavailableError extends Error {
-  readonly code = 'PROXY_UNAVAILABLE';
-  constructor(reason: string) {
-    super(`PROXY_UNAVAILABLE：出站代理预检失败（${reason}），未发出目标请求。不要重试站点；请修复 Runner 可达的代理，或由操作者显式配置 network.proxyOnUnavailable="direct"。`);
-    this.name = 'ProxyUnavailableError';
-  }
-}
-
 /** 只检查代理端点自身的 TCP/TLS，不请求任何目标；站点 DNS/响应慢不能给代理定罪。 */
 function probe(proxy: URL, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -55,6 +47,15 @@ export interface ProxySourceChoice {
   readonly source: BenchEgressSource;
   readonly inherited?: string;   // 进程环境变量里的代理（Runner 注入）
   readonly configured?: string;  // config.network.proxy（本机自配）
+}
+
+/** 出站代理预检失败：未发出任何目标请求，按配置决定降级或交失败结果。 */
+export class ProxyUnavailableError extends Error {
+  readonly code = 'PROXY_UNAVAILABLE';
+  constructor(reason: string) {
+    super(`PROXY_UNAVAILABLE：出站代理预检失败（${reason}），未发出目标请求。不要重试站点；请修复 Runner 可达的代理，或由操作者显式配置 network.proxyOnUnavailable="direct"。`);
+    this.name = 'ProxyUnavailableError';
+  }
 }
 
 /**

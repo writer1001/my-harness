@@ -115,7 +115,7 @@ export type TimelineItem =
   | { readonly kind: 'run-head'; readonly startedAt: string; readonly input: string; readonly turns: number; readonly finishReason: string; readonly toolCalls: number; readonly usage?: TokenUsage }
   | { readonly kind: 'user'; readonly index: number; readonly text: string }
   | { readonly kind: 'assistant'; readonly index: number; readonly html?: string; readonly pills: readonly ToolPill[] }
-  | { readonly kind: 'compact'; readonly summary: string; readonly keepRecent: number }
+  | { readonly kind: 'compact'; readonly summary: string; readonly startMessageId: string }
   | { readonly kind: 'fold-note'; readonly index: number; readonly text: string; readonly label: string; readonly chars: number };
 
 export interface Timeline {
@@ -140,7 +140,7 @@ export async function timeline(ctx: PanelContext, sessionId: string): Promise<Ti
   let foldedSet = new Set<string>();
   for (const record of records) {
     if (record.type === 'meta') {continue;}
-    if (record.type === COMPACT_EVENT) {items.push({ kind: 'compact', summary: record.summary, keepRecent: record.keepRecent}); continue;}
+    if (record.type === COMPACT_EVENT) {items.push({ kind: 'compact', summary: record.summary, startMessageId: record.startMessageId}); continue;}
     if (record.type === 'context') {
       items.push({ kind: 'user', index, text: `[注入·${record.source}] ${extractText(record.message)}` });
       index += 1;
@@ -184,7 +184,7 @@ export async function timeline(ctx: PanelContext, sessionId: string): Promise<Ti
         pill.toolIndex = at;
         pill.chars = chars;
       } else {
-        // 找不到调用记录（旧 trace/异常）：独立展示，避免内容凭空消失
+        // 找不到调用记录（异常数据）：独立展示，避免内容凭空消失
         items.push({ kind: 'fold-note', index: at, text: part?.type === 'tool_result' ? part.content.slice(0, 40) : '', label: 'tool', chars });
       }
     }
@@ -220,7 +220,7 @@ export async function renameSession(ctx: PanelContext, sessionId: string, rawTit
   const title = cleanTitle(rawTitle);
   if (title === undefined) {return { ok: false, error: '标题不能为空' };}
   if (displayWidth(title) > TITLE_MAX_WIDTH) {return { ok: false, error: `标题超出显示宽 ${TITLE_MAX_WIDTH} 列` };}
-  await new TraceRecorder({ outputDir: ctx.traceDir }).appendMeta(sessionId, title, 'manual');
+  await new TraceRecorder({ outputDir: ctx.traceDir }).appendTitle(sessionId, title, 'manual');
   return { ok: true };
 }
 
@@ -265,7 +265,7 @@ export async function sessionMarkdown(ctx: PanelContext, sessionId: string): Pro
   const records = await readTraceFile(target).catch(() => undefined);
   if (records === undefined || records.length === 0) {return undefined;}
   let title = sessionId;
-  for (const record of records) {if (record.type === 'meta') {title = record.title;}}
+  for (const record of records) {if (record.type === 'meta' && record.kind === 'title') {title = record.title;}}
   const lines: string[] = [`# ${title}`, '', `> 会话 ID：\`${sessionId}\`　·　由 dsh 导出`, ''];
   let n = 0;
   for (const record of records) {

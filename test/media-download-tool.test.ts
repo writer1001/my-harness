@@ -18,7 +18,7 @@ function toolWith(runResult: YtDlpRunResult | Error, captured?: string[][]): Med
     if (runResult instanceof Error) {throw runResult;}
     return runResult;
   };
-  return new MediaDownloadTool({
+  return new MediaDownloadTool({ viaProxy: false,
     root: '/fake-root',
     timeoutMs: 5_000,
     runner,
@@ -92,7 +92,7 @@ describe('MediaDownloadTool（media-download）', () => {
 
   it('工具把 max_mb 换算成看门狗 guard 传给 runner', async () => {
     let guardSeen: { dir: string; maxBytes: number } | undefined;
-    const tool = new MediaDownloadTool({
+    const tool = new MediaDownloadTool({ viaProxy: false,
       root: '/fake-root',
       runner: async (_b, _a, _t, guard) => { guardSeen = guard; return ok('/fake-root/output/media/a.mp4'); },
     });
@@ -103,7 +103,7 @@ describe('MediaDownloadTool（media-download）', () => {
 
   it('audio_only 走 audio 目录；job 聚到作业目录', async () => {
     const guardDirs: string[] = [];
-    const tool = new MediaDownloadTool({
+    const tool = new MediaDownloadTool({ viaProxy: false,
       root: '/fake-root',
       runner: async (_b, _a, _t, guard) => { guardDirs.push(guard?.dir ?? ''); return ok('/x'); },
     });
@@ -120,7 +120,7 @@ describe('MediaDownloadTool（media-download）', () => {
     await mkdir(join(root, 'output', 'video'), { recursive: true });
     await writeFile(file, '0123456789');
 
-    const tool = new MediaDownloadTool({ root, runner: async () => ok(file) });
+    const tool = new MediaDownloadTool({ viaProxy: false, root, runner: async () => ok(file) });
     const result = await tool.execute({ url: 'https://example.test/watch?v=1' }, ctx);
     expect(result.ok).toBe(true);
     const entries = await readManifest(root);
@@ -130,7 +130,7 @@ describe('MediaDownloadTool（media-download）', () => {
   });
 
   it('看门狗触发时回喂超限错误', async () => {
-    const tool = new MediaDownloadTool({
+    const tool = new MediaDownloadTool({ viaProxy: false,
       root: '/fake-root',
       runner: async () => ({ exitCode: null, stdout: '', stderr: '', timedOut: false, sizeExceeded: true }),
     });
@@ -141,7 +141,7 @@ describe('MediaDownloadTool（media-download）', () => {
 
   it('proxy 配置透传为 --proxy（外部进程不吃宿主环境变量）', async () => {
     const captured: string[][] = [];
-    const tool = new MediaDownloadTool({
+    const tool = new MediaDownloadTool({ viaProxy: false,
       root: '/fake-root',
       proxy: 'http://127.0.0.1:7897',
       runner: async (_b, args) => { captured.push([...args]); return ok('/r/a.mp4'); },
@@ -150,7 +150,7 @@ describe('MediaDownloadTool（media-download）', () => {
     const args = captured[0] ?? [];
     expect(args[args.indexOf('--proxy') + 1]).toBe('http://127.0.0.1:7897');
     // 未配代理的实例不应带上该参数
-    const plain = new MediaDownloadTool({ root: '/fake-root', runner: async (_b, a) => { captured.push([...a]); return ok('/r/a.mp4'); } });
+    const plain = new MediaDownloadTool({ viaProxy: false, root: '/fake-root', runner: async (_b, a) => { captured.push([...a]); return ok('/r/a.mp4'); } });
     await plain.execute({ url: 'https://example.test/v' }, ctx);
     expect(captured[1]).not.toContain('--proxy');
   });
@@ -162,7 +162,7 @@ describe('MediaDownloadTool（media-download）', () => {
     await writeFile(join(root, 'input', 'cookies.txt'), 'example.test\tTRUE\t/\tFALSE\t0\tsess\tabc123');
     const captured: string[][] = [];
     const runner: YtDlpRunner = async (_b, args) => { captured.push([...args]); return ok('/r/a.mp4'); };
-    const tool = new MediaDownloadTool({ root, runner });
+    const tool = new MediaDownloadTool({ viaProxy: false, root, runner });
 
     const hit = await tool.execute({ url: 'https://example.test/v', cookies: 'input/cookies.txt' }, ctx);
     expect(hit.ok).toBe(true);
@@ -184,7 +184,7 @@ describe('MediaDownloadTool（media-download）', () => {
     if (!empty.ok) {expect(empty.error).toContain('有效条目');}
 
     // 装配缺省文件不存在 → 匿名照跑，不带 --cookies
-    const silent = new MediaDownloadTool({ root, runner, cookiesFile: 'input/none.txt' });
+    const silent = new MediaDownloadTool({ viaProxy: false, root, runner, cookiesFile: 'input/none.txt' });
     const r = await silent.execute({ url: 'https://example.test/v' }, ctx);
     expect(r.ok).toBe(true);
     expect(captured[captured.length - 1]).not.toContain('--cookies');
@@ -192,7 +192,7 @@ describe('MediaDownloadTool（media-download）', () => {
 
   it('cookies_browser 白名单枚举（非法值拒绝，合法值透传）', async () => {
     const captured: string[][] = [];
-    const tool = new MediaDownloadTool({ root: '/fake-root', runner: async (_b, args) => { captured.push([...args]); return ok('/r/a.mp4'); } });
+    const tool = new MediaDownloadTool({ viaProxy: false, root: '/fake-root', runner: async (_b, args) => { captured.push([...args]); return ok('/r/a.mp4'); } });
     const bad = await tool.execute({ url: 'https://example.test/v', cookies_browser: 'netscape' }, ctx);
     expect(bad.ok).toBe(false);
     const good = await tool.execute({ url: 'https://example.test/v', cookies_browser: 'firefox' }, ctx);
@@ -213,7 +213,7 @@ describe('MediaDownloadTool（media-download）', () => {
     }));
     await writeFile(join(dir, 'my-video [abc].zh-CN.vtt'), 'WEBVTT');
     const captured: string[][] = [];
-    const tool = new MediaDownloadTool({ root, runner: async (_b, args) => { captured.push([...args]); return ok(file); } });
+    const tool = new MediaDownloadTool({ viaProxy: false, root, runner: async (_b, args) => { captured.push([...args]); return ok(file); } });
 
     const result = await tool.execute({ url: 'https://example.test/v', subtitles: true, sub_langs: 'zh.*,en.*' }, ctx);
     expect(result.ok).toBe(true);

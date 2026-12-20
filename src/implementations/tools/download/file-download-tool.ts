@@ -28,6 +28,11 @@ import { aborted } from '../../../utils/abort.js';
 /** 复用命中的回报前缀：bulk-fetch 据此结构化归类，不再靠文案子串搜索（跨文件契约同处定义）。 */
 export const REUSE_NOTICE_PREFIX = '已下过，复用现有文件';
 
+/** 单次下载请求的缺省超时（毫秒）。 */
+const DEFAULT_TIMEOUT_MS = 300_000;
+/** 流式写盘与记账的余量：Tool 截止 = 请求超时 + 本余量。 */
+const TOOL_CHAIN_MARGIN_MS = 60_000;
+
 export const fileDownloadParameters = z.object({
   url: z.string().describe('待下载的绝对 http(s) 直链 URL（如 .mp3/.mp4/.pdf/.zip 的资源地址）'),
   filename: safeRelativeFilename('显式指定保存路径（相对项目根）；省略则按类型自动归位到 output/<类型>/')
@@ -47,8 +52,8 @@ export interface FileDownloadToolOptions {
   /** 下载总时限；缺省取构造函数的默认值。 */
   readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
-  readonly robotsDefault?: RobotsPolicyMode; // 礼貌策略（装配层由 config crawl.robots 注入），默认 respect
-  readonly viaProxy?: boolean;   // 已知走代理：SSRF 只按字面量判（见 private-ip）
+  readonly robotsDefault: RobotsPolicyMode; // 礼貌策略（装配层由 config crawl.robots 注入）
+  readonly viaProxy: boolean;   // 装配层注入：已知走代理，SSRF 只按字面量判（见 private-ip）
 }
 
 export class FileDownloadTool implements Tool {
@@ -66,14 +71,14 @@ export class FileDownloadTool implements Tool {
   private readonly viaProxy: boolean;
   private readonly robots: RobotsCache;
 
-  constructor(options: FileDownloadToolOptions = {}) {
+  constructor(options: FileDownloadToolOptions) {
     this.root = resolve(options.root ?? projectRoot());
     // Tool.timeoutMs：请求截止 + 流式写盘/记账余量（写盘本身不设挂钟，逐块有取消检查）。
-    this.timeoutMs = (options.timeoutMs ?? 300_000) + 60_000;
-    this.requestTimeoutMs = options.timeoutMs ?? 300_000;
+    this.timeoutMs = (options.timeoutMs ?? DEFAULT_TIMEOUT_MS) + TOOL_CHAIN_MARGIN_MS;
+    this.requestTimeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.doFetch = options.fetchImpl ?? fetch;
-    this.robotsDefault = options.robotsDefault ?? 'respect';
-    this.viaProxy = options.viaProxy ?? false;
+    this.robotsDefault = options.robotsDefault;
+    this.viaProxy = options.viaProxy;
     this.robots = new RobotsCache({ fetchImpl: this.doFetch, viaProxy: this.viaProxy });
   }
 

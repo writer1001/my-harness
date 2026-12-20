@@ -28,12 +28,9 @@ export type SearchToolArgs = z.infer<typeof searchParameters>;
 export interface SearchToolOptions {
   readonly provider: SearchProvider; // 依赖注入：具体后端由此塞入
   readonly cache?: ResponseCache;    // 检索结果缓存（省额度）；未开启则不传
-  /** 单题内的真实检索次数上限（缺省 12；0=不限）；缓存命中不计数。 */
-  readonly maxCalls?: number;
+  /** 真实检索次数上限（0=不限）；由装配层按运行作用域注入（bench 题内配额，日常为 0）；缓存命中不计数。 */
+  readonly maxCalls: number;
 }
-
-/** 单题检索的默认配额：比抓取宽，因为检索是发现入口、单次成本也低。 */
-const DEFAULT_MAX_CALLS = 12;
 
 export class SearchTool implements Tool {
   readonly name = 'web-search';
@@ -56,7 +53,7 @@ export class SearchTool implements Tool {
     this.provider = options.provider;
     this.cache = options.cache;
     this.budget = new CallBudget({
-      limit: options.maxCalls ?? DEFAULT_MAX_CALLS,
+      limit: options.maxCalls,
       action: '检索',
       advice: '基于已取得的证据作答，或换用 web-fetch 直接打开已知来源',
     });

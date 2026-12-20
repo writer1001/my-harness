@@ -37,6 +37,14 @@ export interface SearchFileOptions {
   readonly scanEntryCap?: number;
 }
 
+/** 一次递归遍历的可变进度：命中、已扫条目、是否触顶、是否被取消。 */
+interface SearchWalk {
+  hits: string[];
+  scanned: number;
+  stoppedByCap: boolean;
+  cancelled: boolean;
+}
+
 export class SearchFileTool implements Tool {
   readonly name = 'search-file';
   // 纯只读：同轮相邻调用可并行执行（AgentLoop 按本声明分组，结果按调用序写回）。
@@ -85,7 +93,7 @@ export class SearchFileTool implements Tool {
 
   private async search(
     dir: string, query: string, maxResults: number,
-    walk: { hits: string[]; scanned: number; stoppedByCap: boolean; cancelled: boolean },
+    walk: SearchWalk,
     signal?: AbortSignal,
   ): Promise<void> {
     // 每层入口先问取消：遍历是 await 链，只要肯看信号就能在下一个目录处停下。

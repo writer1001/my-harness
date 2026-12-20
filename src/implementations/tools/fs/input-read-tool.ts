@@ -11,7 +11,7 @@ import { truncateText } from '../../../utils/truncate.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { projectRoot } from '../../../utils/project-root.js';
 import { resolveWithin, safeRelativeFilename } from '../support/path-safety.js';
-import { readCapped } from '../support/read-cap.js';
+import { maxFileBytesFromMb, readCapped } from '../support/read-cap.js';
 import { secretReadNote } from '../support/secret-path.js';
 import { parseToolArgs } from '../support/tool-args.js';
 
@@ -27,7 +27,7 @@ export type InputReadToolArgs = z.infer<typeof inputReadParameters>;
 
 export interface InputReadToolOptions {
   readonly inputDir?: string;
-  readonly maxFileMb?: number; // 读入预检上限（与 file-read 同口径），默认 50
+  readonly maxFileMb?: number; // 读入预检上限（与 file-read 同口径）；缺省用 read-cap 的 DEFAULT_MAX_FILE_MB
 }
 
 export class InputReadTool implements Tool {
@@ -44,7 +44,7 @@ export class InputReadTool implements Tool {
   constructor(options: InputReadToolOptions = {}) {
     // input/ 相对项目根，而非 cwd。
     this.inputDir = resolve(options.inputDir ?? join(projectRoot(), 'input'));
-    this.maxFileBytes = (options.maxFileMb ?? 50) * 1024 * 1024;
+    this.maxFileBytes = maxFileBytesFromMb(options.maxFileMb);
   }
 
   async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {

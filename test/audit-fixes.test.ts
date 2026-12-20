@@ -23,13 +23,14 @@ import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { JSONSchema, LLMProvider, Message } from '../src/types/index.js';
+import { SiteSession } from '../src/implementations/tools/support/site-session.js';
 
 const emptySchema: JSONSchema = { type: 'object', properties: {} };
 const ctx = { sessionId: 't' };
 
 describe('1. 流式 finishReason 不被第二个 end 覆盖', () => {
   function lengthStreamProvider(doFetch: typeof fetch): LLMProvider {
-    const provider = new OpenAICompatibleProvider({
+    const provider = new OpenAICompatibleProvider({ supportsVision: false,
       name: 'test', apiKey: 'k', model: 'm', baseUrl: 'https://api.test', fetchImpl: doFetch, maxRetries: 0,
     });
     return {
@@ -45,7 +46,7 @@ describe('1. 流式 finishReason 不被第二个 end 覆盖', () => {
       'data: [DONE]',
     ].join('\n\n') + '\n\n';
     const doFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response(body, { status: 200 }));
-    const provider = new OpenAICompatibleProvider({
+    const provider = new OpenAICompatibleProvider({ supportsVision: false,
       name: 'test', apiKey: 'k', model: 'm', baseUrl: 'https://api.test', fetchImpl: doFetch, maxRetries: 0,
     });
     const chunks: Array<{ type: string; finishReason?: string }> = [];
@@ -61,7 +62,7 @@ describe('1. 流式 finishReason 不被第二个 end 覆盖', () => {
     ].join('\n\n') + '\n\n';
     const doFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response(body, { status: 200 }));
     const llm = lengthStreamProvider(doFetch);
-    const loop = new AgentLoop({ llm, session: new Session(), maxTurns: 2 });
+    const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm, session: new Session(), maxTurns: 2 });
     await expect(loop.runStream('q')).rejects.toThrow('truncated by length limit');
   });
 });
@@ -127,7 +128,7 @@ describe('3. compact 不切断工具轮（session 与 trace 重放同尺）', ()
         createMessage({ role: 'assistant', content: 'first' }),
         ...pair,
       ], toolCallsCount: 2, usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } };
-    const compact: TraceRecord = { type: COMPACT_EVENT, summary: '摘要', keepRecent: 2 };
+    const compact: TraceRecord = { type: COMPACT_EVENT, summary: '摘要', startMessageId: pair[0]?.id ?? '', summaryMessageId: 'summary-1' };
     const out = replayHistory([run, compact]);
     const callIds = new Set(out.flatMap((m) => (m.toolCalls ?? []).map((c) => c.id)));
     expect(out.filter((m) => m.role === 'tool').every((m) => m.toolCallId !== undefined && callIds.has(m.toolCallId))).toBe(true);
@@ -152,7 +153,7 @@ describe('5. 流式已吐字不再重试（且未吐字仍重试）', () => {
     };
     // remaining 固定 40、reserve 30 → modelSignal 10ms 后超时。
     // 第一流吐了字：modelFailure 因 emitted 不重试，直接 error 收场。
-    const loop = new AgentLoop({ llm, session, maxTurns: 3, remainingWorkMs: () => remaining, toolResultReserveMs: 30 });
+    const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, llm, session, maxTurns: 3, remainingWorkMs: () => remaining, toolResultReserveMs: 30 });
     const result = await loop.runStream('q');
     expect(calls).toBe(1);
     expect(result.finishReason).toBe('error');
@@ -176,7 +177,7 @@ describe('5. 流式已吐字不再重试（且未吐字仍重试）', () => {
       },
     };
     // 第一流没吐字：modelFailure 走 retry 分支，第二轮才产出。
-    const loop = new AgentLoop({ llm, session, maxTurns: 3, remainingWorkMs: () => 40, toolResultReserveMs: 30 });
+    const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, llm, session, maxTurns: 3, remainingWorkMs: () => 40, toolResultReserveMs: 30 });
     const result = await loop.runStream('q');
     expect(calls).toBe(2);
     expect(result.text).toBe('重来');
@@ -202,7 +203,7 @@ describe('6. 三家方言共用重试口径', () => {
     const aFetch = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(new Response('busy', { status: 429 }))
       .mockResolvedValueOnce(new Response(okBody, { status: 200 }));
-    const anthropic = new AnthropicProvider({ apiKey: 'k', model: 'm', baseUrl: 'https://x.test', fetchImpl: aFetch, maxRetries: 2 });
+    const anthropic = new AnthropicProvider({ supportsVision: false, cacheControl: false, apiKey: 'k', model: 'm', baseUrl: 'https://x.test', fetchImpl: aFetch, maxRetries: 2 });
     expect((await anthropic.chat([])).finishReason).toBe('stop');
     expect(aFetch).toHaveBeenCalledTimes(2);
 
@@ -210,7 +211,7 @@ describe('6. 三家方言共用重试口径', () => {
     const gFetch = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(new Response('busy', { status: 429 }))
       .mockResolvedValueOnce(new Response(gOk, { status: 200 }));
-    const gemini = new GeminiProvider({ apiKey: 'k', model: 'm', baseUrl: 'https://x.test', fetchImpl: gFetch, maxRetries: 2 });
+    const gemini = new GeminiProvider({ supportsVision: false, apiKey: 'k', model: 'm', baseUrl: 'https://x.test', fetchImpl: gFetch, maxRetries: 2 });
     expect((await gemini.chat([])).finishReason).toBe('stop');
     expect(gFetch).toHaveBeenCalledTimes(2);
   });
@@ -224,7 +225,7 @@ describe('7. Gemini 连续 tool 结果并入同一 user content', () => {
 
   it('两条 tool 消息合并，contents 角色序列为 user / model / user', async () => {
     const doFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response(okBody, { status: 200 }));
-    const provider = new GeminiProvider({ apiKey: 'k', model: 'm', baseUrl: 'https://x.test', fetchImpl: doFetch, maxRetries: 0 });
+    const provider = new GeminiProvider({ supportsVision: false, apiKey: 'k', model: 'm', baseUrl: 'https://x.test', fetchImpl: doFetch, maxRetries: 0 });
     const calls = [{ id: 'a', name: 't1', arguments: {} }, { id: 'b', name: 't2', arguments: {} }];
     const history: Message[] = [
       createMessage({ role: 'user', content: '问题' }),
@@ -243,7 +244,7 @@ describe('7. Gemini 连续 tool 结果并入同一 user content', () => {
 
   it('[user 文本, tool] 异常历史：工具结果不并进用户文本，另起一条 user content', async () => {
     const doFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response(okBody, { status: 200 }));
-    const provider = new GeminiProvider({ apiKey: 'k', model: 'm', baseUrl: 'https://x.test', fetchImpl: doFetch, maxRetries: 0 });
+    const provider = new GeminiProvider({ supportsVision: false, apiKey: 'k', model: 'm', baseUrl: 'https://x.test', fetchImpl: doFetch, maxRetries: 0 });
     const history: Message[] = [
       createMessage({ role: 'user', content: '问题' }),
       toolMessage('a', 'A'),
@@ -263,7 +264,7 @@ describe('10. FetchTool 默认重试口径与 maxRetries 一致', () => {
       .mockResolvedValueOnce(new Response('busy', { status: 429, headers: { 'retry-after': '0' } }))
       .mockResolvedValueOnce(new Response('busy', { status: 429, headers: { 'retry-after': '0' } }))
       .mockResolvedValueOnce(new Response('ok', { status: 200, headers: { 'content-type': 'text/plain' } }));
-    const tool = new FetchTool({ robotsDefault: 'ignore', allowPrivate: true, fetchImpl: doFetch, maxRetries: 2, retryDelayMs: 1 });
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }), robotsDefault: 'ignore', allowPrivate: true, fetchImpl: doFetch, maxRetries: 2, retryDelayMs: 1 });
     const result = await tool.execute({ url: 'https://example.test/p' }, ctx);
     expect(doFetch).toHaveBeenCalledTimes(3);
     expect(result.ok).toBe(true);
@@ -285,7 +286,7 @@ describe('15b. 重复登记按空闲间隔判定（慢工具也熔断）', () =>
         async chat() {return { message: buildAssistantMessage('', [buildToolCall('slow', {}, 'c1')]) };},
         async *chatStream() {yield { type: 'end' };},
       };
-      const loop = new AgentLoop({ llm, session, tools: [tool as never], maxTurns: 6 });
+      const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm, session, tools: [tool as never], maxTurns: 6 });
       await loop.run('q');
       const texts = session.getHistory().filter((m) => m.role === 'tool')
         .flatMap((m) => m.content.map((p) => (p.type === 'tool_result' ? p.content : '')));
@@ -309,7 +310,7 @@ describe('15b. 重复登记按空闲间隔判定（慢工具也熔断）', () =>
         async chat() {return { message: buildAssistantMessage('', [buildToolCall('fast', {}, 'c1')]) };},
         async *chatStream() {yield { type: 'end' };},
       };
-      const loop = new AgentLoop({ llm, session, tools: [tool as never], maxTurns: 6 });
+      const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm, session, tools: [tool as never], maxTurns: 6 });
       await loop.run('q');
       const texts = session.getHistory().filter((m) => m.role === 'tool')
         .flatMap((m) => m.content.map((p) => (p.type === 'tool_result' ? p.content : '')));
@@ -327,7 +328,7 @@ describe('9. 预算耗尽独立记账（工具轮中途 + 轮首）', () => {
       model: 't', async chat() {return { message: buildAssistantMessage('ok') };},
       async *chatStream() {yield { type: 'end' };},
     };
-    const loop = new AgentLoop({ llm, session, maxTurns: 3, remainingWorkMs: () => 0 });
+    const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm, session, maxTurns: 3, remainingWorkMs: () => 0 });
     const result = await loop.run('q');
     expect(result.finishReason).toBe('budget');
     expect(result.error).toContain('工作预算已用尽');
@@ -352,7 +353,7 @@ describe('9. 预算耗尽独立记账（工具轮中途 + 轮首）', () => {
       },
       async *chatStream() {yield { type: 'end' };},
     };
-    const loop = new AgentLoop({ llm, session, tools: [tool as never], maxTurns: 3, remainingWorkMs: () => remaining });
+    const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm, session, tools: [tool as never], maxTurns: 3, remainingWorkMs: () => remaining });
     const result = await loop.run('q');
     expect(result.finishReason).toBe('budget');
     expect(result.error).toContain('工作预算已用尽');

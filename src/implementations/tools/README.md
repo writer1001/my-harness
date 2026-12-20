@@ -4,6 +4,10 @@
 模型给的东西不可信。目录按能力域划分，护栏从工具里抽出来集中放在 `support`，避免同一条安全规则
 在十几个文件里各写一遍、各自漂移。
 
+配置派生的策略值（robots 开关、代理口径、站点浏览态、抓取/检索配额、记忆目录、trace 目录）
+由装配层按解析后的配置注入，工具构造契约不为它们设缺省：缺失即装配期编译错误，
+不在代码里另存一份真相。
+
 ```
 web/       取页面内容：抓取、渲染、云端整站、自建站点爬取、检索、正文清洗
 download/  取资源文件：直链下载、媒体下载、清单批量
@@ -17,7 +21,7 @@ index.ts   出口，只导出工具类与它们的参数类型；护栏必须按
 |---|---|---|
 | `web/fetch-tool.ts` | web-fetch | 取单个页面或接口，提正文；默认回 8000 字、单次上界 3 万字（写在参数 schema 里），find 定位命中窗口、focus 按关键词只回相关句、offset 翻页，结果全量进缓存；真实网络抓取有单题配额，用尽回 `[budget]` |
 | `web/render-tool.ts` | web-render | 无头浏览器渲染，取动态页正文、截图或钻进子框架；可注入登录态 |
-| `web/site-crawl-tool.ts` | site-crawl | 自建爬取循环，同域节流与三重限幅，逐页写缓存；match 只回命中行，单次注入总量有上限 |
+| `web/site-crawl-tool.ts` | site-crawl | 自建爬取循环，同域节流与三重限幅，逐页写缓存；match 只回命中行，单次注入总量有上限；url_template + page_range 按推算页码批量取回脚本生成的分页 |
 | `web/crawl-tool.ts` | web-crawl | 供应商侧整站遍历与正文提取，规则在云端执行 |
 | `web/search/` | web-search | 检索，契约、实现、消费三段分离；多家按优先级兜底（serper/tavily/duckduckgo），URL 归一化去重；自适应路由按下游抓取命中率重排并给故障后端冷却；单题真实检索有配额，用尽回 `[budget]` |
 | `web/relevant-excerpt.ts` | — | focus 摘录：按关键词给句子打分，按原文顺序拼回，不带任何题面词汇 |
@@ -50,7 +54,7 @@ index.ts   出口，只导出工具类与它们的参数类型；护栏必须按
 | `support/output-layout.ts` | — | 产物落点规则，纯函数 |
 | `support/manifest.ts` | — | 产物账本的读写 |
 | `support/tool-args.ts` | — | 参数校验失败的统一文案 |
-| `support/read-cap.ts` | — | 整读前的体积闸门 |
+| `support/read-cap.ts` | — | 整读前的体积闸门；三个读工具的缺省整读上限也在这里（`DEFAULT_MAX_FILE_MB`） |
 
 ## 并发安全声明
 
@@ -178,7 +182,16 @@ lost，那等于告诉模型丢了别再想；也不要归成 cached，重发并
 
 `web-fetch` 默认对 429 / 503 至多重试一次，尊重 `Retry-After` 与站点间隔；等待超过上限则不重试。显式空 `retry_on` 关闭状态码重试。
 
-`web-fetch` 另有两条限时弹性。**连续失败熔断**：同一 URL 连续失败两次（HTTP 非 2xx、超时、空正文）后，下一次调用直接回喂失败史与换源指引，不再发起网络请求；成功一次即清账，不同 URL 互不影响。**二进制体指引**：content-type 或魔数判定为图片、PDF 或压缩包时不读正文，直接告知类型、尺寸和下一步（图片走 OCR 或文本来源，PDF 走 file-download 加 document-read），不把非文本内容注入模型上下文。
+`web-fetch` 另有两条限时弹性。**连续失败熔断**：同一 URL 连续失败两次（HTTP 非 2xx、超时、空正文）后，下一次调用直接回喂失败史与换源指引，不再发起网络请求；成功一次即清账，不同 URL 互不影响。**二进制体指引**：content-type 或魔数判定为图片、PDF 或压缩包时不读正文，直接告知类型、尺寸和下一步（图片走 file-download 加 image-view，PDF 走 file-download 加 document-read），不把非文本内容注入模型上下文。
+
+**视觉与平台取证。** `image-view` 按魔数识别 PNG/JPEG/GIF/WebP，把本地图片以 base64 附件交给循环；
+`web-render` 在可读性正文很短或截图落盘时明确给出换通道指引（`mode=html` 看 DOM、
+`mode=screenshot` 截图后用 `image-view` 看图）。`platform-extract` 从 YouTube/抖音/微博/B 站的具体条目
+提取页面标记里真实存在的字段与图片地址；502、登录墙、风控一律响亮失败并附不猜测纪律，
+禁止用频道定位或账号简介替代题目问的具体条目。失败回执带结构化的 `unreachable.host`，
+让循环与模型都知道这是平台级障碍，别在该域继续试别的工具——循环的熔断计数优先读这个字段，
+参数解析只作退路。编排层另有**同类无效抓取熔断**：
+跨不同 URL 连续多次抓到页脚、空壳、选择器超时或登录墙时短路下一次同工具调用，不消耗抓取配额。
 
 ## 取消与截止的配合
 

@@ -11,7 +11,7 @@
  * 更保守，礼貌宁可过严。是否启用策略由用户配置 crawl.robots 决定，从不出现在工具参数里：
  * 礼貌开关归用户不归模型。取值本身是契约（types/crawl.ts），本模块只做解析与缓存。
  */
-import { safeFetch } from './safe-fetch.js';
+import { safeFetch, DEFAULT_MAX_REDIRECTS, type SafeFetchOptions } from './safe-fetch.js';
 import { MAX_ROBOTS_BODY, readCappedText } from './safe-body.js';
 
 /** 发给 robots.txt 与站点的 agent 标识（robots 匹配用，非浏览器 UA）。 */
@@ -119,6 +119,20 @@ export function parseRobots(text: string, userAgent: string = AGENT_UA): RobotsP
  */
 export const DEFAULT_ROBOTS_FETCH_MS = 5_000;
 
+/** 规则缓存的缺省 TTL（毫秒）：拉不到时 fail-open 且下次重拉，避免一次抽风把整站锁在"永久放行"。 */
+const DEFAULT_RULES_TTL_MS = 30 * 60_000;
+
+/** RobotsCache 的构造契约：网络实现与 SSRF 口径由宿主工具注入。 */
+export interface RobotsCacheOptions {
+  readonly fetchImpl?: typeof fetch;
+  readonly ttlMs?: number;
+  readonly timeoutMs?: number;
+  /** 仅供集成测试本地服务器；对外装配不开放。 */
+  readonly allowPrivate?: boolean;
+  /** 装配层注入：已知走代理时只按字面量判私址。 */
+  readonly viaProxy: boolean;
+}
+
 /**
  * 按 origin 缓存 robots 策略。fetchImpl 注入便于离线测试；allowPrivate 透自宿主工具。
  * robots 探测也是网络请求：私址且不放行时在发包前就被策略拒绝，拿礼貌检查当 SSRF 探针的
@@ -126,18 +140,17 @@ export const DEFAULT_ROBOTS_FETCH_MS = 5_000;
  */
 export class RobotsCache {
   private readonly entries = new Map<string, { at: number; promise: Promise<RobotsPolicy> }>();
-  private readonly fetchImpl: typeof fetch;
+  /** 每次 safeFetch 的共用参数（网络实现、私址/代理口径）：成组传向同一目标，只持这一份。 */
+  private readonly fetchOptions: SafeFetchOptions;
   private readonly ttlMs: number;
   private readonly timeoutMs: number;
-  private readonly allowPrivate: boolean;
-  private readonly viaProxy: boolean;
 
-  constructor(options: { fetchImpl?: typeof fetch; ttlMs?: number; timeoutMs?: number; allowPrivate?: boolean; viaProxy?: boolean } = {}) {
-    this.fetchImpl = options.fetchImpl ?? fetch;
-    this.ttlMs = options.ttlMs ?? 30 * 60_000;
+  constructor(options: RobotsCacheOptions) {
+    const fetchImpl = options.fetchImpl ?? fetch;
+    const allowPrivate = options.allowPrivate ?? false;
+    this.fetchOptions = { fetchImpl, maxRedirects: DEFAULT_MAX_REDIRECTS, allowPrivate, viaProxy: options.viaProxy };
+    this.ttlMs = options.ttlMs ?? DEFAULT_RULES_TTL_MS;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_ROBOTS_FETCH_MS;
-    this.allowPrivate = options.allowPrivate ?? false;
-    this.viaProxy = options.viaProxy ?? false;
   }
 
   policy(origin: string): Promise<RobotsPolicy> {
@@ -161,7 +174,7 @@ export class RobotsCache {
     const response = await safeFetch(`${origin}/robots.txt`, {
       headers: { 'User-Agent': AGENT_UA },
       signal: AbortSignal.timeout(this.timeoutMs),
-    }, { fetchImpl: this.fetchImpl, maxRedirects: 5, allowPrivate: this.allowPrivate, viaProxy: this.viaProxy });
+    }, this.fetchOptions);
     if (!response.ok) {return ALLOW_ALL;}
     // 正文同样过体积闸门：拒收则当"拉不到"处理，fail-open 且不缓存。
     const body = await readCappedText(response, MAX_ROBOTS_BODY);

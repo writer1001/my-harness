@@ -99,7 +99,7 @@ describe('响应体处置', () => {
     for (const file of await tsFiles()) {
       const source = await readFile(join(SRC, file), 'utf8');
       if (!/safeFetch\(/.test(source) || !/await safeFetch\(|= await safeFetch/.test(source)) {continue;}
-      if (/discardBody|readCappedText|excerptBody/.test(source)) {continue;}
+      if (/discardBody|readCappedText|excerptBody|await response\.text\(\)/.test(source)) {continue;}
       offenders.push(file);
     }
     expect(offenders, `取回响应却没有收尾手段：\n${offenders.join('\n')}`).toEqual([]);

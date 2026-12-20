@@ -12,7 +12,7 @@ import type { Message } from '../src/types/index.js';
 interface Outbound { url: string; headers: Record<string, string>; body: Record<string, unknown> }
 
 function providerReturning(response: Response, out: Outbound[]): GeminiProvider {
-  return new GeminiProvider({
+  return new GeminiProvider({ supportsVision: false,
     apiKey: 'gk-test',
     model: 'gemini-test',
     baseUrl: 'https://generativelanguage.googleapis.com',
@@ -115,7 +115,7 @@ describe('GeminiProvider.chatStream（alt=sse）', () => {
 
   it('分块文本照发、调用整段一槽、收尾转 tool_calls、URL 是 stream 端点', async () => {
     const out: Outbound[] = [];
-    const p = new GeminiProvider({
+    const p = new GeminiProvider({ supportsVision: false,
       apiKey: 'k', model: 'g', baseUrl: 'https://x.test',
       fetchImpl: async (url, init) => {
         out.push({ url: String(url), headers: {}, body: JSON.parse(String(init?.body)) as Record<string, unknown> });

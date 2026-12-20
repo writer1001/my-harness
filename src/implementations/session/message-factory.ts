@@ -59,10 +59,10 @@ export function isOriginalSystem(message: Message): boolean {
   return message.role === 'system' && !isSummaryMessage(message);
 }
 
-/** 造一条压缩摘要消息（system 角色，带 kind 标记）。 */
-export function createSummaryMessage(summary: string): Message {
+/** 造一条压缩摘要消息（system 角色，带 kind 标记）；传 id 时复用落盘身份，不重新生成。 */
+export function createSummaryMessage(summary: string, id?: string): Message {
   return {
-    id: randomUUID(),
+    id: id ?? randomUUID(),
     role: 'system',
     content: [{ type: 'text', text: summary }],
     createdAt: Date.now(),

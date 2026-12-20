@@ -32,7 +32,7 @@ describe('TraceRecorder：默认序列名分配', () => {
     const rec = new TraceRecorder({ outputDir: dir });
     expect(await rec.nextDefaultTitle()).toBe('session_1');
 
-    await rec.appendMeta('uuid-aaaa', '真正的标题', 'auto');
+    await rec.appendTitle('uuid-aaaa', '真正的标题', 'auto');
     await rec.recordRun({ ...runRecord, sessionId: 'uuid-aaaa' });
     expect(await rec.nextDefaultTitle()).toBe('session_1'); // 没有默认名被占用
   });
@@ -40,7 +40,7 @@ describe('TraceRecorder：默认序列名分配', () => {
   it('取既有默认名最大序号 +1；文件删后序号释放可重用', async () => {
     const dir = await tempDir();
     const rec = new TraceRecorder({ outputDir: dir });
-    await rec.appendMeta('a', 'session_2', 'default');
+    await rec.appendTitle('a', 'session_2', 'default');
     await rec.recordRun({ ...runRecord, sessionId: 'a' });
     expect(await rec.nextDefaultTitle()).toBe('session_3');
 
@@ -55,9 +55,9 @@ describe('listTraces withRecords（面板首屏复用同一次解析）', () => 
   it('缺省不带 records；开启后与 readTraceFile 逐条一致，且不改其它字段', async () => {
     const dir = await tempDir();
     const rec = new TraceRecorder({ outputDir: dir });
-    await rec.appendMeta('s1', '标题', 'auto');
+    await rec.appendTitle('s1', '标题', 'auto');
     await rec.recordRun({ ...runRecord, sessionId: 's1' });
-    await rec.recordCompaction('s1', '摘要', 2);
+    await rec.recordCompaction('s1', '摘要', 'anchor-1', 'summary-1');
 
     const bare = await listTraces(dir);
     expect(bare).toHaveLength(1);
@@ -76,10 +76,10 @@ describe('会话标题：meta 驱动的 list 与定位', () => {
   it('listTraces 标题取最后一条 meta；无 meta 回退 sessionId；仅 meta 无 run 也列出', async () => {
     const dir = await tempDir();
     const rec = new TraceRecorder({ outputDir: dir });
-    await rec.appendMeta('s1', 'session_1', 'default');
+    await rec.appendTitle('s1', 'session_1', 'default');
     await rec.recordRun({ ...runRecord, sessionId: 's1' });
-    await rec.appendMeta('s1', 'B站热门抓取', 'auto');
-    await rec.appendMeta('s2', '无run标题', 'manual'); // 只有 meta 也算记录（rename 中途态）
+    await rec.appendTitle('s1', 'B站热门抓取', 'auto');
+    await rec.appendTitle('s2', '无run标题', 'manual'); // 只有 meta 也算记录（rename 中途态）
 
     const entries = await listTraces(dir);
     const s1 = entries.find((e) => e.sessionId === 's1');
@@ -95,11 +95,11 @@ describe('会话标题：meta 驱动的 list 与定位', () => {
   it('resolveTraceTarget：ID 优先 → 标题唯一命中 → 歧义 → 未找到', async () => {
     const dir = await tempDir();
     const rec = new TraceRecorder({ outputDir: dir });
-    await rec.appendMeta('id-one', '同题', 'manual');
+    await rec.appendTitle('id-one', '同题', 'manual');
     await rec.recordRun({ ...runRecord, sessionId: 'id-one' });
-    await rec.appendMeta('id-two', '同题', 'manual');
+    await rec.appendTitle('id-two', '同题', 'manual');
     await rec.recordRun({ ...runRecord, sessionId: 'id-two' });
-    await rec.appendMeta('id-three', '独此', 'auto');
+    await rec.appendTitle('id-three', '独此', 'auto');
     await rec.recordRun({ ...runRecord, sessionId: 'id-three' });
 
     const byId = await resolveTraceTarget('id-one', dir);
@@ -118,7 +118,7 @@ describe('会话标题：meta 驱动的 list 与定位', () => {
   it('removeTrace：trace 文件与 todo 侧车一起删；产物目录不碰', async () => {
     const dir = await tempDir();
     const rec = new TraceRecorder({ outputDir: dir });
-    await rec.appendMeta('s9', 'session_9', 'default');
+    await rec.appendTitle('s9', 'session_9', 'default');
     await rec.recordRun({ ...runRecord, sessionId: 's9' });
     await rec.writeTodos('s9', [{ content: '事', status: 'pending' }]);
     await mkdir(join(dir, 'output'), { recursive: true });
@@ -152,11 +152,11 @@ describe('todo 侧车不变式：文件存在 ⇔ 清单非空', () => {
 describe('meta 事件对重放的影响', () => {
   it('replayHistory 忽略 meta（只按 run 追加、compact 替换）', () => {
     const records = [
-      { type: 'meta' as const, sessionId: 's', title: 't', at: 'x', origin: 'default' as const },
+      { type: 'meta' as const, kind: 'title' as const, sessionId: 's', title: 't', at: 'x', origin: 'default' as const },
       { type: 'run' as const, sessionId: 's', profileName: 'p', startedAt: 'x', endedAt: 'x',
         input: 'q', turns: 1, finishReason: 'stop', toolCallsCount: 0,
         messages: [msg('user', '一问'), msg('assistant', '一答')] },
-      { type: 'meta' as const, sessionId: 's', title: 't2', at: 'y', origin: 'auto' as const },
+      { type: 'meta' as const, kind: 'title' as const, sessionId: 's', title: 't2', at: 'y', origin: 'auto' as const },
     ];
     expect(replayHistory(records)).toHaveLength(2);
   });

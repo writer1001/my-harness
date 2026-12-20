@@ -13,6 +13,7 @@ import { listTraces } from '../trace/reader.js';
 import { type TraceRunRecord } from '../trace/recorder.js';
 import { mergeUsage } from '../utils/usage.js';
 import { auditArtifacts, auditTraces, DEFAULT_KEEP_DAYS, type ExpiredSession, type StraySidecar, type UnlistedArtifact } from '../governance/audit.js';
+import { DEFAULT_PRESET_DIR } from '../preset/index.js';
 import { applyArtifactAudit, applyTraceAudit } from '../governance/apply.js';
 import type { TokenUsage } from '../types/index.js';
 import { profileNames, type PanelContext } from './context.js';
@@ -131,7 +132,7 @@ export interface ProfileView {
 }
 
 export async function profilesView(ctx: PanelContext): Promise<readonly ProfileView[]> {
-  const dir = resolve(ctx.root, ctx.presetDir ?? 'profiles');
+  const dir = resolve(ctx.root, ctx.presetDir ?? DEFAULT_PRESET_DIR);
   const names = await profileNames(ctx);
   const out: ProfileView[] = [];
   for (const name of names) {

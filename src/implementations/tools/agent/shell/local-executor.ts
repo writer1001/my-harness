@@ -7,6 +7,7 @@
  */
 import { spawn } from 'node:child_process';
 import type { CommandExecutor, CommandResult, ExecuteOptions } from './executor.js';
+import { aborted } from '../../../../utils/abort.js';
 
 export class LocalCommandExecutor implements CommandExecutor {
   execute(command: string, options: ExecuteOptions): Promise<CommandResult> {
@@ -23,10 +24,10 @@ export class LocalCommandExecutor implements CommandExecutor {
       }, options.timeoutMs);
 
       // 运行级取消：强杀与超时同路，但留独立标记供上层区分文案。
-      let aborted = false;
-      const onAbort = (): void => { aborted = true; child.kill('SIGKILL'); };
+      let wasAborted = false;
+      const onAbort = (): void => { wasAborted = true; child.kill('SIGKILL'); };
       if (options.signal !== undefined) {
-        if (options.signal.aborted) {onAbort();}
+        if (aborted(options.signal)) {onAbort();}
         else {options.signal.addEventListener('abort', onAbort, { once: true });}
       }
 
@@ -36,7 +37,7 @@ export class LocalCommandExecutor implements CommandExecutor {
       child.on('close', (code) => {
         clearTimeout(timer);
         options.signal?.removeEventListener('abort', onAbort);
-        resolve({ exitCode: code ?? 1, stdout, stderr, timedOut, ...(aborted ? { aborted } : {}) });
+        resolve({ exitCode: code ?? 1, stdout, stderr, timedOut, ...(wasAborted ? { aborted: wasAborted } : {}) });
       });
     });
   }

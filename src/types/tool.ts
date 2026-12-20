@@ -104,11 +104,23 @@ export type ToolResultSource =
  *
  * 失败不是异常而是返回值——循环把 `{ ok: false }` 原样回喂给模型，让它自己改道，
  * 一次工具失败不该终结整轮任务。`error` 因此是写给人和模型读的说明，不是堆栈；
- * `errorKind` 是写给审计看的事实类别，`source`（成功分支）写给审计看来源。
+ * `errorKind` 是写给审计看的事实类别，`source`（成功分支）写给审计看来源；
+ * `images`（成功分支）携带内联图像附件，由循环转成模型可读的图片消息。
  */
+/** 工具产物里的图片附件：base64 载荷，由循环转成模型可读的内联图片消息。 */
+export interface ImageAttachment {
+  readonly mediaType: string;
+  readonly data: string;
+}
+
+/** 平台级不可达：错误回执里带 host，让循环与模型都知道这是域名级障碍，别在该域继续试工具。 */
+export interface UnreachableSignal {
+  readonly host: string;
+}
+
 export type ToolResult<TData extends string = string> =
-  | { readonly ok: true; readonly data: TData; readonly source?: ToolResultSource }
-  | { readonly ok: false; readonly error: string; readonly errorKind?: ToolErrorKind };
+  | { readonly ok: true; readonly data: TData; readonly source?: ToolResultSource; readonly images?: readonly ImageAttachment[] | undefined }
+  | { readonly ok: false; readonly error: string; readonly errorKind?: ToolErrorKind; readonly unreachable?: UnreachableSignal | undefined };
 
 /**
  * 模型可以调用的能力。

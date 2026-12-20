@@ -13,7 +13,7 @@ import { z } from 'zod';
 import type { JSONSchema, Tool, ToolContext, ToolResult } from '../../../types/index.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { parseToolArgs } from '../support/tool-args.js';
-import { HttpFetcher, type PageFetcher } from '../../fetcher/index.js';
+import { HttpFetcher, DEFAULT_FETCH_TIMEOUT_MS, type PageFetcher } from '../../fetcher/index.js';
 import { BilibiliAdapter, parseBiliTarget, type BiliPost, type BiliVideo } from '../../adapters/bilibili.js';
 
 export const bilibiliParameters = z.object({
@@ -28,6 +28,8 @@ export type BilibiliArgs = z.infer<typeof bilibiliParameters>;
 
 export interface BilibiliToolOptions {
   readonly fetcher?: PageFetcher;   // 测试注入；缺省用冷 HTTP 通道
+  /** 装配层按代理解析注入：冷 HTTP 通道据此决定 SSRF 是否只按字面量判。 */
+  readonly viaProxy: boolean;
 }
 
 export class BilibiliTool implements Tool {
@@ -47,9 +49,9 @@ export class BilibiliTool implements Tool {
 
   private readonly adapter: BilibiliAdapter;
 
-  constructor(options: BilibiliToolOptions = {}) {
+  constructor(options: BilibiliToolOptions) {
     // 不注入站点浏览态：带游客 cookie 访问该接口可能被风控拒绝。
-    this.adapter = new BilibiliAdapter(options.fetcher ?? new HttpFetcher());
+    this.adapter = new BilibiliAdapter(options.fetcher ?? new HttpFetcher({ viaProxy: options.viaProxy, defaultTimeoutMs: DEFAULT_FETCH_TIMEOUT_MS }));
   }
 
   async execute(args: unknown, context: ToolContext): Promise<ToolResult> {

@@ -60,7 +60,7 @@ describe('RobotsCache（拉取与容错）', () => {
 
   it('缓存命中不重复拉取；按 origin 分键', async () => {
     let hits = 0;
-    const cache = new RobotsCache({
+    const cache = new RobotsCache({ viaProxy: false,
       fetchImpl: (async () => {
         hits += 1;
         return new Response(robotsBody, { status: 200 });
@@ -76,7 +76,7 @@ describe('RobotsCache（拉取与容错）', () => {
 
   it('4xx 是确定答复→缓存；瞬时错误 fail-open 且不缓存，下次重拉', async () => {
     let calls = 0;
-    const cache = new RobotsCache({
+    const cache = new RobotsCache({ viaProxy: false,
       fetchImpl: (async () => {
         calls += 1;
         if (calls === 1) {return new Response('', { status: 404 });}

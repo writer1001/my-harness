@@ -33,6 +33,12 @@ interface CacheRecord {
   readonly lastModified?: string;
 }
 
+/** 写入缓存时的服务器指纹：ETag 与 Last-Modified，供后续条件再验证。 */
+export interface CacheWriteMeta {
+  readonly etag?: string;
+  readonly lastModified?: string;
+}
+
 /** 缓存查询结果：正文、新鲜度与再验证所需的服务器指纹。 */
 export interface CacheEntry {
   /** 缓存的响应正文。 */
@@ -129,7 +135,7 @@ export class ResponseCache {
     };
   }
 
-  async set(key: string, label: string, body: string, meta: { etag?: string; lastModified?: string } = {}): Promise<void> {
+  async set(key: string, label: string, body: string, meta: CacheWriteMeta = {}): Promise<void> {
     if (this.config.readOnly) {return;}
     const path = this.pathFor(key);
     if (path === undefined) {

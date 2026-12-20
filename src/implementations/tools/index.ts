@@ -40,6 +40,9 @@ export type { FileWriteToolArgs, FileWriteToolOptions } from './fs/file-write-to
 export { FileReadTool, fileReadParameters } from './fs/file-read-tool.js';
 export type { FileReadToolArgs, FileReadToolOptions } from './fs/file-read-tool.js';
 
+export { ImageViewTool, imageViewParameters, DEFAULT_IMAGE_MAX_BYTES, HARD_IMAGE_MAX_BYTES } from './fs/image-view-tool.js';
+export type { ImageViewArgs, ImageViewToolOptions } from './fs/image-view-tool.js';
+
 export { InputReadTool, inputReadParameters } from './fs/input-read-tool.js';
 export type { InputReadToolArgs, InputReadToolOptions } from './fs/input-read-tool.js';
 
@@ -69,6 +72,9 @@ export type { TaskToolArgs, TaskToolOptions, SubagentRequest, SubagentOutcome, S
 
 export { BilibiliTool, bilibiliParameters } from './sites/bilibili-tool.js';
 export type { BilibiliArgs, BilibiliToolOptions } from './sites/bilibili-tool.js';
+
+export { PlatformExtractTool, platformExtractParameters } from './sites/platform-tool.js';
+export type { PlatformExtractArgs, PlatformExtractToolOptions } from './sites/platform-tool.js';
 
 export {
   createSearchProvider,

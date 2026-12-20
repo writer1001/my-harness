@@ -19,6 +19,7 @@ import { SiteCrawlTool } from '../src/implementations/tools/web/site-crawl-tool.
 import { FileDownloadTool } from '../src/implementations/tools/download/file-download-tool.js';
 import { discardBody, readCappedText } from '../src/implementations/tools/support/safe-body.js';
 import { safeFetch } from '../src/implementations/tools/support/safe-fetch.js';
+import { SiteSession } from '../src/implementations/tools/support/site-session.js';
 
 const ctx = { sessionId: 'test' };
 
@@ -90,7 +91,7 @@ describe('safeFetch 的重定向链', () => {
     const last = fakeResponse({ status: 200, contentType: 'text/html', chunks: ['终点正文'] });
     const spy = queue(h1.response, h2.response, last.response);
     const r = await safeFetch('https://files.example.test/1', { method: 'GET' },
-      { fetchImpl: spy.fetch, allowPrivate: true });
+      { viaProxy: false, fetchImpl: spy.fetch, allowPrivate: true });
     expect(r.status).toBe(200);
     expect(spy.calls()).toBe(3);
     expect(h1.released()).toBe(true);
@@ -101,7 +102,7 @@ describe('safeFetch 的重定向链', () => {
     const hop = fakeResponse({ status: 302, contentType: 'text/html', location: 'https://files.example.test/again', ended: false });
     const spy = queue(hop.response, hop.response, hop.response);
     await expect(safeFetch('https://files.example.test/1', { method: 'GET' },
-      { fetchImpl: spy.fetch, allowPrivate: true, maxRedirects: 2 })).rejects.toThrow('redirect chain');
+      { viaProxy: false, fetchImpl: spy.fetch, allowPrivate: true, maxRedirects: 2 })).rejects.toThrow('redirect chain');
     expect(hop.released()).toBe(true);
   });
 });
@@ -132,7 +133,7 @@ describe('discardBody 与体积闸门', () => {
 describe('web-fetch 对失败响应的处置', () => {
   it('非 2xx 不读正文，但连接必须回到池里', async () => {
     const { response, released } = fakeResponse({ status: 403, contentType: 'text/html', ended: false });
-    const tool = new FetchTool({ robotsDefault: 'ignore', allowPrivate: true, fetchImpl: queue(response).fetch });
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }), robotsDefault: 'ignore', allowPrivate: true, fetchImpl: queue(response).fetch });
     const r = await tool.execute({ url: 'https://files.example.test/x' }, ctx);
     expect(r.ok).toBe(false);
     expect(released()).toBe(true);
@@ -142,7 +143,7 @@ describe('web-fetch 对失败响应的处置', () => {
     const first = fakeResponse({ status: 429, contentType: 'text/plain', ended: false });
     const last = fakeResponse({ status: 429, contentType: 'text/plain', chunks: ['请求过于频繁，请 30 秒后再试'] });
     const spy = queue(first.response, last.response);
-    const tool = new FetchTool({
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }),
       robotsDefault: 'ignore', allowPrivate: true, maxRetries: 1, retryDelayMs: 1, fetchImpl: spy.fetch,
     });
     const r = await tool.execute({ url: 'https://files.example.test/x', retry_on: [429] }, ctx);
@@ -155,7 +156,7 @@ describe('web-fetch 对失败响应的处置', () => {
 
   it('取消不得被伪装成一次成功抓取（回归：旧顺序先回落到陈旧副本，交出旧内容还算成功）', async () => {
     const ac = new AbortController();
-    const tool = new FetchTool({
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }),
       robotsDefault: 'ignore', allowPrivate: true,
       fetchImpl: (async () => {ac.abort(); throw Object.assign(new Error('aborted'), { name: 'AbortError' });}) as unknown as typeof fetch,
     });
@@ -168,21 +169,21 @@ describe('web-fetch 对失败响应的处置', () => {
     const first = fakeResponse({ status: 503, contentType: 'text/plain', ended: false });
     const second = fakeResponse({ status: 200, contentType: 'text/plain', chunks: ['正常正文'] });
     const spy = queue(first.response, second.response);
-    const result = await new FetchTool({ robotsDefault: 'ignore', allowPrivate: true, retryDelayMs: 1, fetchImpl: spy.fetch })
+    const result = await new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }), robotsDefault: 'ignore', allowPrivate: true, retryDelayMs: 1, fetchImpl: spy.fetch })
       .execute({ url: 'https://files.example.test/x' }, ctx);
     expect(result.ok).toBe(true);
     expect(spy.calls()).toBe(2);
     expect(first.released()).toBe(true);
 
     const limited = queue(new Response(null, { status: 429, headers: { 'retry-after': '90' } }));
-    const rejected = await new FetchTool({ robotsDefault: 'ignore', allowPrivate: true, fetchImpl: limited.fetch })
+    const rejected = await new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }), robotsDefault: 'ignore', allowPrivate: true, fetchImpl: limited.fetch })
       .execute({ url: 'https://files.example.test/x' }, ctx);
     expect(rejected.ok === false && rejected.error).toContain('未重试');
     expect(limited.calls()).toBe(1);
   });
 
   it('声明的单次调用截止覆盖实际最坏链（初请 + 预热 + 全部重试 + 三角退避 + robots + 礼貌等待）', () => {
-    const tool = new FetchTool({ timeoutMs: 30_000, maxRetries: 2, retryDelayMs: 1_000 });
+    const tool = new FetchTool({ robotsDefault: 'respect', viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }), timeoutMs: 30_000, maxRetries: 2, retryDelayMs: 1_000 });
     // 预热跳不占重试额度，且触发预热的初请本身也可能慢到接近一跳超时：实际最坏是
     // (retries+3) 跳请求，退避是三角和（1s+2s）。前一版把预热计入却仍漏了初请那一跳。
     expect(tool.timeoutMs).toBeGreaterThanOrEqual(30_000 * 5 + 3_000);
@@ -193,7 +194,7 @@ describe('web-fetch 对失败响应的处置', () => {
 describe('site-crawl 的逐页处置', () => {
   it('起始页非 2xx 不留悬挂连接，且整轮不算失败', async () => {
     const denied = fakeResponse({ status: 404, contentType: 'text/html', ended: false });
-    const tool = new SiteCrawlTool({
+    const tool = new SiteCrawlTool({ viaProxy: false, session: new SiteSession({ enabled: true }),
       robotsDefault: 'ignore', allowPrivate: true, timeoutMs: 5_000, fetchImpl: queue(denied.response).fetch,
     });
     const r = await tool.execute({ url: 'https://files.example.test/', max_depth: 1, limit: 2, delay_ms: 0 }, ctx);
@@ -205,7 +206,7 @@ describe('site-crawl 的逐页处置', () => {
     const root = fakeResponse({ status: 200, contentType: 'text/html', chunks: ['<html><body><a href="/api">api 端点说明</a></body></html>'] });
     const json = fakeResponse({ status: 200, contentType: 'application/json', ended: false });
     const spy = queue(root.response, json.response);
-    const tool = new SiteCrawlTool({
+    const tool = new SiteCrawlTool({ viaProxy: false, session: new SiteSession({ enabled: true }),
       robotsDefault: 'ignore', allowPrivate: true, timeoutMs: 5_000, fetchImpl: spy.fetch,
     });
     const r = await tool.execute({ url: 'https://files.example.test/', max_depth: 1, limit: 2, delay_ms: 0 }, ctx);
@@ -218,7 +219,7 @@ describe('site-crawl 的逐页处置', () => {
 describe('file-download 的拒收路径', () => {
   it('返回 HTML 时不写盘也不留连接', async () => {
     const { response, released } = fakeResponse({ status: 200, contentType: 'text/html', ended: false });
-    const tool = new FileDownloadTool({ root: '/tmp/myharness-dl-none', robotsDefault: 'ignore', fetchImpl: queue(response).fetch });
+    const tool = new FileDownloadTool({ viaProxy: false, root: '/tmp/myharness-dl-none', robotsDefault: 'ignore', fetchImpl: queue(response).fetch });
     const r = await tool.execute({ url: 'https://files.example.test/page.html' }, ctx);
     expect(r.ok).toBe(false);
     if (!r.ok) {expect(r.error).toContain('HTML');}
@@ -233,7 +234,7 @@ describe('file-download 的拒收路径', () => {
     });
     const headers = new Headers({ 'content-type': 'application/octet-stream', 'content-length': String(400 * 1024 * 1024) });
     const response = { ok: true, status: 200, statusText: 'OK', url: 'https://files.example.test/big.bin', headers, body } as unknown as Response;
-    const tool = new FileDownloadTool({ root: '/tmp/myharness-dl-none', robotsDefault: 'ignore', fetchImpl: queue(response).fetch });
+    const tool = new FileDownloadTool({ viaProxy: false, root: '/tmp/myharness-dl-none', robotsDefault: 'ignore', fetchImpl: queue(response).fetch });
     const r = await tool.execute({ url: 'https://files.example.test/big.bin', max_mb: 200 }, ctx);
     expect(r.ok).toBe(false);
     if (!r.ok) {expect(r.error).toContain('未开始下载');}

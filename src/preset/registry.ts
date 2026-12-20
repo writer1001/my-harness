@@ -16,6 +16,9 @@ export type Disposer = () => void;
 /** 工具工厂函数：接收上下文，产出工具实例。 */
 export type ToolFactory<TCtx> = (context: TCtx) => Tool;
 
+/** 登记簿的内部状态快照：名称与工厂引用的成对集合（不依赖上下文类型）。 */
+export type RegistrySnapshot = readonly (readonly [string, ToolFactory<never>])[];
+
 /**
  * 泛型类：TCtx 是"构造工具所需的上下文类型"。
  * 注册表不指定上下文具体是什么，由实例化方指定（本项目是 ResolvedConfig）。
@@ -84,6 +87,3 @@ export class ToolRegistry<TCtx> {
     return this.factories.size;
   }
 }
-
-/** 登记簿的内部状态快照：名称与工厂引用的成对集合（不依赖上下文类型）。 */
-export type RegistrySnapshot = readonly (readonly [string, ToolFactory<never>])[];

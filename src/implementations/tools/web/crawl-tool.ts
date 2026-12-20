@@ -19,6 +19,9 @@ import { MAX_API_BODY, MAX_ERROR_DETAIL, readCappedText } from '../support/safe-
 /** 每页正文注入模型的最大字符数；整站结果靠它约束总 token 规模。 */
 const MAX_PAGE_CHARS = 2_000;
 
+/** 整站爬取的缺省总时限（毫秒）：也是 Tool.execute 的挂钟截止（Tool 契约）。 */
+const DEFAULT_TIMEOUT_MS = 120_000;
+
 export const crawlParameters = z.object({
   url: z.string().describe('站点根 URL（绝对 http(s)）'),
   mode: z.enum(['crawl', 'map']).default('crawl')
@@ -72,7 +75,7 @@ export class CrawlTool implements Tool {
     this.apiKey = options.apiKey;
     // 本值即 Tool.execute 的挂钟截止（Tool 契约）；内部 fetch 信号用同值——先到期的是
     // 带错误文案的 fetch abort，编排层 race 只做"工具不自律"时的兜底。
-    this.timeoutMs = options.timeoutMs ?? 120_000;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.doFetch = options.fetchImpl ?? fetch;
   }
 

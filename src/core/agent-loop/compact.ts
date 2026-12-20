@@ -20,7 +20,9 @@ const DEFAULT_SUMMARIZE_PROMPT = '把以下对话压缩成简要摘要，保留�
 export interface CompactResult {
   readonly changed: boolean;
   readonly summary?: string;      // 发生压缩时的摘要文本
-  readonly keepRecent?: number;   // 发生压缩时的保留条数
+  readonly keepRecent?: number;   // 发生压缩时的保留条数（仅呈现用，重放不依赖）
+  readonly startMessageId?: string; // 保留段第一条消息的 id（重放锚点）
+  readonly summaryMessageId?: string; // 摘要消息自身的 id（重放时复用）
   readonly usage?: TokenUsage;    // 摘要调用用量
   readonly error?: string;        // 压缩失败原因（仅诊断展示用，不阻断主流程）
 }
@@ -43,8 +45,8 @@ export async function compactSession(
 
   try {
     const { summary, usage } = await summarize(llm, older, config.summarizePrompt);
-    session.compact(summary, config.keepRecent);
-    return { changed: true, summary, keepRecent: config.keepRecent, ...(usage !== undefined ? { usage } : {}) };
+    const ids = session.compact(summary, config.keepRecent);
+    return { changed: true, summary, keepRecent: config.keepRecent, ...ids, ...(usage !== undefined ? { usage } : {}) };
   } catch (error: unknown) {
     // 压缩是锦上添花：失败只跳过并上报原因，由调用方播报，不阻断对话。
     return { changed: false, error: error instanceof Error ? error.message : String(error) };

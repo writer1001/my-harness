@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createMessage, createSummaryMessage, isOriginalSystem, isSummaryMessage, Session, SUMMARY_KIND } from '../src/implementations/session/index.js';
+import { createMessage, createSummaryMessage, isOriginalSystem, isSummaryMessage, Session, SUMMARY_KIND, compactionStart } from '../src/implementations/session/index.js';
 import { COMPACT_EVENT, replayHistory } from '../src/trace/index.js';
 import type { Message } from '../src/types/index.js';
 import type { TraceRecord } from '../src/trace/index.js';
@@ -30,9 +30,10 @@ describe('replayHistory（run 追加 + compact 替换重放）', () => {
   });
 
   it('compact 事件用摘要替换更早消息', () => {
+    const early = [msg('user', '早期1'), msg('assistant', '早期2'), msg('user', '早期3'), msg('assistant', '早期4')];
     const records: TraceRecord[] = [
-      run([msg('user', '早期1'), msg('assistant', '早期2'), msg('user', '早期3'), msg('assistant', '早期4')]),
-      { type: 'compact', summary: '摘要', keepRecent: 2 },
+      run(early),
+      { type: 'compact', summary: '摘要', startMessageId: early[2]?.id ?? '', summaryMessageId: 'summary-1' },
       run([msg('user', '后续问'), msg('assistant', '后续答')]),
     ];
     const history = replayHistory(records);
@@ -41,6 +42,30 @@ describe('replayHistory（run 追加 + compact 替换重放）', () => {
     expect(history[0]?.role).toBe('system');
     expect(history[0]?.content).toEqual([{ type: 'text', text: '摘要' }]);
     expect(history[0]?.metadata).toEqual({ kind: 'summary' });
+    expect(history[0]?.id).toBe('summary-1');
+  });
+
+  it('锚点指向前一条摘要：摘要 id 稳定，双压缩重放与实时窗口逐字段同形', () => {
+    const first = [msg('user', '早期1'), msg('assistant', '早期1答'), msg('user', '早期2'), msg('assistant', '早期2答'), msg('user', '近期1'), msg('assistant', '近期1答')];
+    const session = new Session({ initialHistory: first });
+    const c1 = session.compact('摘要一', 2);
+    const later = [msg('user', '后续问'), msg('assistant', '后续答')];
+    for (const m of later) {session.append(m);}
+    const c2 = session.compact('摘要二', 5);
+    // 第二次压缩的切点落在第一次的摘要上——锚点地址必须是可持久化的摘要身份。
+    expect(c2.startMessageId).toBe(c1.summaryMessageId);
+
+    const records: TraceRecord[] = [
+      run(first),
+      { type: COMPACT_EVENT, summary: '摘要一', startMessageId: c1.startMessageId, summaryMessageId: c1.summaryMessageId },
+      run(later),
+      { type: COMPACT_EVENT, summary: '摘要二', startMessageId: c2.startMessageId, summaryMessageId: c2.summaryMessageId },
+    ];
+    const replayed = replayHistory(records);
+    const live = session.getHistory();
+    expect(replayed.map((m) => m.id)).toEqual(live.map((m) => m.id));
+    expect(replayed.map((m) => ({ role: m.role, content: m.content, metadata: m.metadata })))
+      .toEqual(live.map((m) => ({ role: m.role, content: m.content, metadata: m.metadata })));
   });
 });
 
@@ -61,7 +86,7 @@ describe('压缩身份（会话层标记 × 记录层判别）', () => {
     expect(SUMMARY_KIND).toBe('summary');
   });
 
-  it('实时压缩与重放压缩产出同形摘要（除身份与时间戳）', () => {
+  it('实时压缩与重放压缩产出同形且身份稳定（摘要 id 复用，不重新生成）', () => {
     const messages = [
       createMessage({ role: 'system', content: '原始指令' }),
       createMessage({ role: 'user', content: '早期一问' }),
@@ -73,12 +98,15 @@ describe('压缩身份（会话层标记 × 记录层判别）', () => {
     session.compact('同一份摘要', 2);
     const live = session.getHistory().find(isSummaryMessage);
 
-    const records: TraceRecord[] = [{ type: COMPACT_EVENT, summary: '同一份摘要', keepRecent: 2 }];
+    const records: TraceRecord[] = [
+      run(messages),
+      { type: COMPACT_EVENT, summary: '同一份摘要', startMessageId: messages[3]?.id ?? '', summaryMessageId: live?.id ?? '' },
+    ];
     const replayed = replayHistory(records).find(isSummaryMessage);
 
-    // 形状完全一致：id 与 createdAt 是身份与时刻，不参与同形判定。
+    // 形状与身份完全一致：摘要 id 落盘复用；createdAt 是各自生成的时刻，不参与判定。
     expect(shape(live)).toEqual(shape(replayed));
-    expect(live?.id === replayed?.id).toBe(false);
+    expect(live?.id).toBe(replayed?.id);
   });
 
   it('摘要不被当作原始系统指令，原始指令不被当作摘要', () => {
@@ -93,10 +121,11 @@ describe('压缩身份（会话层标记 × 记录层判别）', () => {
   });
 
   it('连续两次压缩只留最新一份摘要（重放不叠加）', () => {
+    const early = [createMessage({ role: 'system', content: '原始指令' }), createMessage({ role: 'user', content: '问' })];
     const records: TraceRecord[] = [
-      run([createMessage({ role: 'system', content: '原始指令' }), createMessage({ role: 'user', content: '问' })]),
-      { type: COMPACT_EVENT, summary: '摘要一', keepRecent: 1 },
-      { type: COMPACT_EVENT, summary: '摘要二', keepRecent: 1 },
+      run(early),
+      { type: COMPACT_EVENT, summary: '摘要一', startMessageId: early[1]?.id ?? '', summaryMessageId: 'summary-1' },
+      { type: COMPACT_EVENT, summary: '摘要二', startMessageId: early[1]?.id ?? '', summaryMessageId: 'summary-2' },
     ];
     const history = replayHistory(records);
     expect(history.filter(isSummaryMessage).map((m) => m.content)).toEqual([[{ type: 'text', text: '摘要二' }]]);
@@ -104,5 +133,26 @@ describe('压缩身份（会话层标记 × 记录层判别）', () => {
     // 系统指令同受影响——它不在 keepRecent 里就会被挤掉，这正是"摘要不被当作原始指令"要紧的原因。
     expect(history.filter(isOriginalSystem)).toHaveLength(0);
     expect(history.map((m) => m.role)).toEqual(['system', 'user']);
+  });
+
+  it('锚点消息不在历史中：抛错，不重算、不静默兼容', () => {
+    const records: TraceRecord[] = [
+      run([msg('user', '问'), msg('assistant', '答')]),
+      { type: COMPACT_EVENT, summary: '摘要', startMessageId: 'not-in-history', summaryMessageId: 'summary-1' },
+    ];
+    expect(() => replayHistory(records)).toThrow('compact 锚点消息不在历史中');
+  });
+});
+
+describe('compactionStart 对 tool-image 附件的配对保护', () => {
+  it('切点不落在 tool 结果与其图片附件之间，也不落在孤立附件上', () => {
+    const call = createMessage({ role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'image-view', arguments: {} }] });
+    const tool = createMessage({ role: 'tool', content: [{ type: 'tool_result', toolCallId: 'c1', content: 'ok', isError: false }], toolCallId: 'c1' });
+    const image = createMessage({ role: 'user', content: [{ type: 'image_data', mediaType: 'image/png', data: 'AAAA' }], metadata: { kind: 'tool-image', toolCallId: 'c1' } });
+    const history = [msg('user', '看图'), call, tool, image, msg('assistant', '答')];
+    // keepRecent=2 时期望切点停在 call 而不是 image（否则保留区以孤立附件开头）。
+    const start = compactionStart(history, 2);
+    expect(history[start]?.role).toBe('assistant');
+    expect(history.slice(start).map((m) => m.role)).toEqual(['assistant', 'tool', 'user', 'assistant']);
   });
 });

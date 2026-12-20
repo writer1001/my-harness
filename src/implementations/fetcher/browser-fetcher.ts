@@ -12,15 +12,20 @@
 import { chromium } from 'playwright';
 import type { Browser } from 'playwright';
 import { isPrivateTarget } from '../tools/support/private-ip.js';
-import { proxyActiveFromEnv } from '../../utils/net-error.js';
 import {
   BLOCKED_FOR_TEXT, browserContextOptions, browserLaunchOptions, decideRoute,
 } from '../tools/support/browser-launch.js';
 import { type FetchOptions, type FetchResult, type PageFetcher } from './fetcher.js';
 
+/** 单次取回的缺省挂钟上限（毫秒）：比 HTTP 通道宽，容纳脚本执行与网络静默。 */
+const DEFAULT_TIMEOUT_MS = 45_000;
+/** 网络静默等待的缺省上限（毫秒）：SPA 水合后还会继续拉数据，拿不到不算失败。 */
+const DEFAULT_QUIET_MS = 8_000;
+
 export interface BrowserFetcherOptions {
   readonly allowPrivate?: boolean;
-  readonly viaProxy?: boolean;
+  /** 装配层按代理解析注入：为真时内网的域名解析层判定跳过（见 private-ip）。 */
+  readonly viaProxy: boolean;
   readonly proxy?: string;
   /** 单次取回的挂钟，缺省取构造函数的默认值；比 HTTP 通道宽以容纳脚本执行与网络静默。 */
   readonly timeoutMs?: number;
@@ -39,12 +44,12 @@ export class BrowserFetcher implements PageFetcher {
   /** hostname → 是否内网 的跨调用缓存：route 逐请求触发，每次重新解析太慢。 */
   private readonly privateCache = new Map<string, Promise<boolean>>();
 
-  constructor(options: BrowserFetcherOptions = {}) {
+  constructor(options: BrowserFetcherOptions) {
     this.allowPrivate = options.allowPrivate ?? false;
     this.proxy = options.proxy;
-    this.viaProxy = options.viaProxy ?? (options.proxy !== undefined || proxyActiveFromEnv());
-    this.timeoutMs = options.timeoutMs ?? 45_000;
-    this.quietMs = options.quietMs ?? 8_000;
+    this.viaProxy = options.viaProxy;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.quietMs = options.quietMs ?? DEFAULT_QUIET_MS;
   }
 
   async fetch(url: string, options: FetchOptions = {}): Promise<FetchResult> {

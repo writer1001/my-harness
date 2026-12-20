@@ -37,7 +37,7 @@ function makeRuntime({ dir, reply, autoTitle = true, newSession = true }: Runtim
   const session = new Session();
   session.append(createSystemMessage('sys'));
   return {
-    agent: new AgentLoop({ llm, session, tools: [], maxTurns: 2, modelDefaults: {} }),
+    agent: new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm, session, tools: [], maxTurns: 2, modelDefaults: {} }),
     session,
     llm,
     titleLlm: llm,
@@ -65,8 +65,11 @@ describe('新会话命名流（default → auto 覆盖链，落盘为 meta 序�
     expect(result.finishReason).toBe('stop');
 
     const metas = await metasOf(dir, runtime.session.id);
-    expect(metas.map((m) => (m.type === 'meta' ? m.origin : '?'))).toEqual(['default', 'auto']);
-    const [def, auto] = metas as [Extract<typeof metas[number], { type: 'meta' }>, Extract<typeof metas[number], { type: 'meta' }>];
+    expect(metas.map((m) => (m.type === 'meta' && m.kind === 'title' ? m.origin : '?'))).toEqual(['default', 'auto']);
+    const [def, auto] = metas as [
+      Extract<typeof metas[number], { type: 'meta'; kind: 'title' }>,
+      Extract<typeof metas[number], { type: 'meta'; kind: 'title' }>,
+    ];
     expect(def?.title).toBe('session_1');
     // Scripted 的标题原料即回答文本本身。
     expect(auto?.title).toBe('B站热门视频抓取完成');
@@ -109,7 +112,7 @@ describe('新会话命名流（default → auto 覆盖链，落盘为 meta 序�
   it('序号延续：目录已有 session_2 时新会话得名 session_3', async () => {
     const dir = await tempDir();
     const rec = new TraceRecorder({ outputDir: dir });
-    await rec.appendMeta('old', 'session_2', 'default');
+    await rec.appendTitle('old', 'session_2', 'default');
     const runtime = makeRuntime({ dir, reply: '答', autoTitle: false });
     await runAndRecord(runtime, '问', noopViewer);
     const metas = await metasOf(dir, runtime.session.id);

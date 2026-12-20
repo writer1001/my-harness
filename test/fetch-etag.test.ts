@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FetchTool } from '../src/implementations/tools/web/fetch-tool.js';
 import { ResponseCache } from '../src/implementations/cache/response-cache.js';
+import { SiteSession } from '../src/implementations/tools/support/site-session.js';
 
 const ctx = { sessionId: 'test' };
 const created: string[] = [];
@@ -24,7 +25,7 @@ describe('FetchTool × ETag 条件再验证', () => {
     const cache = await tempCache(30); // 30ms TTL：够测"新鲜→过期→再验证→重新新鲜"三段
     const captured: Captured[] = [];
     let calls = 0;
-    const tool = new FetchTool({
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }),
       robotsDefault: 'ignore', allowPrivate: true, cache,
       fetchImpl: (async (_u: RequestInfo | URL, init?: RequestInit) => {
         calls += 1;
@@ -60,7 +61,7 @@ describe('FetchTool × ETag 条件再验证', () => {
     const cache = await tempCache(1);
     const captured: Captured[] = [];
     let calls = 0;
-    const tool = new FetchTool({
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }),
       robotsDefault: 'ignore', allowPrivate: true, cache,
       fetchImpl: (async (_u: RequestInfo | URL, init?: RequestInit) => {
         calls += 1;
@@ -81,7 +82,7 @@ describe('FetchTool × ETag 条件再验证', () => {
   it('再验证请求失败 → 降级返回旧副本（stale 优于无）', async () => {
     const cache = await tempCache(1);
     let calls = 0;
-    const tool = new FetchTool({
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }),
       robotsDefault: 'ignore', allowPrivate: true, cache,
       fetchImpl: (async () => {
         calls += 1;
@@ -106,7 +107,7 @@ describe('FetchTool × ETag 条件再验证', () => {
   it('内容有变（200 新正文）→ 缓存更新，不带旧指纹命中', async () => {
     const cache = await tempCache(1);
     let calls = 0;
-    const tool = new FetchTool({
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }),
       robotsDefault: 'ignore', allowPrivate: true, cache,
       fetchImpl: (async () => {
         calls += 1;

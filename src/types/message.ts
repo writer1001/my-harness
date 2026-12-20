@@ -15,13 +15,19 @@ import type { ToolErrorKind, ToolResultSource } from './tool.js';
  * - `assistant` — 模型的输出，可能包含推理过程或工具调用。
  * - `tool`      — 执行模型请求的 {@link ToolCall} 后产生的结果。
  */
-// | 是 TS 的联合类型（Union Type），表示 MessageRole 只能是这四个字符串中的一个。
 export type MessageRole = 'system' | 'user' | 'assistant' | 'tool';
-//  内容的碎片化设计 (Part 家族)
+
 /** 纯文本内容片段。 */
 export interface TextPart {
   readonly type: 'text';
   readonly text: string;
+}
+
+/** 图像引用的定位信息：远程 URL 与可选的细节档位。 */
+export interface ImageUrl {
+  readonly url: string;
+  /** 转发给支持该特性的提供商的可选提示（例如 "auto"、"low"、"high"）。 */
+  readonly detail?: string;
 }
 
 /**
@@ -32,11 +38,20 @@ export interface TextPart {
  */
 export interface ImageUrlPart {
   readonly type: 'image_url';
-  readonly imageUrl: {
-    readonly url: string;
-    /** 转发给支持该特性的提供商的可选提示（例如 "auto"、"low"、"high"）。 */
-    readonly detail?: string;
-  };
+  readonly imageUrl: ImageUrl;
+}
+
+/**
+ * 内联 base64 图像：工具产物（本地下载的图片、页面截图）转成模型可读的图片消息。
+ * 与 {@link ImageUrlPart} 并存——远程 URL 留给题面图链，本地产物必须内联，
+ * 因为模型服务端无法访问运行机的本地文件。
+ */
+export interface ImageDataPart {
+  readonly type: 'image_data';
+  /** MIME 类型，如 image/png、image/jpeg。 */
+  readonly mediaType: string;
+  /** 不含 data: 前缀的 base64 载荷。 */
+  readonly data: string;
 }
 
 /** 模型为单次工具调用生成的参数，以原始 JSON 形式表示。 */
@@ -68,7 +83,7 @@ export interface ToolResultPart {
 }
 
 /** 一条消息能够携带的任意内容片段。 */
-export type MessagePart = TextPart | ImageUrlPart | ToolResultPart;
+export type MessagePart = TextPart | ImageUrlPart | ImageDataPart | ToolResultPart;
 
 /**
  * 消息的内容：始终是片段组成的数组。

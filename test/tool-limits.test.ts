@@ -61,7 +61,7 @@ describe('挂钟截止（单次工具调用）', () => {
       { reply: buildAssistantMessage('', [buildToolCall('hang', {}, 'c1')]) },
       { reply: buildAssistantMessage('换个办法完成了') },
     ]);
-    const loop = new AgentLoop({
+    const loop = new AgentLoop({ freshTurns: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0,
       llm, session, tools: [blocker('hang', false)], maxTurns: 4,
       toolTimeoutMs: 60,   // 极小值：测试里 60ms 即"挂死"
     });
@@ -85,7 +85,7 @@ describe('挂钟截止（单次工具调用）', () => {
       { reply: buildAssistantMessage('收尾') },
     ]);
     const slowButOwnDeadline: Tool = { ...blocker('slow', false), timeoutMs: 40 };
-    const loop = new AgentLoop({ llm, session, tools: [slowButOwnDeadline], maxTurns: 3, toolTimeoutMs: 30_000 });
+    const loop = new AgentLoop({ freshTurns: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm, session, tools: [slowButOwnDeadline], maxTurns: 3, toolTimeoutMs: 30_000 });
     const start = Date.now();
     await loop.run('x');
     const toolMsg = session.getHistory().find((m) => m.toolCallId === 'c1');
@@ -100,7 +100,7 @@ describe('挂钟截止（单次工具调用）', () => {
         { reply: buildAssistantMessage('', [buildToolCall('hang', {}, 'c1')]) },
         { reply: buildAssistantMessage('done') },
       ]);
-      const loop = new AgentLoop({ llm, session, tools: [blocker('hang', false)], maxTurns: 3, toolTimeoutMs: 30 });
+      const loop = new AgentLoop({ freshTurns: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm, session, tools: [blocker('hang', false)], maxTurns: 3, toolTimeoutMs: 30 });
       await loop.run('q');
       const m = session.getHistory().find((x) => x.toolCallId === 'c1');
       return m?.content[0]?.type === 'tool_result' ? m.content[0].content : '';
@@ -116,7 +116,7 @@ describe('挂钟截止（单次工具调用）', () => {
         { reply: buildAssistantMessage('done') },
       ]);
       const hang: Tool = { ...blocker('hang', false), ...(declared !== undefined ? { timeoutMs: declared } : {}) };
-      const loop = new AgentLoop({ llm, session, tools: [hang], maxTurns: 3, toolTimeoutMs: 60_000, toolTimeoutCapMs: 40 });
+      const loop = new AgentLoop({ freshTurns: 0, maxParallelTools: 8, toolResultReserveMs: 0, llm, session, tools: [hang], maxTurns: 3, toolTimeoutMs: 60_000, toolTimeoutCapMs: 40 });
       const start = Date.now();
       await loop.run('q');
       // 声明 30s、全局 60s，但顶是 40ms：必须远早于两者返回，否则顶形同虚设。
@@ -140,7 +140,7 @@ describe('运行级取消', () => {
       { reply: buildAssistantMessage('', [buildToolCall('hang', {}, 'c1')]) },
       { reply: buildAssistantMessage('不可到达') },
     ]);
-    const loop = new AgentLoop({ llm, session, tools: [{ ...blocker('hang', true), timeoutMs: 60_000 }],
+    const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolResultReserveMs: 0, llm, session, tools: [{ ...blocker('hang', true), timeoutMs: 60_000 }],
       maxTurns: 3, toolTimeoutCapMs: 30_000, remainingWorkMs: () => 35 });
     const result = await loop.run('q');
     expect(result.finishReason).toBe('cancelled');
@@ -162,7 +162,7 @@ describe('运行级取消', () => {
       ...blocker('fast', false),
       execute: async () => { remaining = 0; return { ok: true, data: '真实产出' }; },
     };
-    const loop = new AgentLoop({ llm, session, tools: [fast], maxTurns: 3, remainingWorkMs: () => remaining });
+    const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm, session, tools: [fast], maxTurns: 3, remainingWorkMs: () => remaining });
     const result = await loop.run('q');
     const toolMsg = session.getHistory().find((m) => m.toolCallId === 'c1');
     const part = toolMsg?.content[0];
@@ -184,7 +184,7 @@ describe('运行级取消', () => {
       { reply: buildAssistantMessage('', [buildToolCall('hang', {}, 'c1')]) },
       { reply: buildAssistantMessage('以现有资料作答') },
     ]);
-    const loop = new AgentLoop({ llm, session, tools: [blocker('hang', false)], maxTurns: 3,
+    const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, llm, session, tools: [blocker('hang', false)], maxTurns: 3,
       remainingWorkMs: () => 50, toolResultReserveMs: 35, toolTimeoutCapMs: 5_000 });
     const result = await loop.run('q');
     const part = session.getHistory().find((m) => m.toolCallId === 'c1')?.content[0];
@@ -211,7 +211,7 @@ describe('运行级取消', () => {
       },
       async *chatStream() {yield { type: 'end' };},
     };
-    const loop = new AgentLoop({ llm, session, tools: [blocker('hang', false)], maxTurns: 4,
+    const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, llm, session, tools: [blocker('hang', false)], maxTurns: 4,
       remainingWorkMs: () => 20, toolResultReserveMs: 25 });
     const result = await loop.run('q');
     expect(result.finishReason).toBe('stop');
@@ -235,7 +235,7 @@ describe('运行级取消', () => {
       },
       async *chatStream() {yield { type: 'end' };},
     };
-    const loop = new AgentLoop({ llm, session, tools: [blocker('hang', false)], maxTurns: 4,
+    const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, llm, session, tools: [blocker('hang', false)], maxTurns: 4,
       remainingWorkMs: () => 20, toolResultReserveMs: 25 });
     const result = await loop.run('q');
     expect(requests).toBe(2);
@@ -270,7 +270,7 @@ describe('运行级取消', () => {
       },
       async *chatStream() {yield { type: 'end' };},
     };
-    const loop = new AgentLoop({ llm, session, maxTurns: 4, remainingWorkMs: () => remaining, toolResultReserveMs: 25 });
+    const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, llm, session, maxTurns: 4, remainingWorkMs: () => remaining, toolResultReserveMs: 25 });
     const result = await loop.run('q', undefined, undefined, outer.signal);
     expect(result.text).toBe('最终答案');
     expect(requests).toBe(2);
@@ -282,14 +282,14 @@ describe('运行级取消', () => {
   it('收尾预留已触线，不调用模型', async () => {
     const session = new Session();
     const llm = scriptedWithUsage([{ reply: buildAssistantMessage('不可到达') }]);
-    const loop = new AgentLoop({ llm, session, maxTurns: 3, remainingWorkMs: () => 0 });
+    const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm, session, maxTurns: 3, remainingWorkMs: () => 0 });
     expect((await loop.run('q')).finishReason).toBe('budget');
     expect(session.getHistory().map((m) => m.role)).toEqual(['user']);
   });
   it('已 abort 的 signal：轮首即停，finishReason=cancelled，配对不破', async () => {
     const session = new Session();
     const llm = scriptedWithUsage([{ reply: buildAssistantMessage('不该被调用') }]);
-    const loop = new AgentLoop({ llm, session, tools: [], maxTurns: 3 });
+    const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm, session, tools: [], maxTurns: 3 });
     const ac = new AbortController();
     ac.abort();
     const result = await loop.run('q', undefined, undefined, ac.signal);
@@ -312,7 +312,7 @@ describe('运行级取消', () => {
       },
     ]);
     const ac = new AbortController();
-    const loop = new AgentLoop({ llm, session, tools: [blocker('hang', true)], maxTurns: 5 });
+    const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm, session, tools: [blocker('hang', true)], maxTurns: 5 });
     const running = loop.run('q', undefined, undefined, ac.signal);
     setTimeout(() => {ac.abort();}, 30);
     const result = await running;
@@ -338,7 +338,7 @@ describe('运行级取消', () => {
       const llm = scriptedWithUsage([{ reply: buildAssistantMessage('', [buildToolCall('hang', {}, 'c1')]) }]);
       const ac = new AbortController();
       ac.abort(); // 预取消：执行器入口即回"已取消"
-      const loop = new AgentLoop({ llm, session, tools: [blocker('hang', true)], maxTurns: 3 });
+      const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm, session, tools: [blocker('hang', true)], maxTurns: 3 });
       await loop.run('q', undefined, undefined, ac.signal);
       return session.getHistory()
         .filter((m) => m.role === 'tool')

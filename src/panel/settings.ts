@@ -41,12 +41,40 @@ export interface ProviderView {
   readonly cacheControl: boolean;  // Anthropic 显式缓存断点（D2）
 }
 
+/** 默认值块的视图。 */
+interface DefaultsView {
+  readonly maxTurns: number;
+  readonly temperature: number;
+  readonly topP: number;
+  readonly maxTokens: number;
+  readonly toolFreshTurns: number;
+  readonly toolTimeoutMs: number;
+  readonly maxParallelTools: number;
+}
+
+/** 爬取行为块的视图。 */
+interface CrawlView {
+  readonly robots: string;
+  readonly cookiesPath: string;
+  readonly session: boolean;
+}
+
+/** 网络出口块的视图。 */
+interface NetworkView {
+  readonly proxy: string;
+}
+
+/** trace 行为块的视图。 */
+interface TraceView {
+  readonly autoTitle: boolean;
+}
+
 export interface ConfigView {
   readonly providers: readonly ProviderView[];
-  readonly defaults: { maxTurns: number; temperature: number; topP: number; maxTokens: number; toolFreshTurns: number; toolTimeoutMs: number; maxParallelTools: number };
-  readonly crawl: { robots: string; cookiesPath: string; session: boolean };
-  readonly network: { proxy: string };
-  readonly trace: { autoTitle: boolean };
+  readonly defaults: DefaultsView;
+  readonly crawl: CrawlView;
+  readonly network: NetworkView;
+  readonly trace: TraceView;
   readonly cache: CacheSettingsView;
   readonly profile: string;
   readonly traceDir: string;

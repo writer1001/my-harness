@@ -13,10 +13,13 @@
  * 适配器知道"什么才算拿到了我要的东西"（比如标记里出现某个状态对象），由它决定继续还是升级。
  * 于是自动降级是有依据的，且每一次升级都可解释。
  */
-import { deadlineSignal, safeFetch } from '../tools/support/safe-fetch.js';
+import { deadlineSignal, safeFetch, type SafeFetchOptions } from '../tools/support/safe-fetch.js';
 import { MAX_TEXT_BODY, readCappedText } from '../tools/support/safe-body.js';
 import type { SiteSession } from '../tools/support/site-session.js';
 import { aborted } from '../../utils/abort.js';
+
+/** HTTP 通道单次取回的缺省挂钟上限（毫秒）：构造处必须显式声明预算，通道内不藏兜底。 */
+export const DEFAULT_FETCH_TIMEOUT_MS = 20_000;
 
 /** 取回通道，也是成本档：诊断与升级决策都用它标注。 */
 export type FetchChannel = 'http' | 'browser';
@@ -120,11 +123,12 @@ export interface HttpFetcherOptions {
   /** 缺省不带浏览态：部分站点对带游客 cookie 的接口请求反而加强风控（见 docs/measurements.md）。 */
   readonly session?: SiteSession;
   readonly fetchImpl?: typeof fetch;
-  /** 与工具侧同口径：已知走代理时 SSRF 只按字面量判。 */
-  readonly viaProxy?: boolean;
+  /** 与工具侧同口径：已知走代理时 SSRF 只按字面量判；装配层按代理解析注入。 */
+  readonly viaProxy: boolean;
   readonly allowPrivate?: boolean;
   readonly maxBytes?: number;
-  readonly defaultTimeoutMs?: number;
+  /** 单次取回的挂钟上限；调用级 FetchOptions.timeoutMs 可覆盖。必填：每个构造处显式声明预算。 */
+  readonly defaultTimeoutMs: number;
 }
 
 /** HTTP 通道：一次请求一次读体，安全策略全部复用 safeFetch。 */
@@ -132,13 +136,21 @@ export class HttpFetcher implements PageFetcher {
   readonly channel = 'http' as const;
 
   private readonly options: HttpFetcherOptions;
+  /** 每次 safeFetch 的共用参数（网络实现、浏览态、私址/代理口径）：成组传向同一目标，只持这一份。 */
+  private readonly fetchOptions: SafeFetchOptions;
 
-  constructor(options: HttpFetcherOptions = {}) {
+  constructor(options: HttpFetcherOptions) {
     this.options = options;
+    this.fetchOptions = {
+      ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options.session !== undefined ? { session: options.session } : {}),
+      viaProxy: options.viaProxy,
+      ...(options.allowPrivate !== undefined ? { allowPrivate: options.allowPrivate } : {}),
+    };
   }
 
   async fetch(url: string, options: FetchOptions = {}): Promise<FetchResult> {
-    const timeoutMs = options.timeoutMs ?? this.options.defaultTimeoutMs ?? 20_000;
+    const timeoutMs = options.timeoutMs ?? this.options.defaultTimeoutMs;
     try {
       const response = await safeFetch(url, {
         method: 'GET',
@@ -149,12 +161,7 @@ export class HttpFetcher implements PageFetcher {
           ...options.headers,
         },
         signal: deadlineSignal(timeoutMs, options.signal),
-      }, {
-        ...(this.options.fetchImpl !== undefined ? { fetchImpl: this.options.fetchImpl } : {}),
-        ...(this.options.session !== undefined ? { session: this.options.session } : {}),
-        ...(this.options.viaProxy !== undefined ? { viaProxy: this.options.viaProxy } : {}),
-        ...(this.options.allowPrivate !== undefined ? { allowPrivate: this.options.allowPrivate } : {}),
-      });
+      }, this.fetchOptions);
 
       const read = await readCappedText(response, this.options.maxBytes ?? MAX_TEXT_BODY);
       if (!read.ok) {return { ok: false, error: read.error, status: response.status, channel: this.channel };}

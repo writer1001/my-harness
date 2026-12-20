@@ -9,14 +9,16 @@
  * 出可用信息（行数、出现位置、样例），让模型下一轮能自己修正。
  */
 
-export type PatchMode = 'replace' | 'append';
+export type PatchMode = 'replace' | 'append' | 'multi-replace';
 
 export interface PatchRequest {
   readonly mode: PatchMode;
-  /** replace 必填：要在原文中唯一定位的片段。 */
+  /** replace / multi-replace 必填：要在原文中唯一定位的片段。 */
   readonly oldString?: string;
-  /** replace 的替换内容；append 的追加内容。 */
+  /** replace / append 的替换内容；multi-replace 不用。 */
   readonly newString: string;
+  /** multi-replace 必填：一次提交多个替换对，原子应用。 */
+  readonly patches?: readonly { readonly oldString: string; readonly newString: string }[];
 }
 
 export type PatchOutcome =
@@ -32,6 +34,7 @@ const MAX_HITS_REPORTED = 4;
 
 export function applyPatch(original: string, request: PatchRequest): PatchOutcome {
   if (request.mode === 'append') {return appendText(original, request.newString);}
+  if (request.mode === 'multi-replace') {return multiReplace(original, request.patches ?? []);}
   return replaceOnce(original, request.oldString ?? '', request.newString);
 }
 
@@ -81,6 +84,87 @@ function replaceOnce(original: string, oldString: string, newString: string): Pa
   const offset = direct[0] ?? 0;
   const text = original.slice(0, offset) + newString + original.slice(offset + oldString.length);
   return { ok: true, text, report: replaceReport(original, text, offset, oldString, newString) };
+}
+
+/**
+ * 批量替换：一次提交多个 old/new 对，原子应用。
+ *
+ * 为什么不是循环调 replaceOnce：循环会在第一处失败时留下"改了一半"的文件，
+ * 而模型看到的部分成功回执会误导它以为全部成功。这里先把所有处都定位成功，
+ * 再统一应用——任一处 0 次或多次，整体失败，文件一字不动。
+ *
+ * 重叠检测：两处 old_string 命中区间相交时拒绝——它们会互相吞掉对方的替换，
+ * 应用顺序不同结果不同，这不是模型能预期的行为。
+ */
+function multiReplace(original: string, patches: readonly { readonly oldString: string; readonly newString: string }[]): PatchOutcome {
+  if (patches.length === 0) {
+    return { ok: false, error: 'Invalid arguments: multi-replace 模式至少要给一个替换对' };
+  }
+  if (patches.length > 10) {
+    return { ok: false, error: `Invalid arguments: multi-replace 一次最多 10 处（收到 ${patches.length}），请拆成多次调用` };
+  }
+
+  // 第一遍：逐处在原文上定位（含 CRLF 归一化重试），收集命中区间。
+  interface Hit { readonly start: number; readonly end: number; readonly replacement: string; readonly crlf: boolean }
+  const hits: Hit[] = [];
+  for (const [index, patch] of patches.entries()) {
+    const { oldString, newString } = patch;
+    if (oldString === '') {
+      return { ok: false, error: `Invalid arguments: 第 ${index + 1} 处的 old_string 不能为空` };
+    }
+    if (oldString === newString) {
+      return { ok: false, error: `Invalid arguments: 第 ${index + 1} 处的 old_string 与 new_string 完全相同，这一改不会改变任何东西` };
+    }
+    let direct = locate(original, oldString);
+    let crlf = false;
+    if (direct.length !== 1 && original.includes('\r\n') && !oldString.includes('\r')) {
+      const needle = oldString.replace(/\n/g, '\r\n');
+      const crlfHits = locate(original, needle);
+      if (crlfHits.length === 1) {
+        direct = crlfHits;
+        crlf = true;
+      }
+    }
+    if (direct.length === 0) {
+      const lines = original.split('\n');
+      const sample = lines.slice(0, HEAD_SAMPLE_LINES).join('\n').replace(/\r/g, '');
+      return {
+        ok: false,
+        error: `第 ${index + 1} 处未找到 old_string（文件共 ${lines.length} 行）。开头若干行是：\n---\n${sample}\n---\n`
+          + '先用 file-read 取到当前原文，再逐字复制要替换的片段（注意缩进与空行）；批量模式下任一处不中则整体不应用',
+      };
+    }
+    if (direct.length > 1) {
+      const where = direct.slice(0, MAX_HITS_REPORTED).map((offset) => `第 ${lineAt(original, offset)} 行`).join('、');
+      const more = direct.length > MAX_HITS_REPORTED ? `…共 ${direct.length} 处` : '';
+      return {
+        ok: false,
+        error: `第 ${index + 1} 处的 old_string 出现了 ${direct.length} 次，无法确定要改哪一处（命中位置：${where}${more}）。`
+          + '请扩大 old_string 的范围，把前后各一两行一起带上，直到它在全文中唯一',
+      };
+    }
+    const start = direct[0] ?? 0;
+    const replacement = crlf && !newString.includes('\r') ? newString.replace(/\n/g, '\r\n') : newString;
+    hits.push({ start, end: start + (crlf ? oldString.replace(/\n/g, '\r\n').length : oldString.length), replacement, crlf });
+  }
+
+  // 重叠检测：区间相交的两处会互相吞掉替换，应用顺序不同结果不同。
+  hits.sort((a, b) => a.start - b.start);
+  for (let i = 1; i < hits.length; i += 1) {
+    const prev = hits[i - 1];
+    const cur = hits[i];
+    if (prev !== undefined && cur !== undefined && cur.start < prev.end) {
+      return { ok: false, error: `第 ${i} 处与第 ${i + 1} 处的命中区间重叠（分别起于第 ${lineAt(original, prev.start)} 行与第 ${lineAt(original, cur.start)} 行），无法同时应用；请调整两处 old_string 的范围` };
+    }
+  }
+
+  // 第二遍：从后往前应用，避免前面的替换移动后面的偏移。
+  let text = original;
+  for (const hit of [...hits].reverse()) {
+    text = text.slice(0, hit.start) + hit.replacement + text.slice(hit.end);
+  }
+  const crlfNote = hits.every((hit) => hit.crlf) ? '（原文行尾为 CRLF，已按 CRLF 匹配，未改动其它行的行尾）' : '';
+  return { ok: true, text, report: `批量替换 ${hits.length} 处：${hits.map((hit) => `第 ${lineAt(original, hit.start)} 行`).join('、')}${crlfNote}` };
 }
 
 /**

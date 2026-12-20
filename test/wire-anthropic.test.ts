@@ -13,7 +13,7 @@ import type { Message } from '../src/types/index.js';
 interface Outbound { url: string; headers: Record<string, string>; body: Record<string, unknown> }
 
 function providerReturning(response: Response, out: Outbound[]): AnthropicProvider {
-  return new AnthropicProvider({
+  return new AnthropicProvider({ supportsVision: false, cacheControl: false,
     apiKey: 'sk-ant-test',
     model: 'claude-test',
     baseUrl: 'https://api.anthropic.com',
@@ -67,10 +67,14 @@ describe('AnthropicProvider.chat（阻塞）', () => {
     expect(out[0]?.body['temperature']).toBe(0.2);
   });
 
-  it('出站：工具声明走 input_schema；URL 带 /v1 也能归一', async () => {
-    const out: Outbound[] = [];
-    const p = new AnthropicProvider({
+  it('出站：工具声明走 input_schema；带 /v1 的 baseUrl 响亮拒绝', async () => {
+    expect(() => new AnthropicProvider({ supportsVision: false, cacheControl: false,
       apiKey: 'k', model: 'm', baseUrl: 'https://gw.test/v1/',
+      fetchImpl: async () => json({ content: [], stop_reason: 'end_turn' }),
+    })).toThrow('不要带 /v1');
+    const out: Outbound[] = [];
+    const p = new AnthropicProvider({ supportsVision: false, cacheControl: false,
+      apiKey: 'k', model: 'm', baseUrl: 'https://gw.test',
       fetchImpl: async (url, init) => {
         out.push({ url: String(url), headers: {}, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
         return json({ content: [], stop_reason: 'end_turn' });
@@ -85,7 +89,7 @@ describe('AnthropicProvider.chat（阻塞）', () => {
 
   it('cacheControl 开启：system 转块并打 ephemeral 断点、最后一个工具也打断点', async () => {
     const out: Outbound[] = [];
-    const p = new AnthropicProvider({
+    const p = new AnthropicProvider({ supportsVision: false,
       apiKey: 'k', model: 'm', baseUrl: 'https://api.anthropic.com', cacheControl: true,
       fetchImpl: async (url, init) => {
         out.push({ url: String(url), headers: {}, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
@@ -137,7 +141,7 @@ describe('AnthropicProvider.chat（阻塞）', () => {
     const p = providerReturning(json({ content: [], stop_reason: 'max_tokens' }), []);
     expect((await p.chat(history)).finishReason).toBe('length');
 
-    const bad = new AnthropicProvider({
+    const bad = new AnthropicProvider({ supportsVision: false, cacheControl: false,
       apiKey: 'k', model: 'm', baseUrl: 'https://x.test',
       fetchImpl: async () => new Response('overloaded_error', { status: 529, statusText: 'Too Many' }),
     });
@@ -186,7 +190,7 @@ describe('AnthropicProvider.chatStream（SSE 双行事件）', () => {
 
   it('流式请求体 stream:true 且带 Accept 头', async () => {
     const out: Outbound[] = [];
-    const p = new AnthropicProvider({
+    const p = new AnthropicProvider({ supportsVision: false, cacheControl: false,
       apiKey: 'k', model: 'm', baseUrl: 'https://x.test',
       fetchImpl: async (url, init) => {
         out.push({ url: String(url), headers: Object.fromEntries(new Headers(init?.headers).entries()), body: JSON.parse(String(init?.body)) as Record<string, unknown> });

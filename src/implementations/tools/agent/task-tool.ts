@@ -51,6 +51,22 @@ export interface SubagentSpawner {
   spawn(request: SubagentRequest): Promise<SubagentOutcome>;
 }
 
+/**
+ * 子角色不得比父角色多出工具：委托不是提权通道。
+ * 模型的 profile 参数不可信，装配层解析出子工具表后按父工具名集合核对，
+ * 多出的工具直接报名字——既不静默降级，也不让提示词承担这道护栏。
+ */
+export function assertSubagentToolsAllowed(
+  childTools: readonly string[],
+  parentTools: readonly string[],
+): void {
+  const allowed = new Set(parentTools);
+  const extra = childTools.filter((name) => !allowed.has(name));
+  if (extra.length > 0) {
+    throw new Error(`子角色工具越出父角色授权范围：${extra.join(', ')}（委托不能提权）`);
+  }
+}
+
 /** 模型自报的轮次与挂钟预算的硬上限：再大的活也该拆成多次委托。 */
 const MAX_TURNS = 20;
 const MAX_BUDGET_MS = 600_000;
@@ -70,7 +86,6 @@ export type TaskToolArgs = z.infer<typeof taskParameters>;
 
 export interface TaskToolOptions {
   readonly spawner?: SubagentSpawner;
-  readonly defaultProfile?: string;   // 回报里给模型看的"当前角色"注脚
 }
 
 export class TaskTool implements Tool {
@@ -90,11 +105,9 @@ export class TaskTool implements Tool {
   readonly timeoutMs = MAX_BUDGET_MS + 90_000;
 
   private readonly spawner: SubagentSpawner | undefined;
-  private readonly defaultProfile: string;
 
   constructor(options: TaskToolOptions = {}) {
     this.spawner = options.spawner;
-    this.defaultProfile = options.defaultProfile ?? 'default';
   }
 
   async execute(args: unknown, context: ToolContext): Promise<ToolResult> {

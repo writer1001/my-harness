@@ -29,7 +29,7 @@ function stub(steps: Array<{ status: number; location?: string; setCookies?: rea
 
 describe('cookie 回带规则', () => {
   it('域匹配看点边界：weibo.cn 配 m.weibo.cn 与自身，但不配 notweibo.cn', () => {
-    const s = new SiteSession();
+    const s = new SiteSession({ enabled: true });
     s.observe('https://visitor.passport.weibo.cn/visitor/yes', fakeResponse([['set-cookie', 'V=1; Domain=weibo.cn; Path=/']]));
     expect(s.requestHeaders('https://m.weibo.cn/api/x').Cookie).toBe('V=1');
     expect(s.requestHeaders('https://notweibo.cn/api/x').Cookie).toBeUndefined();  // 少点边界就跨站泄露
@@ -37,21 +37,21 @@ describe('cookie 回带规则', () => {
   });
 
   it('未写 Domain 时只回原主机（host-only cookie）', () => {
-    const s = new SiteSession();
+    const s = new SiteSession({ enabled: true });
     s.observe('https://x.com/a', fakeResponse([['set-cookie', 'guest_id=g1; Path=/; Max-Age=3600']]));
     expect(s.requestHeaders('https://x.com/b').Cookie).toBe('guest_id=g1');
     expect(s.requestHeaders('https://abs.x.com/b').Cookie).toBeUndefined();
   });
 
   it('Path 限定生效：/api 下的 cookie 不带去别的路径', () => {
-    const s = new SiteSession();
+    const s = new SiteSession({ enabled: true });
     s.observe('https://x.test/api/list', fakeResponse([['set-cookie', 'k=v; Path=/api'] ]));
     expect(s.requestHeaders('https://x.test/api/detail').Cookie).toBe('k=v');
     expect(s.requestHeaders('https://x.test/home').Cookie).toBeUndefined();
   });
 
   it('Max-Age=0 是删除指令；同名覆盖不留旧值', () => {
-    const s = new SiteSession();
+    const s = new SiteSession({ enabled: true });
     s.observe('https://x.test/a', fakeResponse([['set-cookie', 'n=1; Path=/; Max-Age=3600']]));
     expect(s.requestHeaders('https://x.test/b').Cookie).toBe('n=1');
     s.observe('https://x.test/c', fakeResponse([['set-cookie', 'n=; Path=/; Max-Age=0']]));
@@ -59,7 +59,7 @@ describe('cookie 回带规则', () => {
   });
 
   it('已过期（Expires 在过去）的 cookie 直接不记', () => {
-    const s = new SiteSession();
+    const s = new SiteSession({ enabled: true });
     s.observe('https://x.test/a', fakeResponse([['set-cookie', 'old=1; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT']]));
     expect(s.stats.cookies).toBe(0);
   });
@@ -67,7 +67,7 @@ describe('cookie 回带规则', () => {
 
 describe('轨迹与容量', () => {
   it('Referer 指向上一跳，且同页重取不自我 refer', () => {
-    const s = new SiteSession();
+    const s = new SiteSession({ enabled: true });
     s.observe('https://x.test/a', fakeResponse([], 'https://x.test/a'));
     expect(s.requestHeaders('https://x.test/b').Referer).toBe('https://x.test/a');
     s.observe('https://x.test/b', fakeResponse([], 'https://x.test/b'));
@@ -75,7 +75,7 @@ describe('轨迹与容量', () => {
   });
 
   it('主机数超上限时淘汰最久未碰的，不拒绝新站', () => {
-    const s = new SiteSession();
+    const s = new SiteSession({ enabled: true });
     for (let i = 0; i < 70; i += 1) {
       const host = `h${i}.test`;
       s.markSent(`https://${host}/`);
@@ -107,27 +107,27 @@ describe('访客墙判定与按需预热', () => {
   });
 
   it('432/401/403 触发预热；200/404/429 不触发', () => {
-    const s = new SiteSession();
+    const s = new SiteSession({ enabled: true });
     expect(s.shouldWarmUp(url, 432, url)).toBe(true);   // 微博访客墙专有码
-    const s2 = new SiteSession();
+    const s2 = new SiteSession({ enabled: true });
     expect(s2.shouldWarmUp(url, 403, url)).toBe(true);  // 知乎式直拒
-    const s3 = new SiteSession();
+    const s3 = new SiteSession({ enabled: true });
     expect(s3.shouldWarmUp(url, 302, 'https://www.xiaohongshu.com/login?redirect=1')).toBe(true);
     for (const [status, landed] of [[200, url], [404, url], [429, url], [302, 'https://cdn.test/ok']] as Array<[number, string]>) {
-      const s4 = new SiteSession();
+      const s4 = new SiteSession({ enabled: true });
       expect(s4.shouldWarmUp(url, status, landed), `${status} ${landed}`).toBe(false);
     }
   });
 
   it('每主机只试一次：warmed 之后同样的 432 不再挠门', () => {
-    const s = new SiteSession();
+    const s = new SiteSession({ enabled: true });
     expect(s.shouldWarmUp(url, 432, url)).toBe(true);
     s.markWarmed(url);
     expect(s.shouldWarmUp(url, 432, url)).toBe(false);
   });
 
   it('本地主机永不预热（测试服务器不该被拿去敲门）', () => {
-    const s = new SiteSession();
+    const s = new SiteSession({ enabled: true });
     expect(s.shouldWarmUp('http://localhost:1234/x', 403, 'http://localhost:1234/x')).toBe(false);
   });
 
@@ -146,7 +146,7 @@ describe('FetchTool 的预热链路（端到端形状，零网络）', () => {
       { status: 200, setCookies: ['WEIBOCN_FROM=1199999999; Domain=weibo.cn; Path=/'] },
       { status: 200, body: '{"ok":1,"data":{"list":[{"text":"第一条微博"}]}}' },  // 重试拿到内容
     ]);
-    const tool = new FetchTool({ fetchImpl: impl, robotsDefault: 'ignore' });
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }), fetchImpl: impl, robotsDefault: 'ignore' });
     const r = await tool.execute({ url: 'https://m.weibo.cn/api/container/getIndex?containerid=1' }, ctx);
     expect(r.ok).toBe(true);
     if (r.ok) {expect(r.data).toContain('第一条微博');}   // 新护栏下，有正文才算成功
@@ -165,7 +165,7 @@ describe('FetchTool 的预热链路（端到端形状，零网络）', () => {
       { status: 200 },        // 预热入口页（无 cookie 下发）
       { status: 403 },        // 重试仍拒
     ]);
-    const tool = new FetchTool({ fetchImpl: impl, robotsDefault: 'ignore' });
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }), fetchImpl: impl, robotsDefault: 'ignore' });
     const r = await tool.execute({ url: 'https://www.zhihu.com/question/1' }, ctx);
     expect(r.ok).toBe(false);
     if (!r.ok) {expect(r.error).toContain('403');}
@@ -179,7 +179,7 @@ describe('FetchTool 的预热链路（端到端形状，零网络）', () => {
       { status: 200, setCookies: ['SECRET_VISITOR=super-value-42; Domain=weibo.cn; Path=/'] },
       { status: 200 },
     ]);
-    const tool = new FetchTool({ fetchImpl: impl, robotsDefault: 'ignore' });
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }), fetchImpl: impl, robotsDefault: 'ignore' });
     const r = await tool.execute({ url: 'https://m.weibo.cn/api/x' }, ctx);
     const dump = JSON.stringify(r);
     expect(dump).not.toContain('SECRET_VISITOR');
@@ -190,7 +190,7 @@ describe('FetchTool 的预热链路（端到端形状，零网络）', () => {
 describe('空正文不算成功（静默失效护栏）', () => {
   it('200 但零字节 → 回喂失败并禁止"据此断定无内容"', async () => {
     const { impl } = stub([{ status: 200 }]);
-    const tool = new FetchTool({ fetchImpl: impl, robotsDefault: 'ignore' });
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }), fetchImpl: impl, robotsDefault: 'ignore' });
     const r = await tool.execute({ url: 'https://m.weibo.cn/api/container/getIndex?containerid=1' }, ctx);
     expect(r.ok).toBe(false);
     if (!r.ok) {
@@ -201,7 +201,7 @@ describe('空正文不算成功（静默失效护栏）', () => {
 
   it('有正文的页不受这条护栏影响', async () => {
     const { impl } = stub([{ status: 200, body: '{"ok":1,"data":{"list":[]}}' }]);
-    const tool = new FetchTool({ fetchImpl: impl, robotsDefault: 'ignore' });
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }), fetchImpl: impl, robotsDefault: 'ignore' });
     const r = await tool.execute({ url: 'https://m.weibo.cn/api/container/getIndex?containerid=1' }, ctx);
     expect(r.ok).toBe(true);   // 空数组是合法答案，与"零字节被打发走"是两回事
     if (r.ok) {expect(r.data).toContain('"ok":1');}
@@ -210,7 +210,7 @@ describe('空正文不算成功（静默失效护栏）', () => {
 
 describe('会话态反感的自适应降级（实测：B站带游客 cookie 反而 412）', () => {
   const seed = (): SiteSession => {
-    const s = new SiteSession();
+    const s = new SiteSession({ enabled: true });
     s.observe('https://api.bilibili.com/x/web-interface/view', fakeResponse([['set-cookie', 'buvid3=AAA; Path=/; Max-Age=3600']]));
     return s;
   };
@@ -233,7 +233,7 @@ describe('会话态反感的自适应降级（实测：B站带游客 cookie 反�
   });
 
   it('不带 cookie 时吃 412 不归因会话态（该主机之前的记录不该被误杀）', () => {
-    const s = new SiteSession();
+    const s = new SiteSession({ enabled: true });
     s.observe('https://other.test/api', new Response('', { status: 412 }));   // 此时 jar 为空
     s.observe('https://other.test/api', fakeResponse([['set-cookie', 'k=v; Path=/']]));
     expect(s.requestHeaders('https://other.test/next').Cookie).toBe('k=v');    // 没带 cookie 被拒不等于 cookie 有害

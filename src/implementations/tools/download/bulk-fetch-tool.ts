@@ -19,6 +19,9 @@ import { FileDownloadTool, REUSE_NOTICE_PREFIX } from './file-download-tool.js';
 import { safeRelativeFilename, withinRoot } from '../support/path-safety.js';
 import { parseToolArgs } from '../support/tool-args.js';
 
+/** 整批的缺省挂钟预算（毫秒）：每条自带 300s 下载超时，无总预算会死等。 */
+const DEFAULT_BUDGET_MS = 600_000;
+
 export const bulkFetchParameters = z.object({
   list_file: safeRelativeFilename('URL 清单文件（相对项目根），一行一个 URL，# 开头为注释行')
     .describe('如 "input/urls.txt"'),
@@ -34,8 +37,8 @@ export interface BulkFetchToolOptions {
   readonly root?: string;
   readonly fetchImpl?: typeof fetch; // 透传给 FileDownloadTool（测试注入）
   readonly budgetMs?: number;        // 整轮时间预算（每条自带 300s 下载超时，无总预算会死等），默认 10 分钟
-  readonly robotsDefault?: RobotsPolicyMode; // 透传给内部 file-download（礼貌开关归 config）
-  readonly viaProxy?: boolean;       // 透传给内部 file-download（走代理时 SSRF 只按字面量判）
+  readonly robotsDefault: RobotsPolicyMode; // 透传给内部 file-download（礼貌开关归 config）
+  readonly viaProxy: boolean;       // 透传给内部 file-download（装配层按代理解析注入）
 }
 
 export class BulkFetchTool implements Tool {
@@ -52,14 +55,14 @@ export class BulkFetchTool implements Tool {
   /** Tool 契约截止：整轮预算 + 单条最坏下载（请求 300s + 写盘余量）+ 汇总余量。 */
   readonly timeoutMs: number;
 
-  constructor(options: BulkFetchToolOptions = {}) {
+  constructor(options: BulkFetchToolOptions) {
     this.root = resolve(options.root ?? projectRoot());
-    this.budgetMs = options.budgetMs ?? 600_000;
+    this.budgetMs = options.budgetMs ?? DEFAULT_BUDGET_MS;
     this.timeoutMs = this.budgetMs + 480_000;  // 总预算由条目自查，此处为单条下载超出预算边界留出余量
     this.downloader = new FileDownloadTool({
       root: this.root,
-      robotsDefault: options.robotsDefault ?? 'respect',
-      ...(options.viaProxy !== undefined ? { viaProxy: options.viaProxy } : {}),
+      robotsDefault: options.robotsDefault,
+      viaProxy: options.viaProxy,
       ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
     });
   }

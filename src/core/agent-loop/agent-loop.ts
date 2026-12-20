@@ -2,14 +2,13 @@
  * agent-loop.ts —— 循环编排：思考、行动、观察
  *
  * 一次运行把用户输入驱动到模型给出不含工具调用的最终回答为止。它只认三个注入
- * 契约：模型能对话、窗口能追加、工具能执行；对面是哪家后端、装了哪些工具由装配层
- * 决定。上下文压缩发生在循环开始之前，也不归这里。本层一行流都不写：每轮每工具的
- * 结构化事实经 onEvent 回调交给呈现适配器，终端与面板因此共用同一个循环。
+ * 契约：模型能对话、窗口能追加、工具能执行；装后端、工具由装配层决定。
+ * 上下文压缩发生在循环开始之前。每轮工具的结构化事实经 onEvent 回调交给呈现适配器。
  *
  * 时间治理在本层，两处强制点都在循环手里：
  * - **单次调用挂钟截止**：工具执行被 race 上 deadline（工具自带 timeoutMs 优先，其次
- *   装配注入的全局值，0/省略=不限）。不配合的工具也必须把循环还回来：race 赢即回喂
- *   超时错误，迟到的执行结果直接丢弃。运行级硬顶 toolTimeoutCapMs 存在时连自声明豁免也封顶。
+ *   装配注入的全局值，0/省略=不限）。不配合的工具也必须把循环还回来：race 赢即回喂超时错误，
+ *   迟到的执行结果直接丢弃。运行级硬上限 toolTimeoutCapMs 存在时连自声明豁免也封顶。
  * - **运行级取消**：每次 run/runStream 收一个外部 AbortSignal，循环在轮首、模型调用、
  *   工具执行三处响应；取消收尾走 finishReason='cancelled'。取消判定一律走 utils/abort。
  *
@@ -21,7 +20,7 @@ import type {
   ChatOptions, ChatResponse, LLMProvider, Message, MessageContent, Tool, ToolCall, ToolCallArguments, TokenUsage,
 } from '../../types/index.js';
 import type { Session } from '../../implementations/session/index.js';
-import { createAssistantMessage, createToolMessage, createUserMessage, extractText } from './messages.js';
+import { createAssistantMessage, createToolImageMessage, createToolMessage, createUserMessage, extractText } from './messages.js';
 import { projectForModel, type ToolProjectionOptions } from './fold.js';
 import { aborted } from '../../utils/abort.js';
 import { parseToolArguments } from '../../utils/arguments.js';
@@ -34,9 +33,10 @@ export interface ModelDefaults {
 }
 
 /**
- * 运行过程事件（判别联合，供呈现层渲染；字段是事实而非文案）：
- * llm-done 一轮模型回复就绪；tool-start 即将执行（呈现层借此记时并取参数摘要）；
- * tool-result 执行完毕（含耗时、成败、内容体量）。
+ * 运行过程事件（判别联合，供呈现层判别渲染）：
+ * llm-done 一轮模型回复完成；
+ * tool-start 即将执行（呈现层记时并参数摘要）；
+ * tool-result 执行完毕。
  */
 export type AgentEvent =
   | { readonly type: 'llm-done'; readonly turn: number; readonly ms: number; readonly usage?: TokenUsage; readonly toolCallCount: number }
@@ -48,38 +48,24 @@ export type AgentEventHandler = (event: AgentEvent) => void;
 export interface AgentLoopOptions {
   readonly llm: LLMProvider;
   readonly session: Session;
+  readonly maxTurns: number;
   readonly tools?: readonly Tool[];
-  readonly maxTurns: number;             // 必填：由装配层从 config.defaults 传入
   readonly modelDefaults?: ModelDefaults;
-  /**
-   * 被迫收场时是否补一次无工具收束调用（缺省开）。
-   *
-   * 解决的问题：轮次到顶或预算撞线时，模型手里往往已有足够证据，但最后一条消息是
-   * "现在我来整理答案"这类意图句——循环只能交出半截话。补一次不带工具的调用，把
-   * "别用工具了，就用已有证据作答"交给模型，才能拿到真正的结论。
-   */
+  /** 被迫收场时是否补一次无工具收束调用（缺省开）。*/
   readonly finalAnswerCall?: boolean;
-  /** 折叠投影：保留全文的最近工具轮数（<=0 关闭）。只影响发送，不改 Session/Trace。 */
-  readonly freshTurns?: number;
+  /** 保留全文的最近工具轮数（<=0 关闭）；装配层由 preset / config 解析后传入。 */
+  readonly freshTurns: number;
   readonly toolProjection?: ToolProjectionOptions;
-  /** 全局单次工具调用截止（毫秒）；工具自带 timeoutMs 优先。0/省略 = 不限。 */
-  readonly toolTimeoutMs?: number;
-  /**
-   * 同轮并发工具调用上限（缺省 8，最小 1）。并行组按此值切块逐块执行，结果仍按调用
-   * 索引写回。没有上限时模型一轮发几十个抓取会同时打出去：站点限流是接口级的
-   * （见 docs/measurements.md 的 B 站实例），本地 fd/内存也会一起吃紧。
-   */
-  readonly maxParallelTools?: number;
-  /**
-   * 运行级硬顶（毫秒）：存在时把"有效截止"封顶到 min(声明值, 本值)——连工具自声明的
-   * 豁免也管。有界场景（评测单题预算）必需：长任务工具声明的十几分钟豁免在无限预算
-   * 下是特性，在十分钟一题的预算下就是吞金兽。0/省略 = 不设顶。
-   */
-  readonly toolTimeoutCapMs?: number;
-  /** Monotonic work time left; zero prevents starting another model or tool call. */
+  /** 单次工具调用截止，0 = 不限；装配层由 config.defaults.toolTimeoutMs 传入。工具自带的 timeoutMs 优先级更高。 */
+  readonly toolTimeoutMs: number;
+  /** 同轮并发工具调用上限（最小 1）；装配层由 config.defaults.maxParallelTools 传入。结果按调用索引写回。*/
+  readonly maxParallelTools: number;
+  /** 运行级硬上限，把"有效截止"封顶到 min(声明值, 本值)，工具自声明的豁免也管。0 = 不设顶。*/
+  readonly toolTimeoutCapMs: number;
+  /** 剩余工作时间；防止启动另一个模型或工具调用。*/
   readonly remainingWorkMs?: () => number;
-  /** 工作期限前的模型收束窗口；窗口内拒绝工具，但保留调用与结果配对。 */
-  readonly toolResultReserveMs?: number;
+  /** 模型收束窗口大小；窗口内拒绝工具调用，保留调用与结果配对。0 = 不设窗。 */
+  readonly toolResultReserveMs: number;
 }
 
 export type AgentFinishReason = 'stop' | 'max_turns' | 'error' | 'cancelled' | 'budget' | 'unknown' | 'finalized_failed';
@@ -119,8 +105,43 @@ const REPEAT_TTL_MS = 60_000;
  * 工具自身跑得久不应把计数清零——那正是慢工具永远不熔断的根因。
  */
 const REPEAT_IDLE_MS = REPEAT_TTL_MS;
-/** 登记簿条目上限，超出逐出最旧的条目。 */
+/** 重复登记簿条目上限，超出逐出最旧的条目。 */
 const REPEAT_MEMO_CAP = 200;
+
+/** 同类无效抓取熔断：连续这么多次无效的取回通道结果后，短路下一次同类别调用。 */
+const INVALID_FETCH_LIMIT = 3;
+/** 参与同类无效熔断的取回类工具；纯本地工具不在此列。 */
+const INVALID_FETCH_TOOLS = new Set(['web-fetch', 'web-render', 'site-crawl', 'platform-extract']);
+
+/** 硬失败中"换什么工具都是同一堵墙"的错误信号：与内容类失败分开计。 */
+const WALL_FAILURE_RE = /\b403\b|\b404\b|\b429\b|\b50[023]\b|登录墙|风控|验证码|连接重置|CONNECTION_RESET|Bad Gateway|策略拒绝|不可达|unreachable/i;
+
+/** 从工具调用参数里取目标 host；取不到返回 undefined（本地工具不参与按墙计数）。 */
+function argumentHost(args: ToolCallArguments): string | undefined {
+  const raw = args['url'] ?? args['target'];
+  if (typeof raw !== 'string') {return undefined;}
+  try {return new URL(raw).hostname.toLowerCase();} catch {return undefined;}
+}
+
+/**
+ * 识别"抓到了但没用"的结果。判据看结果里的换通道信号与极短正文，
+ * 不看具体 URL——分页参数不同、页脚每次略有差异的重复抓取因此也能被连续计数。
+ * 硬失败也在这里判：只认"墙"类错误（403/502/登录墙/风控/连接重置/策略拒绝），
+ * 超时与其他网络抖动不算——那些换通道可能就好了，快放弃会误伤流程性失败。
+ */
+function isInvalidFetch(name: string, result: { readonly ok: boolean; readonly data?: string; readonly error?: string }): boolean {
+  if (!INVALID_FETCH_TOOLS.has(name)) {return false;}
+  if (!result.ok) {return WALL_FAILURE_RE.test(result.error ?? '');}
+  const data = result.data ?? '';
+  return /登录墙|风控\/验证码|请登录|登录后查看|无法核对具体条目/.test(data)
+    || /等待选择器 "[^"]+" 超时/.test(data)
+    || /可读性正文很短/.test(data)
+    || data.length < 200;
+}
+
+const INVALID_FETCH_ADVICE = '这堵墙已连续挡住多次取回，本次不再消耗抓取配额。'
+  + '请立即换源（其他站点/搜索快照）或如实报不可核实；不要再用同一域名试别的工具，'
+  + '也不要用频道定位、账号简介或常识猜测具体条目。已核实的部分事实照实写进答案，缺口如实标注。';
 
 /**
  * 收束调用附带的指令。措辞只讲"现在该做什么"，不复述题目——题目就在窗口里。
@@ -134,8 +155,15 @@ function callKey(name: string, args: ToolCallArguments): string {
   return `${name}|${JSON.stringify(args)}`;
 }
 
+/** 结果指纹的输入：只取判别结果所需的字段（失败分支无 data，成功分支无 error）。 */
+interface ResultFingerprintInput {
+  readonly ok: boolean;
+  readonly data?: string;
+  readonly error?: string;
+}
+
 /** 结果指纹，用于区分"同一调用有新进展"与"原地打转"。 */
-function resultFingerprint(result: { ok: boolean; data?: string; error?: string }): string {
+function resultFingerprint(result: ResultFingerprintInput): string {
   const text = result.ok ? result.data ?? '' : result.error ?? '';
   return createHash('sha256').update(`${result.ok ? 'ok' : 'err'}|${text}`).digest('hex').slice(0, 16);
 }
@@ -157,6 +185,8 @@ type RaceOutcome =
  */
 interface CallResult {
   readonly message: Message;
+  /** 工具产物含图片时紧随 tool 消息写回的 user 消息（tool 消息本身保持 wire 合法）。 */
+  readonly extraMessage?: Message | undefined;
   readonly cancelled: boolean;
   readonly budget?: boolean;
   readonly events: readonly AgentEvent[];
@@ -195,6 +225,8 @@ export class AgentLoop {
   private readonly finalAnswerCall: boolean;
   /** 重复调用登记簿：调用签名 → 上次结果指纹、连续相同次数、上次结果回来时刻与上次发起时刻。 */
   private readonly repeats = new Map<string, { fingerprint: string; count: number; finishedAt: number; startedAt: number }>();
+  /** 同类无效抓取登记簿：host → 连续次数与上次回来时刻；同一域名跨工具累计（无 host 时退化为工具名）。 */
+  private readonly invalidStreak = new Map<string, { count: number; finishedAt: number }>();
 
   constructor(options: AgentLoopOptions) {
     this.llm = options.llm;
@@ -202,13 +234,13 @@ export class AgentLoop {
     this.tools = options.tools ?? [];
     this.defaultMaxTurns = options.maxTurns;
     this.modelDefaults = options.modelDefaults ?? {};
-    this.freshTurns = options.freshTurns ?? 0;
+    this.freshTurns = options.freshTurns;
     this.toolProjection = options.toolProjection;
-    this.toolTimeoutMs = options.toolTimeoutMs ?? 0;
-    this.maxParallelTools = Math.max(1, Math.floor(options.maxParallelTools ?? 8));
-    this.toolTimeoutCapMs = options.toolTimeoutCapMs ?? 0;
+    this.toolTimeoutMs = options.toolTimeoutMs;
+    this.maxParallelTools = Math.max(1, Math.floor(options.maxParallelTools));
+    this.toolTimeoutCapMs = options.toolTimeoutCapMs;
     this.remainingWorkMs = options.remainingWorkMs;
-    this.toolResultReserveMs = options.toolResultReserveMs ?? 0;
+    this.toolResultReserveMs = options.toolResultReserveMs;
     this.finalAnswerCall = options.finalAnswerCall ?? true;
   }
 
@@ -544,6 +576,17 @@ export class AgentLoop {
     const key = callKey(call.name, call.arguments);
     const memo = this.repeats.get(key);
     const now = Date.now();
+    // 同类无效抓取熔断：按 host 跨工具计数，挡住"web-fetch 失败→web-render→platform-extract
+    // 撞同一堵墙"的配额浪费；流程性失败（可继续翻页）不计入，因此不会被误杀。
+    if (INVALID_FETCH_TOOLS.has(call.name)) {
+      const wallKey = argumentHost(call.arguments) ?? call.name;
+      const streak = this.invalidStreak.get(wallKey);
+      if (streak !== undefined && streak.count >= INVALID_FETCH_LIMIT && now - streak.finishedAt <= REPEAT_IDLE_MS) {
+        const note = `该域名（${wallKey}）${INVALID_FETCH_ADVICE}`;
+        resultEvent(false, note.length, '同一域名反复不可达');
+        return { message: createToolMessage(call.id, note, true), cancelled: false, events };
+      }
+    }
     if (memo !== undefined && now - memo.finishedAt <= REPEAT_IDLE_MS && memo.count >= REPEAT_LIMIT) {
       const note = `Tool "${call.name}" 已连续返回相同结果，本次不再执行。请换用不同的参数或方法，或直接用已核实的信息作答。`;
       resultEvent(false, note.length, '重复调用');
@@ -609,11 +652,16 @@ export class AgentLoop {
     // 下一轮轮首的 remainingWorkMs 拦住，既不破配对也不冒充史实。
     const result = outcome.result;
     this.recordRepeat(key, resultFingerprint(result), now, Date.now());
+    this.recordInvalidFetch(call.name, call.arguments, result);
     if (result.ok) {
       resultEvent(true, result.data.length);
+      const images = result.images;
       return {
         message: createToolMessage(call.id, result.data, false,
           result.source !== undefined ? { source: result.source } : undefined),
+        ...(images !== undefined && images.length > 0
+          ? { extraMessage: createToolImageMessage(call.id, images) }
+          : {}),
         cancelled: false, events,
       };
     }
@@ -624,6 +672,18 @@ export class AgentLoop {
         result.errorKind !== undefined ? { errorKind: result.errorKind } : undefined),
       cancelled: false, events,
     };
+  }
+
+  /**
+   * 登记同类无效抓取：有效结果清账，墙类失败/无效内容按 host 连续累加（跨工具）。
+   * 优先用工具自报的 `unreachable.host`（比参数解析更准），退而求其次才解析参数。
+   */
+  private recordInvalidFetch(name: string, args: ToolCallArguments, result: Awaited<ReturnType<Tool['execute']>>): void {
+    if (!INVALID_FETCH_TOOLS.has(name)) {return;}
+    const wallKey = (!result.ok && result.unreachable?.host) || argumentHost(args) || name;
+    if (!isInvalidFetch(name, result)) {this.invalidStreak.delete(wallKey); return;}
+    const prev = this.invalidStreak.get(wallKey);
+    this.invalidStreak.set(wallKey, { count: (prev?.count ?? 0) + 1, finishedAt: Date.now() });
   }
 
   /** 登记一次结果：相同指纹累加计数，不同指纹重新计数；过期条目重置。 */
@@ -734,6 +794,7 @@ export class AgentLoop {
       if (result === undefined) {continue;}
       for (const event of result.events) {onEvent?.(event);}
       this.session.append(result.message);
+      if (result.extraMessage !== undefined) {this.session.append(result.extraMessage);}
       if (result.cancelled) {cancelled = true;}
       if (result.budget === true) {budgetFlagged = true;}
       count += 1;

@@ -9,4 +9,4 @@ export { createMessage, createSystemMessage,createSummaryMessage, isOriginalSyst
 export type { CreateMessageInput } from './message-factory.js';
 export { compactionStart } from './session.js';
 export { Session } from './session.js';
-export type { SessionOptions } from './session.js';
+export type { SessionOptions, CompactionIds } from './session.js';

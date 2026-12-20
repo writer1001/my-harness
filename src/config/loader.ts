@@ -28,6 +28,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export const HOUR_MS = 3_600_000;
 export const MB_BYTES = 1024 * 1024;
 
+/** 缺省配置文件名：--config 未指定时按此名查找；main.ts 共用同一名字。 */
+export const CONFIG_FILE_NAME = 'config.json';
+
 /**
  * 配置里的缓存块用人能写的单位，运行态用可直接算的单位。换算公式只住这一处：
  * 装载层正向换算，面板设置页读写两个方向都要用，两处各写各的迟早漂移成"界面显示 6 小时、实际 6 毫秒"。
@@ -111,6 +114,8 @@ export interface ResolvedConfig {
   readonly pluginDirs: readonly string[];   // 外部插件目录（空 = 不装载，也是信任开关）
   readonly memoryDir: string;              // 长期记忆目录（缺省 memory）
   readonly memoryIndexMaxChars: number;     // 注入系统提示的记忆索引长度预算
+  readonly agentsMdEnabled: boolean;        // 是否把 AGENTS.md 通用工程德性注入系统提示
+  readonly agentsMdMaxChars: number;        // 注入长度预算
   readonly traceAutoTitle: boolean;         // 首轮后 AI 自动命名（缺省开）
   readonly cache: CacheConfig;              // 已解析为绝对目录与毫秒/字节单位
   readonly bench: ResolvedBench;            // 评测适配层参数（见 src/bench/）
@@ -153,13 +158,13 @@ export async function loadConfig(
 
   const routing = resolveRouting(fromFile.routing, llmProviders.length);
 
-  // 缓存默认开启（省略整块即如此）：同一会话里反复抓同页很常见，命中即省时间也省额度。
+  // 缓存缺省值只在 schema.ts 声明一处；本层只做单位换算（小时→毫秒、MB→字节、目录→绝对路径）。
   const cache = {
-    enabled: fromFile.cache?.enabled ?? true,
-    ttlMs: hoursToMs(fromFile.cache?.ttlHours ?? 6),
-    maxEntries: fromFile.cache?.maxEntries ?? 500,
-    maxBytes: mbToBytes(fromFile.cache?.maxMb ?? 64),
-    dir: resolve(projectRoot(), fromFile.cache?.dir ?? '.cache/web'),
+    enabled: fromFile.cache.enabled,
+    ttlMs: hoursToMs(fromFile.cache.ttlHours),
+    maxEntries: fromFile.cache.maxEntries,
+    maxBytes: mbToBytes(fromFile.cache.maxMb),
+    dir: resolve(projectRoot(), fromFile.cache.dir),
   };
 
   return {
@@ -182,34 +187,36 @@ export async function loadConfig(
     },
     searchOrder: fromFile.search?.order ?? ['serper', 'tavily', 'duckduckgo'],
     traceDir: overrides.traceDir ?? fromFile.traceDir,
-    crawlRobots: fromFile.crawl?.robots ?? 'respect',
-    crawlSession: fromFile.crawl?.session ?? true,
-    traceAutoTitle: fromFile.trace?.autoTitle ?? true,
-    ...(fromFile.crawl?.cookiesPath !== undefined ? { crawlCookiesPath: fromFile.crawl.cookiesPath } : {}),
+    crawlRobots: fromFile.crawl.robots,
+    crawlSession: fromFile.crawl.session,
+    traceAutoTitle: fromFile.trace.autoTitle,
+    ...(fromFile.crawl.cookiesPath !== undefined ? { crawlCookiesPath: fromFile.crawl.cookiesPath } : {}),
     ...(fromFile.network?.proxyOnUnavailable !== undefined ? { proxyOnUnavailable: fromFile.network.proxyOnUnavailable } : {}),
     ...(fromFile.network?.proxy !== undefined ? { networkProxy: fromFile.network.proxy } : {}),
     pluginDirs: fromFile.pluginDirs,
-    memoryDir: fromFile.memory?.dir ?? 'memory',
-    memoryIndexMaxChars: fromFile.memory?.indexMaxChars ?? 3000,
+    memoryDir: fromFile.memory.dir,
+    memoryIndexMaxChars: fromFile.memory.indexMaxChars,
+    agentsMdEnabled: fromFile.agentsMd.enabled,
+    agentsMdMaxChars: fromFile.agentsMd.maxChars,
     cache,
     // 日常装配不限额；benchScopedConfig 才会注入题内配额（见 src/bench/）。
     webFetchQuota: 0,
     webSearchQuota: 0,
     bench: {
-      profile: fromFile.bench?.profile ?? 'bench',
-      providerIndex: fromFile.bench?.providerIndex ?? 0,
-      platformLimitMs: fromFile.bench?.platformLimitMs ?? 60_000,
-      budgetMs: fromFile.bench?.budgetMs ?? 52_000,
-      finalizeReserveMs: fromFile.bench?.finalizeReserveMs ?? 4_000,
-      toolResultReserveMs: fromFile.bench?.toolResultReserveMs ?? 8_000,
-      toolCapMs: fromFile.bench?.toolCapMs ?? 12_000,
-      maxWebFetchCalls: fromFile.bench?.maxWebFetchCalls ?? 6,
-      maxWebSearchCalls: fromFile.bench?.maxWebSearchCalls ?? 12,
-      persist: fromFile.bench?.persist ?? true,
-      persistDir: fromFile.bench?.persistDir ?? 'bench-runs',
-      ...(fromFile.bench?.supportsVision !== undefined ? { supportsVision: fromFile.bench.supportsVision } : {}),
-      ...(fromFile.bench?.supportsTools !== undefined ? { supportsTools: fromFile.bench.supportsTools } : {}),
-      ...(fromFile.bench?.model !== undefined ? { model: fromFile.bench.model } : {}),
+      profile: fromFile.bench.profile,
+      providerIndex: fromFile.bench.providerIndex,
+      platformLimitMs: fromFile.bench.platformLimitMs,
+      budgetMs: fromFile.bench.budgetMs,
+      finalizeReserveMs: fromFile.bench.finalizeReserveMs,
+      toolResultReserveMs: fromFile.bench.toolResultReserveMs,
+      toolCapMs: fromFile.bench.toolCapMs,
+      maxWebFetchCalls: fromFile.bench.maxWebFetchCalls,
+      maxWebSearchCalls: fromFile.bench.maxWebSearchCalls,
+      persist: fromFile.bench.persist,
+      persistDir: fromFile.bench.persistDir,
+      ...(fromFile.bench.supportsVision !== undefined ? { supportsVision: fromFile.bench.supportsVision } : {}),
+      ...(fromFile.bench.supportsTools !== undefined ? { supportsTools: fromFile.bench.supportsTools } : {}),
+      ...(fromFile.bench.model !== undefined ? { model: fromFile.bench.model } : {}),
     },
   };
 }
@@ -242,8 +249,8 @@ function resolveRouting(raw: UserConfig['routing'], count: number): ResolvedRout
  * 顺带修掉"从别的目录 ./dsh 报缺配置"的旧毛病。dsh 启动器的取信顺序与此同步（两处一个口径）。
  */
 export function defaultConfigCandidates(cwdDir: string, rootDir: string): readonly string[] {
-  const local = resolve(cwdDir, 'config.json');
-  const repo = resolve(rootDir, 'config.json');
+  const local = resolve(cwdDir, CONFIG_FILE_NAME);
+  const repo = resolve(rootDir, CONFIG_FILE_NAME);
   return local === repo ? [repo] : [local, repo];
 }
 
@@ -251,7 +258,7 @@ async function readDefaultConfig(): Promise<UserConfig> {
   for (const path of defaultConfigCandidates(process.cwd(), projectRoot())) {
     if (await pathExists(path)) {return readConfigFile(path);}
   }
-  throw new Error(`未找到 config.json（已尝试：${defaultConfigCandidates(process.cwd(), projectRoot()).join('、')}）；字段示例见 README`);
+  throw new Error(`未找到 ${CONFIG_FILE_NAME}（已尝试：${defaultConfigCandidates(process.cwd(), projectRoot()).join('、')}）；字段示例见 README`);
 }
 
 async function pathExists(path: string): Promise<boolean> {
@@ -294,6 +301,11 @@ async function readConfigFile(path: string): Promise<UserConfig> {
           );
         }
       }
+    }
+    // 带字段缺省的六块归一成空对象再解析："整块省略"与"块在但字段缺"成为同一形状，
+    // 缺省值由 schema 的 .default() 一处触发，loader 不再另存一份。
+    for (const block of ['crawl', 'cache', 'memory', 'agentsMd', 'trace', 'bench'] as const) {
+      if (document[block] === undefined) {document[block] = {};}
     }
   }
 

@@ -7,7 +7,8 @@
  * （领域的 toolCallId 反查回名字）；用量在 usageMetadata，字段名自成一派。
  *
  * 图片的限制要如实说：该方言只收内联 base64，不收 URL，而代为抓取图片会引入
- * 一个框架管不到的新出网点，所以 supportsVision 在这里一律降级为文字占位。
+ * 一个框架管不到的新出网点，所以 URL 型图片在此一律降级为文字占位；
+ * 但工具产物的内联图片（image_data）可走原生 inlineData，无需框架代为抓取。
  */
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -23,6 +24,9 @@ import type {
   ToolCall,
   TokenUsage,
 } from '../../types/index.js';
+
+/** 缺省重试次数：网关抖动在限时评测里等于零分，重试一次多半就好了（与 openai-chat 方言同口径）。 */
+const DEFAULT_MAX_RETRIES = 2;
 
 const responseSchema = z.object({
   candidates: z.array(z.object({
@@ -49,6 +53,7 @@ const responseSchema = z.object({
 
 interface GeminiPart {
   readonly text?: string;
+  readonly inlineData?: { readonly mimeType: string; readonly data: string };
   readonly functionCall?: { readonly id?: string; readonly name: string; readonly args: unknown };
   readonly functionResponse?: { readonly id?: string; readonly name: string; readonly response: unknown };
 }
@@ -63,7 +68,7 @@ export interface GeminiProviderOptions {
   readonly apiKey: string;
   readonly model: string;
   readonly baseUrl: string;
-  readonly supportsVision?: boolean;   // 本方言不生效：见文件头的图片说明
+  readonly supportsVision: boolean;   // 仅对内联图片生效；URL 型图片仍降级为文字占位
   readonly fetchImpl?: typeof fetch;
   readonly maxRetries?: number;
 }
@@ -73,6 +78,7 @@ export class GeminiProvider implements LLMProvider {
   readonly model: string;
   private readonly apiKey: string;
   private readonly baseUrl: string;
+  private readonly supportsVision: boolean;
   private readonly doFetch: typeof fetch;
   private readonly maxRetries: number;
 
@@ -80,10 +86,13 @@ export class GeminiProvider implements LLMProvider {
     this.name = options.name ?? 'gemini';
     this.apiKey = options.apiKey;
     this.model = options.model;
-    // 站点根或带 /v1beta 的写法都接受，统一归一到站点根。
-    this.baseUrl = options.baseUrl.replace(/\/+$/, '').replace(/\/v1beta$/, '');
+    // baseUrl 只接受站点根：本方言自行拼 /v1beta/models，拒绝带 /v1beta 的写法。
+    const root = options.baseUrl.replace(/\/+$/, '');
+    if (root.endsWith('/v1beta')) {throw new Error('gemini 的 baseUrl 只接受站点根，不要带 /v1beta');}
+    this.baseUrl = root;
+    this.supportsVision = options.supportsVision;
     this.doFetch = options.fetchImpl ?? fetch;
-    this.maxRetries = Math.max(0, Math.floor(options.maxRetries ?? 2));
+    this.maxRetries = Math.max(0, Math.floor(options.maxRetries ?? DEFAULT_MAX_RETRIES));
   }
 
   async chat(history: readonly Message[], options: ChatOptions = {}): Promise<ChatResponse> {
@@ -192,7 +201,7 @@ export class GeminiProvider implements LLMProvider {
 
   private requestBody(history: readonly Message[], options: ChatOptions): Record<string, unknown> {
     return {
-      ...toGeminiContents(history),
+      ...toGeminiContents(history, this.supportsVision),
       generationConfig: {
         ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
         ...(options.topP !== undefined ? { topP: options.topP } : {}),
@@ -211,7 +220,7 @@ export class GeminiProvider implements LLMProvider {
  * toolCallId → 函数名 的反查表：functionResponse 要求带名字，而领域里结果消息只
  * 携调用号。先全窗扫一遍再映射，恢复的历史同样成立。
  */
-function toGeminiContents(history: readonly Message[]): { contents: GeminiContent[]; systemInstruction?: { parts: { text: string }[] } } {
+function toGeminiContents(history: readonly Message[], supportsVision: boolean): { contents: GeminiContent[]; systemInstruction?: { parts: { text: string }[] } } {
   const nameById = new Map<string, string>();
   for (const message of history) {
     for (const call of message.toolCalls ?? []) {nameById.set(call.id, call.name);}
@@ -253,8 +262,13 @@ function toGeminiContents(history: readonly Message[]): { contents: GeminiConten
     const parts: GeminiPart[] = [];
     for (const part of message.content) {
       if (part.type === 'text' && part.text !== '') {parts.push({ text: part.text });}
-      // 图片见文件头说明：URL 型输入该方言不收，一律占位。
+      // 图片见文件头说明：URL 型输入该方言不收，一律占位；内联图片走原生 inlineData。
       else if (part.type === 'image_url') {parts.push({ text: `[图片: ${part.imageUrl.url.slice(0, 200)}]` });}
+      else if (part.type === 'image_data') {
+        parts.push(supportsVision
+          ? { inlineData: { mimeType: part.mediaType, data: part.data } }
+          : { text: `[图片: ${part.mediaType}, ${part.data.length} 字符]` });
+      }
       else if (part.type === 'tool_result') {parts.push({ text: part.content });}
     }
     for (const call of message.toolCalls ?? []) {

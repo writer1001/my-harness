@@ -12,26 +12,17 @@
  * 浏览器通道暂未开放：它的成本与失败面都比 HTTP 大一个量级，开放前先确认有真需求。
  */
 import { proxyActiveFromEnv } from '../utils/net-error.js';
-import { HttpFetcher } from '../implementations/fetcher/fetcher.js';
+import { HttpFetcher, DEFAULT_FETCH_TIMEOUT_MS } from '../implementations/fetcher/fetcher.js';
 import type { ResolvedConfig } from '../config/loader.js';
 import type { PluginFetchOptions, PluginFetchResult, PluginServices } from './sdk.js';
 
-export interface CreateServicesOptions {
-  /** 缓存是否可用（缺省关）：插件结果的缓存键策略由插件自己定，核心不猜。 */
-  readonly cacheMs?: number;
-}
-
 /**
- * 按配置造一份插件服务面。
- * 代理感知与内置工具同一条推导：配置项写了代理，或进程环境里已有代理变量，都算"走代理"。
+ * 按配置造一份插件服务面。有代理也会走代理。
  */
-export function createPluginServices(config: ResolvedConfig, _options: CreateServicesOptions = {}): PluginServices {
+export function createPluginServices(config: ResolvedConfig): PluginServices {
   const viaProxy = config.networkProxy !== undefined || proxyActiveFromEnv();
-  const fetcher = new HttpFetcher({
-    viaProxy,
-    // 单次取回有内部节流上限：插件的挂钟仍由工具自身的 timeoutMs 与编排层决定。
-    defaultTimeoutMs: 20_000,
-  });
+  // 单次取回有内部节流上限（通道缺省值）：插件的挂钟仍由工具自身的 timeoutMs 与编排层决定。
+  const fetcher = new HttpFetcher({ viaProxy, defaultTimeoutMs: DEFAULT_FETCH_TIMEOUT_MS });
 
   return {
     async fetchText(url: string, options: PluginFetchOptions = {}): Promise<PluginFetchResult> {

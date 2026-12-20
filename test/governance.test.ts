@@ -86,6 +86,68 @@ describe('auditTraces（会话侧判定）', () => {
   it('缺省保留天数是 30，与 CLI 及面板的显示口径同源', () => {
     expect(DEFAULT_KEEP_DAYS).toBe(30);
   });
+  it('父在则子保留：子会话不独立按龄清理，只在父本身过期时才连带过期', async () => {
+    const traceDir = await mkdtemp(join(tmpdir(), 'myharness-gov-sub-'));
+    dirs.push(traceDir);
+    const rec = new TraceRecorder({ outputDir: traceDir });
+    const oneRun = {
+      type: 'run' as const, profileName: 'spider', startedAt: '2026-01-01T00:00:00.000Z',
+      endedAt: '2026-01-01T00:00:01.000Z', input: 'q', turns: 1, finishReason: 'stop', toolCallsCount: 0,
+      messages: [createMessage({ role: 'user', content: 'q' }), createMessage({ role: 'assistant', content: 'a' })],
+    };
+    await rec.recordRun({ ...oneRun, sessionId: 'parent' });
+    await rec.recordRun({ ...oneRun, sessionId: 'child' });
+    await rec.appendTitle('child', '子任务 · 调研', 'sub', 'parent');
+    await utimes(join(traceDir, 'child.jsonl'), back(40), back(40));
+    const auditLive = await auditTraces(traceDir, 30, NOW);
+    expect(auditLive.expired.map((e) => e.id)).toEqual([]);
+    await utimes(join(traceDir, 'parent.jsonl'), back(40), back(40));
+    const auditParentGone = await auditTraces(traceDir, 30, NOW);
+    expect(auditParentGone.expired.map((e) => e.id).sort()).toEqual(['child', 'parent']);
+  });
+
+  it('父过期而子新鲜：子连带入列，预览与执行的数目一致', async () => {
+    const traceDir = await mkdtemp(join(tmpdir(), 'myharness-gov-cascade-'));
+    dirs.push(traceDir);
+    const rec = new TraceRecorder({ outputDir: traceDir });
+    const oneRun = {
+      type: 'run' as const, profileName: 'spider', startedAt: '2026-01-01T00:00:00.000Z',
+      endedAt: '2026-01-01T00:00:01.000Z', input: 'q', turns: 1, finishReason: 'stop', toolCallsCount: 0,
+      messages: [createMessage({ role: 'user', content: 'q' }), createMessage({ role: 'assistant', content: 'a' })],
+    };
+    await rec.recordRun({ ...oneRun, sessionId: 'parent' });
+    await rec.recordRun({ ...oneRun, sessionId: 'child' });
+    await rec.appendTitle('child', '子任务 · 调研', 'sub', 'parent');
+    await utimes(join(traceDir, 'parent.jsonl'), back(40), back(40));
+    const audit = await auditTraces(traceDir, 30, NOW);
+    expect(audit.expired.map((e) => e.id).sort()).toEqual(['child', 'parent']);
+    expect(audit.expired.find((e) => e.id === 'child')?.viaParent).toBe('parent');
+    const removed = await applyTraceAudit(traceDir, audit);
+    expect(removed).toBe(2);
+    expect(await exists(join(traceDir, 'child.jsonl'))).toBe(false);
+  });
+
+  it('孤儿会话：父不在册即连带入列，不按自身年龄——否则孤儿永不过期', async () => {
+    const traceDir = await mkdtemp(join(tmpdir(), 'myharness-gov-orphan-'));
+    dirs.push(traceDir);
+    const rec = new TraceRecorder({ outputDir: traceDir });
+    const oneRun = {
+      type: 'run' as const, profileName: 'spider', startedAt: '2026-01-01T00:00:00.000Z',
+      endedAt: '2026-01-01T00:00:01.000Z', input: 'q', turns: 1, finishReason: 'stop', toolCallsCount: 0,
+      messages: [createMessage({ role: 'user', content: 'q' }), createMessage({ role: 'assistant', content: 'a' })],
+    };
+    await rec.recordRun({ ...oneRun, sessionId: 'parent' });
+    await rec.recordRun({ ...oneRun, sessionId: 'child' });
+    await rec.appendTitle('child', '子任务 · 调研', 'sub', 'parent');
+    await rm(join(traceDir, 'parent.jsonl'), { force: true });
+    const audit = await auditTraces(traceDir, 30, NOW);
+    expect(audit.expired.map((e) => e.id)).toEqual(['child']);
+    expect(audit.expired[0]?.viaParent).toBe('parent');
+    expect(audit.expired[0]?.orphan).toBe(true);
+    const removed = await applyTraceAudit(traceDir, audit);
+    expect(removed).toBe(1);
+    expect(await exists(join(traceDir, 'child.jsonl'))).toBe(false);
+  });
 });
 
 describe('auditArtifacts（产物账实核对）', () => {

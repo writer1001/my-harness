@@ -19,7 +19,7 @@ afterEach(async () => {
 });
 
 function makeTool(root: string, body: string, headers: Record<string, string>, onFetch?: () => void): FileDownloadTool {
-  return new FileDownloadTool({
+  return new FileDownloadTool({ robotsDefault: 'respect', viaProxy: false,
     root,
     fetchImpl: (async (input: RequestInfo | URL) => {
       // robots 探测（respect 默认开）统一回 404 = fail-open 放行，不计入内容下载次数。
@@ -147,7 +147,7 @@ describe('FileDownloadTool 清单记账与去重', () => {
 
 describe('FileDownloadTool robots 礼貌闸门（默认 respect）', () => {
   function robotsTool(root: string, robotsBody: string, robotsDefault?: 'respect' | 'ignore'): FileDownloadTool {
-    return new FileDownloadTool({
+    return new FileDownloadTool({ robotsDefault: 'respect', viaProxy: false,
       root,
       ...(robotsDefault !== undefined ? { robotsDefault } : {}),
       fetchImpl: (async (input: RequestInfo | URL) => String(input).endsWith('/robots.txt')
@@ -179,7 +179,7 @@ describe('FileDownloadTool robots 礼貌闸门（默认 respect）', () => {
   it('ignore 模式完全跳过 robots 探测', async () => {
     const root = await tempRoot();
     let robotsProbes = 0;
-    const t = new FileDownloadTool({
+    const t = new FileDownloadTool({ viaProxy: false,
       root, robotsDefault: 'ignore',
       fetchImpl: (async (input: RequestInfo | URL) => {
         if (String(input).endsWith('/robots.txt')) {robotsProbes += 1;}

@@ -11,6 +11,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { FetchTool, classifyBinaryBody } from '../src/implementations/tools/web/fetch-tool.js';
+import { SiteSession } from '../src/implementations/tools/support/site-session.js';
 
 const ctx = { sessionId: 'test' };
 
@@ -25,7 +26,7 @@ function scripted(status: number, body = 'plain body text', contentType = 'text/
 }
 
 function tool(spy: { fetch: typeof fetch }): FetchTool {
-  return new FetchTool({ robotsDefault: 'ignore', allowPrivate: true, fetchImpl: spy.fetch });
+  return new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }), robotsDefault: 'ignore', allowPrivate: true, fetchImpl: spy.fetch });
 }
 
 describe('连续失败熔断', () => {
@@ -56,7 +57,7 @@ describe('连续失败熔断', () => {
         status, headers: { 'content-type': 'text/plain' },
       });
     }) as unknown as typeof fetch;
-    const t = new FetchTool({ robotsDefault: 'ignore', allowPrivate: true, fetchImpl });
+    const t = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }), robotsDefault: 'ignore', allowPrivate: true, fetchImpl });
     const url = 'https://example.test/flaky';
     for (let i = 0; i < 4; i += 1) {await t.execute({ url }, ctx);}
     const fifth = await t.execute({ url }, ctx);
@@ -77,13 +78,13 @@ describe('连续失败熔断', () => {
 });
 
 describe('二进制体指引', () => {
-  it('content-type 是图片：不读正文，回执给出 OCR/换来源指引', async () => {
+  it('content-type 是图片：不读正文，回执给出 image-view 看图指引', async () => {
     const spy = scripted(200, 'not-really-read', 'image/png');
     const r = await tool(spy).execute({ url: 'https://example.test/shot.png' }, ctx);
     expect(r.ok).toBe(false);
     if (!r.ok) {
       expect(r.error).toContain('图片二进制');
-      expect(r.error).toContain('OCR');
+      expect(r.error).toContain('image-view');
     }
   });
 

@@ -7,15 +7,19 @@
  */
 import { createSilentViewer, createTurnViewer, type TurnViewer } from '../cli/turn-view.js';
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { aborted } from '../utils/abort.js';
 import type { WelcomeInfo } from '../cli/banner.js';
-import type { ResolvedConfig } from '../config/loader.js';
+import type { ResolvedConfig, ResolvedRouting } from '../config/loader.js';
 import { AgentLoop, compactSession, type AgentRunResult } from '../core/agent-loop/index.js';
 import { createLLMProvider, LLMProviderRouter, type LLMProviderConfig } from '../implementations/llm/index.js';
 import { createMessage, createSystemMessage, isOriginalSystem, Session } from '../implementations/session/index.js';
 import { isTodoStore, type TodoItem, type TodoStore } from '../implementations/tools/agent/todo-write-tool.js';
+import { assertSubagentToolsAllowed } from '../implementations/tools/agent/task-tool.js';
 import { isMemoryStore, type MemoryUsage } from '../implementations/tools/memory/memory-write-tool.js';
 import { MemoryStore } from '../implementations/memory/store.js';
+import { extractAgentsMdSections } from '../implementations/agents-md/store.js';
 import type { SubagentOutcome, SubagentSpawner } from '../implementations/tools/index.js';
 import { loadPreset, mountBuiltinPlugins, ToolRegistry, type MountContext } from '../preset/index.js';
 import { createPluginServices, loadExternalPlugins } from '../plugin/index.js';
@@ -26,65 +30,22 @@ import { diag } from '../utils/logger.js';
 import { projectRoot } from '../utils/project-root.js';
 import { suggestTitle } from './title.js';
 
-export interface BuiltRuntime {
-  readonly agent: AgentLoop;
-  readonly session: Session;
-  readonly llm: LLMProvider;
-  /** 命名小调用专用路由（config.routing.title）；缺省与 llm 同一序列。 */
-  readonly titleLlm: LLMProvider;
-  /** 压缩摘要小调用专用路由（config.routing.summarize）；缺省同上。 */
-  readonly summarizeLlm: LLMProvider;
-  readonly todo?: Tool & TodoStore;
-  /** 记忆工具实例（角色引用了才有）：收尾时用它判定本轮是否一行没写。 */
-  readonly memory?: Tool & MemoryUsage;
-  readonly context?: ContextConfig;
-  readonly recorder: TraceRecorder;
-  readonly info: WelcomeInfo;
-  /** 全新会话（非 continue 恢复）：首轮才落默认名与自动命名。 */
-  readonly newSession: boolean;
-  /** config trace.autoTitle：首轮成功后 AI 自动改标题（子运行时恒为 false：命名是装饰，不该为它烧一发调用）。 */
-  readonly autoTitle: boolean;
-  /** 先追加人工文本到 trace，再并入窗口；不触发模型调用，写失败则拒绝注入。 */
-  injectContext(text: string, source: TraceContextRecord['source']): Promise<void>;
-  /** 子运行时的会话身份声明：首轮据此落一条 origin='sub' 的 meta，而不是 session_N 默认名。 */
-  readonly sessionTitle?: { readonly title: string; readonly parent: string };
-  /**
-   * 等本轮已派出的子任务收场，取走并清空它们的用量（并进父轮账，与压缩用量同源）。
-   *
-   * 为何要"等"：取消或超时会让循环放弃这次工具调用，但子运行仍在后台跑。不等就记账，
-   * 子代理已烧的额度会掉在父轮之外（账少算），它的 trace 也可能没来得及写完。
-   * 等待有界：子运行受自身的轮次预算、挂钟预算与取消信号三重约束，不会拖住父轮收尾。
-   * 取后即清意味着假定串行跑轮——面板同会话并发已由忙碌集拦截，终端本就串行。
-   */
-  settleSubagents(): Promise<TokenUsage | undefined>;
+/** 子运行时的会话身份：标题与父会话 id。 */
+export interface SubagentIdentity {
+  readonly parentSessionId: string;
+  readonly title: string;
 }
 
-export interface BuildRuntimeOptions {
-  readonly profile?: string;
-  readonly restoreSessionId?: string;
-  /** 注入现成 provider（面板测试/离线装配）；缺省由 config.llmProviders 建路由。 */
-  readonly llm?: LLMProvider;
-  /** profiles 目录覆盖（面板测试用）；缺省 loadPreset 内部规则。 */
-  readonly presetDir?: string;
-  /**
-   * 项目根覆盖：记忆目录与插件目录这类锚在仓库根的路径由此注入。
-   * 不开放就无法测跨进程闭环（测试会去扫真实仓的 memory/）；生产调用不传，行为不变。
-   */
-  readonly root?: string;
-  /** 轮次上限覆盖（子代理预算闸）：优先级高于角色与全局缺省——护栏由装配施加，不靠角色自觉。 */
-  readonly maxTurns?: number;
-  /**
-   * 单次工具调用的运行级硬顶（评测预算闸）：透传给 AgentLoop，子运行时继承同一个顶——
-   * 子代理若不封顶，父轮预算会被一次子任务里的长调用穿透。
-   */
-  readonly toolTimeoutCapMs?: number;
-  readonly remainingWorkMs?: () => number;
-  /** 工作期限之前，专留给模型读取结果与收束的时间。 */
-  readonly toolResultReserveMs?: number;
-  /** 复用父运行时的后端实例（子装配用）：同一批 provider 不应为子任务再 new 一份。 */
-  readonly reuseRouters?: UsageRouters;
-  /** 子运行时装配标记：有值即代 depth=1——不带 spawner、筛掉 task、会话身份改落 origin='sub'。 */
-  readonly subagent?: { readonly parentSessionId: string; readonly title: string };
+/** 会话标题记录：展示名与所属父会话。 */
+export interface SessionTitle {
+  readonly title: string;
+  readonly parent: string;
+}
+
+/** 子代理用量汇流口：累加已完成的子任务用量，并挂住在跑子任务供父轮收尾前等待。 */
+export interface SubagentLedger {
+  value: TokenUsage | undefined;
+  pending: Promise<void>[];
 }
 
 /** 三用途路由组（同一批 provider 实例的三个视图）。 */
@@ -94,34 +55,79 @@ export interface UsageRouters {
   readonly summarize: LLMProvider;
 }
 
+export interface BuildRuntimeOptions {
+  readonly profile?: string;
+  readonly restoreSessionId?: string;
+  /** 使用统一后端。*/
+  readonly llm?: LLMProvider;
+  readonly presetDir?: string;
+  readonly root?: string;
+  readonly maxTurns?: number;
+  readonly toolTimeoutCapMs?: number;
+  readonly remainingWorkMs?: () => number;
+  readonly toolResultReserveMs?: number;
+  /** 复用父运行时的后端实例（子装配用）。*/
+  readonly reuseRouters?: UsageRouters;
+  /** 子运行时装配标记。 */
+  readonly subagent?: SubagentIdentity;
+}
+
+export interface BuiltRuntime {
+  readonly session: Session;
+  readonly llm: LLMProvider;
+  readonly titleLlm: LLMProvider;
+  readonly summarizeLlm: LLMProvider;
+
+  readonly agent: AgentLoop;
+  readonly todo?: Tool & TodoStore;
+  /** 记忆工具实例：收尾时用它判定本轮是否一行没写。 */
+  readonly memory?: Tool & MemoryUsage;
+  readonly context?: ContextConfig;
+  readonly recorder: TraceRecorder;
+  readonly info: WelcomeInfo;
+  /** 是不是全新会话。 */
+  readonly newSession: boolean;
+  /** config trace.autoTitle：首轮成功后 AI 自动改标题。 */
+  readonly autoTitle: boolean;
+  /** 先追加人工文本到 trace，再并入窗口；不触发模型调用，写失败则拒绝注入。 */
+  injectContext(text: string, source: TraceContextRecord['source']): Promise<void>;
+  /** 子运行时的会话身份声明：首轮据此落一条 origin='sub' 的 meta，而不是 session_N 默认名。 */
+  readonly sessionTitle?: SessionTitle;
+  /** 等本轮已派出的子任务收场，取走并清空它们的用量。*/
+  settleSubagents(): Promise<TokenUsage | undefined>;
+}
+
 export async function buildRuntime(config: ResolvedConfig, options: BuildRuntimeOptions = {}): Promise<BuiltRuntime> {
   const isSub = options.subagent !== undefined;
   const registry = new ToolRegistry<MountContext>();
   const services = createPluginServices(config);
 
-  // 后端先建：子运行时要递同一批实例（而不是再 new 一套连接池/鉴权态），
-  // 而 task 工具在装载角色时就需要 spawner，所以路由必须在那之前就绪。
+  // 后端先建：子运行时要递同一批实例， 而 task 工具在装载角色时就需要 spawner。
+  // 优先取 BuildRuntimeOptions，后才 Config。
   const routers = options.llm !== undefined
     ? { task: options.llm, title: options.llm, summarize: options.llm }
     : options.reuseRouters ?? createUsageRouters(config.llmProviders, config.routing);
   const llm = routers.task;
 
   // 子代理用量的汇流口：spawn 往里累加，并把"还在跑的子任务"挂在这里供父轮收尾前等待。
-  const subagentUsage: { value: TokenUsage | undefined; pending: Promise<void>[] } = { value: undefined, pending: [] };
+  const subagentUsage: SubagentLedger = { value: undefined, pending: [] };
+  //  spawner 须更早创建，但父角色工具名在 preset 装载后才知道，使用延迟填值。
+  const parentToolNames: { value: readonly string[] } = { value: [] };
   const spawner: SubagentSpawner | undefined = isSub
     ? undefined
-    : createSubagentSpawner(config, options, routers, subagentUsage);
+    : createSubagentSpawner(config, options, routers, subagentUsage, parentToolNames);
 
   const unmountPlugins = mountBuiltinPlugins(registry);
-  // 外部插件后挂：与内置工具重名才能当场检出。装载失败会回滚已注册部分并抛出，
-  // 由入口层当成装配失败报给使用者——角色引用不到的工具比直接失败更难查。
+  // 卸载器声明在 try 之外：finally 块必须能调用它（内置挂载的回滚是无条件的）。
   let unmountExternal: () => void = () => {};
-  let pluginTools: readonly string[] = [];
 
   try {
     let restoreHistory: Message[] | undefined = undefined;
     let restoreTodos: readonly TodoItem[] | undefined = undefined;
     let profileName = config.profile;
+    // 续跑会话上一次运行所载的角色；全新会话或尚无 run 记录时不存在。
+    // 它同时是切换判定的锚点（见下方 profile-change 落盘处）：不显式覆盖时本轮会用到的角色。
+    let recordedProfile: string | undefined = undefined;
 
     if (options.restoreSessionId !== undefined) {
       const records = await readTraceFile(resolveTracePath(options.restoreSessionId, config.traceDir));
@@ -131,15 +137,17 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
       // 重放整份日志：run/context 追加、compact 替换，得到当前窗口（含摘要、不含 system）。
       restoreHistory = replayHistory(records);
       restoreTodos = await readTodos(config.traceDir, options.restoreSessionId);
-      if (options.profile === undefined) {
-        const recorded = lastRunProfile(records);
-        if (recorded !== undefined) {profileName = recorded;}
+      recordedProfile = lastRunProfile(records);
+      if (options.profile === undefined && recordedProfile !== undefined) {
+        profileName = recordedProfile;
       }
     }
     if (options.profile !== undefined) {
       profileName = options.profile;
     }
 
+    // 外部插件后挂：能检出与内置工具的重名。装载失败会回滚已注册部分并抛出装配失败报给使用者。
+    let pluginTools: readonly string[] = [];
     // 装载外部插件：pluginDirs 为空即完全不装载（那是信任开关，不是性能开关）。必须在角色装载
     // 之前，否则引用了插件工具的角色会在解析时报"未知工具"。后于内置挂载才能检出重名。
     // 新增工具名由登记簿差集算出，供下面的"装了却没引用"诊断用。
@@ -173,6 +181,8 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
     // 深度护栏的第二道：子角色的工具表里没有 task（即使角色文件列了它）。
     // 与"子装配不注入 spawner"叠加，递归在构造上就无法超过一层。
     const tools = isSub ? preset.tools.filter((tool) => tool.name !== 'task') : preset.tools;
+    // 父角色的授权边界在此定型：子运行时解析出自己的工具表后按此核对，profile 参数不得提权。
+    parentToolNames.value = tools.map((tool) => tool.name);
 
     const todoTool = preset.tools.find(isTodoStore);
     if (todoTool !== undefined && restoreTodos !== undefined) {
@@ -186,9 +196,16 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
     // 看到两套记忆现状）；子运行时装载同样走这里，所以子代理也拿得到长期记忆。
     const memoryStore = new MemoryStore({ root: options.root ?? projectRoot(), dir: config.memoryDir });
     const memoryIndex = await memoryStore.indexText(config.memoryIndexMaxChars);
-    const systemPrompt = memoryIndex.text === ''
-      ? preset.systemPrompt
-      : `${preset.systemPrompt}\n\n${memoryIndex.text}`;
+
+    // AGENTS.md 通用工程德性注入：放在记忆索引**之前**——AGENTS.md 变更频率低于记忆，
+    // 放前面让更稳定的前缀先命中缓存。只取"怎么写代码与文档"相关节，不取仓库开发专属内容。
+    const agentsMdBlock = config.agentsMdEnabled
+      ? await loadAgentsMdBlock(options.root ?? projectRoot(), config.agentsMdMaxChars)
+      : '';
+
+    const systemPrompt = [preset.systemPrompt, agentsMdBlock, memoryIndex.text]
+      .filter((part) => part !== '')
+      .join('\n\n');
 
     const session = restoreHistory !== undefined && options.restoreSessionId !== undefined
       ? new Session({
@@ -196,6 +213,16 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
           initialHistory: [createSystemMessage(systemPrompt), ...restoreHistory],
         })
       : beginSession(systemPrompt);
+
+    // 角色切换是"动作"不是"结果"：run 事件只记本轮用了什么角色（结果事实），
+    // 显式覆盖另落一条 profile-change meta，审计才能区分"默认沿用"与"用户主动换角色"。
+    // 锚点是"不显式覆盖时本轮会用到的角色"：续跑沿用上次所载，新会话取配置缺省；
+    // 显式值与锚点相同只是确认沿用，不算切换。子运行时的切换记录由 spawner 在
+    // 权限校验通过后写入（早于校验就会让被拒的提权尝试也留下子 trace 文件），普通运行时在 session 建立后落盘。
+    const roleAnchor = recordedProfile ?? config.profile;
+    if (!isSub && options.profile !== undefined && options.profile !== roleAnchor) {
+      await new TraceRecorder({ outputDir: config.traceDir }).appendProfileChange(session.id, options.profile);
+    }
 
     const agent = new AgentLoop({
       llm, session, tools,
@@ -205,8 +232,8 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
       toolTimeoutMs: config.defaults.toolTimeoutMs,
       maxParallelTools: config.defaults.maxParallelTools,
       ...(options.remainingWorkMs !== undefined ? { remainingWorkMs: options.remainingWorkMs } : {}),
-      ...(options.toolResultReserveMs !== undefined ? { toolResultReserveMs: options.toolResultReserveMs } : {}),
-      ...(options.toolTimeoutCapMs !== undefined ? { toolTimeoutCapMs: options.toolTimeoutCapMs } : {}),
+      toolResultReserveMs: options.toolResultReserveMs ?? 0,
+      toolTimeoutCapMs: options.toolTimeoutCapMs ?? 0,
       modelDefaults: {
         temperature: preset.temperature ?? config.defaults.temperature,
         topP: preset.topP ?? config.defaults.topP,
@@ -275,7 +302,8 @@ function createSubagentSpawner(
   config: ResolvedConfig,
   options: BuildRuntimeOptions,
   routers: UsageRouters,
-  ledger: { value: TokenUsage | undefined; pending: Promise<void>[] },
+  ledger: SubagentLedger,
+  parentToolNames: { value: readonly string[] },
 ): SubagentSpawner {
   return {
     spawn: async (request) => {
@@ -299,6 +327,13 @@ function createSubagentSpawner(
             title: `子任务 · ${briefTitle(request.prompt)}`,
           },
         });
+        // 权限校验必须在跑子任务之前：子角色工具集是父角色的子集才允许继续。
+        // profile 由模型自报，装配层据此换了角色文件——不校验就等于把角色裁剪变成可绕过的建议。
+        assertSubagentToolsAllowed(child.info.tools, parentToolNames.value);
+        // 权限校验通过后才落角色切换记录：被拒的提权尝试不产生 profile-change meta。
+        if (request.profile !== undefined && request.profile !== config.profile) {
+          await new TraceRecorder({ outputDir: config.traceDir }).appendProfileChange(child.session.id, request.profile);
+        }
         const result = await runAndRecord(child, request.prompt, createSilentViewer(), undefined, request.signal);
         const outcome: SubagentOutcome = {
           sessionId: child.session.id,
@@ -338,8 +373,8 @@ function beginSession(systemPrompt: string): Session {
  */
 function createUsageRouters(
   configs: readonly LLMProviderConfig[],
-  routing?: { readonly task?: readonly number[]; readonly title?: readonly number[]; readonly summarize?: readonly number[] },
-): { readonly task: LLMProvider; readonly title: LLMProvider; readonly summarize: LLMProvider } {
+  routing?: ResolvedRouting,
+): UsageRouters {
   const providers = configs.map((provider) => createLLMProvider(provider));
   const taskSeq = routing?.task ?? providers.map((_, i) => i);
   const at = (seq: readonly number[]): readonly LLMProvider[] => seq.map((i) => providers[i] ?? providers[0]) as readonly LLMProvider[];
@@ -352,9 +387,9 @@ function createUsageRouters(
 
 async function recordSessionIdentity(recorder: TraceRecorder, id: string, title: BuiltRuntime['sessionTitle']): Promise<void> {
   if (title !== undefined) {
-    await recorder.appendMeta(id, title.title, 'sub', title.parent);
+    await recorder.appendTitle(id, title.title, 'sub', title.parent);
   } else {
-    await recorder.appendMeta(id, await recorder.nextDefaultTitle(), 'default');
+    await recorder.appendTitle(id, await recorder.nextDefaultTitle(), 'default');
   }
 }
 
@@ -379,9 +414,9 @@ export async function runAndRecord(
   if (runtime.context !== undefined && !aborted(signal)) {
     const compact = await compactSession(runtime.session, runtime.summarizeLlm, runtime.context);
     compactUsage = compact.usage;
-    if (compact.changed && compact.summary !== undefined && compact.keepRecent !== undefined) {
-      await runtime.recorder.recordCompaction(runtime.session.id, compact.summary, compact.keepRecent, compact.usage);
-      viewer.note(`已压缩为摘要，保留最近 ${compact.keepRecent} 条`);
+    if (compact.changed && compact.summary !== undefined && compact.startMessageId !== undefined && compact.summaryMessageId !== undefined) {
+      await runtime.recorder.recordCompaction(runtime.session.id, compact.summary, compact.startMessageId, compact.summaryMessageId, compact.usage);
+      viewer.note(`已压缩为摘要，保留最近 ${compact.keepRecent ?? 0} 条`);
     } else if (compact.error !== undefined) {
       viewer.note(`压缩失败，本轮跳过（${compact.error.slice(0, 60)}）`);
     }
@@ -441,7 +476,7 @@ export async function runAndRecord(
   if (runtime.newSession && firstRun && runtime.autoTitle && settled.finishReason !== 'error' && settled.text !== '') {
     const title = await suggestTitle(runtime.titleLlm, input, settled.text);
     if (title !== undefined) {
-      await runtime.recorder.appendMeta(runtime.session.id, title, 'auto');
+      await runtime.recorder.appendTitle(runtime.session.id, title, 'auto');
       viewer.note(`会话已自动命名：${title}`);
     }
   }
@@ -467,4 +502,37 @@ function buildPromptAudit(history: readonly Message[], tools: readonly Tool[]): 
     toolsChars: toolText.length,
     toolsHash: createHash('sha256').update(toolText).digest('hex').slice(0, 8),
   };
+}
+
+/** AGENTS.md 注入块的前导说明：告诉模型这是什么、从哪来。 */
+const AGENTS_MD_PREAMBLE = '本仓的工程约定（摘自 AGENTS.md，只取与"怎么写代码与文档"相关的部分）：';
+
+/**
+ * 读项目根的 AGENTS.md，提取通用工程德性节，按字符预算拼装成注入块。
+ * 文件不存在或读失败时返回空串（注入是增益，不该因缺文件而拒绝装配）。
+ * 超预算时按节丢弃并告知还剩几节——不硬切句子，半句约定比没有约定更误导。
+ */
+async function loadAgentsMdBlock(root: string, maxChars: number): Promise<string> {
+  let raw: string;
+  try {
+    raw = await readFile(join(root, 'AGENTS.md'), 'utf8');
+  } catch {
+    return '';
+  }
+  const sections = extractAgentsMdSections(raw);
+  if (sections.length === 0) {return '';}
+
+  const parts: string[] = [AGENTS_MD_PREAMBLE];
+  let used = AGENTS_MD_PREAMBLE.length;
+  let omitted = 0;
+  for (const section of sections) {
+    const block = `### ${section.title}\n\n${section.body}`;
+    if (used + block.length > maxChars) {omitted += 1; continue;}
+    parts.push(block);
+    used += block.length;
+  }
+  if (omitted > 0) {
+    parts.push(`（另有 ${omitted} 节因长度预算未列出）`);
+  }
+  return parts.join('\n\n');
 }

@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { FetchTool } from '../src/implementations/tools/web/fetch-tool.js';
 import { ResponseCache } from '../src/implementations/cache/response-cache.js';
+import { SiteSession } from '../src/implementations/tools/support/site-session.js';
 
 const ctx = { sessionId: 'test' };
 const MARKER = 'GOAL VALUE 42';
@@ -38,7 +39,7 @@ function scripted(): { fetch: typeof fetch; calls: () => number } {
 }
 
 function tool(spy: { fetch: typeof fetch; calls: () => number }, cache?: ResponseCache): FetchTool {
-  return new FetchTool({
+  return new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }),
     robotsDefault: 'ignore', allowPrivate: true, fetchImpl: spy.fetch,
     ...(cache !== undefined ? { cache } : {}),
   });

@@ -29,7 +29,7 @@ function agentSessionOf(agent: AgentLoop) {
 describe('AgentLoop（脚本驱动 LLM）', () => {
   it('无工具调用直接收敛', async () => {
     const provider = new ScriptedLLMProvider('mock', [buildAssistantMessage('答案')]);
-    const agent = new AgentLoop({ llm: provider, session: new Session(), maxTurns: 10 });
+    const agent = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm: provider, session: new Session(), maxTurns: 10 });
     const result = await agent.run('问题');
     expect(result.finishReason).toBe('stop');
     expect(result.text).toBe('答案');
@@ -41,7 +41,7 @@ describe('AgentLoop（脚本驱动 LLM）', () => {
       buildAssistantMessage('', [buildToolCall('echo', { text: 'hi' })]),
       buildAssistantMessage('完成'),
     ]);
-    const agent = new AgentLoop({ llm: provider, session: new Session(), tools: [new EchoTool()], maxTurns: 10 });
+    const agent = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm: provider, session: new Session(), tools: [new EchoTool()], maxTurns: 10 });
     const result = await agent.run('做');
     expect(result.finishReason).toBe('stop');
     expect(result.toolCallsCount).toBe(1);
@@ -59,7 +59,7 @@ describe('AgentLoop（脚本驱动 LLM）', () => {
     const provider = new ScriptedLLMProvider('mock', [
       buildAssistantMessage('', [buildToolCall('echo', { text: 'loop' })]),
     ]);
-    const agent = new AgentLoop({ llm: provider, session: new Session(), tools: [counting], maxTurns: 8 });
+    const agent = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm: provider, session: new Session(), tools: [counting], maxTurns: 8 });
     const result = await agent.run('循环');
     // 前 3 次真执行，之后被熔断；熔断回执进入窗口，模型脚本耗尽后按最后一条收场。
     expect(calls).toBe(3);
@@ -72,7 +72,7 @@ describe('AgentLoop（脚本驱动 LLM）', () => {
     const provider = new ScriptedLLMProvider('mock', [
       buildAssistantMessage('', [buildToolCall('echo', { text: 'loop' })]),
     ]);
-    const agent = new AgentLoop({ llm: provider, session: new Session(), tools: [new EchoTool()], maxTurns: 3 });
+    const agent = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm: provider, session: new Session(), tools: [new EchoTool()], maxTurns: 3 });
     const result = await agent.run('循环');
     expect(result.finishReason).toBe('max_turns');
     expect(result.toolCallsCount).toBe(3);

@@ -48,6 +48,11 @@ const MAGIC_SIGNATURES: ReadonlyArray<[number[], string, string]> = [
   [[0x52, 0x49, 0x46, 0x46], 'RIFF(WAV/AVI)', 'application/octet-stream'],
 ];
 
+/** ffprobe 可执行文件的缺省路径：走 PATH 解析，ffprobePath 可覆盖。 */
+const DEFAULT_FFPROBE = 'ffprobe';
+/** 单次 ffprobe 调用的缺省超时（毫秒）：元信息探测不该占用整轮预算。 */
+const DEFAULT_FFPROBE_TIMEOUT_MS = 20_000;
+
 export class FileInfoTool implements Tool {
   readonly name = 'file-info';
   // 纯只读：同轮相邻调用可并行执行（AgentLoop 按本声明分组，结果按调用序写回）。
@@ -63,8 +68,8 @@ export class FileInfoTool implements Tool {
 
   constructor(options: FileInfoToolOptions = {}) {
     this.root = resolve(options.root ?? projectRoot());
-    this.ffprobe = options.ffprobePath ?? 'ffprobe';
-    this.ffprobeTimeoutMs = options.timeoutMs ?? 20_000;
+    this.ffprobe = options.ffprobePath ?? DEFAULT_FFPROBE;
+    this.ffprobeTimeoutMs = options.timeoutMs ?? DEFAULT_FFPROBE_TIMEOUT_MS;
   }
 
   async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {

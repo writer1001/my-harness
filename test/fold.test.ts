@@ -333,7 +333,7 @@ describe('AgentLoop × fold（发送投影贯通）', () => {
       buildAssistantMessage('答一'),
       buildAssistantMessage('答二'),
     ]);
-    const loop = new AgentLoop({ llm: provider, session, tools: [bigFetchTool], maxTurns: 3, freshTurns: 1 });
+    const loop = new AgentLoop({ toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm: provider, session, tools: [bigFetchTool], maxTurns: 3, freshTurns: 1 });
 
     const r1 = await loop.run('第一问');
     expect(r1.finishReason).toBe('stop');
@@ -356,7 +356,7 @@ describe('AgentLoop × fold（发送投影贯通）', () => {
     const replayed = replayHistory(records);
     const sessionB = new Session({ id: session.id, initialHistory: [sys, ...replayed] });
     const providerB = new RecordingProvider([buildAssistantMessage('答三')]);
-    const loopB = new AgentLoop({ llm: providerB, session: sessionB, tools: [bigFetchTool], maxTurns: 2, freshTurns: 1 });
+    const loopB = new AgentLoop({ toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm: providerB, session: sessionB, tools: [bigFetchTool], maxTurns: 2, freshTurns: 1 });
     await loopB.run('第三问');
 
     const firstSentB = providerB.sent[0] as Message[];
@@ -387,12 +387,46 @@ describe('AgentLoop × fold（发送投影贯通）', () => {
       buildAssistantMessage('答一'),
       buildAssistantMessage('答二'),
     ]);
-    const loop = new AgentLoop({ llm: provider, session, tools: [bigFetchTool], maxTurns: 3, freshTurns: 0 });
+    const loop = new AgentLoop({ toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm: provider, session, tools: [bigFetchTool], maxTurns: 3, freshTurns: 0 });
     await loop.run('第一问');
     const r2 = await loop.run('第二问');
     expect(r2.folded).toBeUndefined();
     const last = provider.sent[provider.sent.length - 1] as Message[];
     const t1 = last.find((m) => m.toolCallId === 'c1');
     expect(JSON.stringify(t1)).toContain('长长长');   // 原文仍在
+  });
+});
+
+describe('tool-image 图片附件的折叠', () => {
+  const IMG = 'A'.repeat(5000);
+  const imageMsg = (id: string): Message => createMessage({
+    role: 'user',
+    content: [{ type: 'text', text: '（上述工具返回的图像附件，请直接看图）' }, { type: 'image_data', mediaType: 'image/png', data: IMG }],
+    metadata: { kind: 'tool-image', toolCallId: id },
+  });
+  const history = (): Message[] => [
+    sys, user('看图'),
+    assistantCall('c1', 'image-view', { filename: 'a.png' }),
+    toolMsg('c1', '[image-view] a.png'), imageMsg('c1'),
+    assistantCall('c2', 'web-fetch', { url: 'https://a.test' }),
+    toolMsg('c2', 'a'),
+    user('第二问'), assistantCall('c3', 'web-fetch', { url: 'https://b.test' }), toolMsg('c3', 'b'),
+    user('第三问'), assistantCall('c4', 'web-fetch', { url: 'https://c.test' }), toolMsg('c4', 'c'),
+    user('第四问'),
+  ];
+
+  it('离开新鲜窗口后折成回取指引，不把 base64 重发给后续每一轮', () => {
+    const plan = projectForModel(history(), 1);
+    const folded = plan.messages.find((m) => m.metadata?.['kind'] === 'tool-image');
+    expect(folded?.content).toEqual([{ type: 'text', text: expect.stringContaining('可用同名工具重新看图') }]);
+    expect(JSON.stringify(plan.messages)).not.toContain(IMG);
+    expect(plan.foldedIds).toContain('c1');
+  });
+
+  it('新鲜窗口内仍保全文（模型正等这张图）', () => {
+    const short = history().slice(0, 5);
+    const plan = projectForModel(short, 1);
+    expect(JSON.stringify(plan.messages)).toContain(IMG);
+    expect(plan.foldedIds).toEqual([]);
   });
 });

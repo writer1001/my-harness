@@ -59,8 +59,16 @@
   "trace": { "autoTitle": true },
   "cache": { "enabled": true, "ttlHours": 6, "maxEntries": 500, "maxMb": 64, "dir": ".cache/web" },
   "profile": "spider",
-  "traceDir": "traces"
+  // AGENTS.md 注入（可选）。把仓库 AGENTS.md 里"怎么写代码与文档"的通用工程德性
+  // （Documentation style、Comment convention 两节）拼进系统提示；仓库开发专属内容
+  // （目录结构、构建命令）不注入——运行时模型不开发本仓。注入位置在记忆索引之前。
+  // "agentsMd": {
+  //   "enabled": true,      // 缺省开
+  //   "maxChars": 4000      // 注入长度预算（字符），超出按节截断并告知还剩几节
+  // },
 
   // 外部插件目录（可选，相对项目根）。留空 = 不装载；插件与框架同权限，不沙箱。
-  // "pluginDirs": ["plugins"]
+  // "pluginDirs": ["plugins"],
+
+  "traceDir": "traces"
 }

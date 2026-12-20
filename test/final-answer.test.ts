@@ -37,7 +37,7 @@ describe('无工具收束调用', () => {
       },
       async *chatStream() {yield { type: 'end' };},
     };
-    const loop = new AgentLoop({ llm, session, tools: [stubTool()], maxTurns: 1 });
+    const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm, session, tools: [stubTool()], maxTurns: 1 });
     const result = await loop.run('q');
     expect(calls).toBe(2);
     expect(toolsOffered).toEqual([1, undefined]);
@@ -60,7 +60,7 @@ describe('无工具收束调用', () => {
       },
       async *chatStream() {yield { type: 'end' };},
     };
-    const loop = new AgentLoop({ llm, session, tools: [stubTool()], maxTurns: 1 });
+    const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm, session, tools: [stubTool()], maxTurns: 1 });
     const result = await loop.run('q');
     expect(calls).toBe(2);
     expect(result.finalized).toBeUndefined();
@@ -81,7 +81,7 @@ describe('无工具收束调用', () => {
       },
       async *chatStream() {yield { type: 'end' };},
     };
-    const loop = new AgentLoop({ llm, session, tools: [stubTool()], maxTurns: 1, finalAnswerCall: false });
+    const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm, session, tools: [stubTool()], maxTurns: 1, finalAnswerCall: false });
     await loop.run('q');
     expect(calls).toBe(1);
   });

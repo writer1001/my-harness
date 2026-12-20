@@ -10,6 +10,13 @@ import { profileNames, type PanelContext } from './context.js';
 
 export type RunOutcome = { readonly ok: true; readonly sessionId: string } | { readonly ok: false; readonly error: string };
 
+/** 面板发起一轮任务时交下来的输入。 */
+export interface RunTurnInput {
+  readonly sessionId?: string;
+  readonly profile?: string;
+  readonly text: string;
+}
+
 /** 播报收集器：runAndRecord 要 TurnViewer，面板无终端可写——note 收集起来随响应报告。 */
 function collectViewer(): TurnViewer & { readonly notes: readonly string[] } {
   const notes: string[] = [];
@@ -27,7 +34,7 @@ function collectViewer(): TurnViewer & { readonly notes: readonly string[] } {
  * 同会话并发双跑由路由层的忙碌集拦截（这里不管）；signal 来自请求断开，用户关页即弃本轮。
  */
 export async function runTurn(
-  ctx: PanelContext, o: { sessionId?: string; profile?: string; text: string }, signal?: AbortSignal,
+  ctx: PanelContext, o: RunTurnInput, signal?: AbortSignal,
 ): Promise<{ outcome: RunOutcome; notes: readonly string[] }> {
   const viewer = collectViewer();
   try {

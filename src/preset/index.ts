@@ -13,7 +13,7 @@ export type { ToolPlugin } from './plugin.js';
 export { builtinPlugins, mountBuiltinPlugins } from './builtin-plugins.js';
 export type { MountContext } from './builtin-plugins.js';
 
-export { loadPreset } from './load.js';
+export { DEFAULT_PRESET_DIR, loadPreset } from './load.js';
 export type { LoadedPreset, LoadPresetOptions } from './load.js';
 
 export { presetConfigSchema } from './schema.js';

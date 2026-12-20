@@ -58,7 +58,7 @@ async function fixture(): Promise<{ ctx: PanelContext; base: string; root: strin
       defaults: { maxTurns: 2, temperature: 0, topP: 1, maxTokens: 64, toolFreshTurns: 1, toolTimeoutMs: 600_000, maxParallelTools: 8 },
       profile: 'spider', searchKeys: { tavily: 'k' }, searchOrder: ['serper', 'tavily', 'duckduckgo'], traceDir,
       crawlRobots: 'ignore', crawlSession: true, traceAutoTitle: false, pluginDirs: [],
-      memoryDir: 'memory', memoryIndexMaxChars: 3000, cache: cacheCfg,
+      memoryDir: 'memory', memoryIndexMaxChars: 3000, cache: cacheCfg, agentsMdEnabled: false, agentsMdMaxChars: 2000,
       webFetchQuota: 0, webSearchQuota: 0,
       bench: { platformLimitMs: 600_000, toolResultReserveMs: 12_000, profile: 'bench', budgetMs: 500_000, toolCapMs: 120_000, maxWebFetchCalls: 6, maxWebSearchCalls: 12, providerIndex: 0, finalizeReserveMs: 30_000, persist: false, persistDir: 'bench-runs' },
     },
@@ -70,7 +70,7 @@ async function fixture(): Promise<{ ctx: PanelContext; base: string; root: strin
   // 会话 one：带大工具结果 + 折叠水位 + compact；会话 two：纯问答。
   const rec = new TraceRecorder({ outputDir: traceDir });
   const big = 'B'.repeat(5_000);
-  await rec.appendMeta('one', 'session_1', 'default');
+  await rec.appendTitle('one', 'session_1', 'default');
   await rec.recordRun({
     type: 'run', sessionId: 'one', profileName: 'spider',
     startedAt: '2026-01-01T00:00:00.000Z', endedAt: '2026-01-01T00:01:00.000Z',
@@ -84,8 +84,8 @@ async function fixture(): Promise<{ ctx: PanelContext; base: string; root: strin
       createMessage({ role: 'assistant', content: '## 结论\n完成' }),
     ],
   });
-  await rec.recordCompaction('one', '早前摘要', 4);
-  await rec.appendMeta('two', '另一个会话', 'auto');
+  await rec.recordCompaction('one', '早前摘要', 'anchor-1', 'summary-1');
+  await rec.appendTitle('two', '另一个会话', 'auto');
   await rec.recordRun({
     type: 'run', sessionId: 'two', profileName: 'spider',
     startedAt: '2026-01-02T00:00:00.000Z', endedAt: '2026-01-02T00:00:10.000Z',
@@ -365,7 +365,7 @@ describe('panel 路由', () => {
     const { base, ctx } = await fixture();
     const rec = new TraceRecorder({ outputDir: ctx.traceDir });
     for (let i = 3; i <= 23; i += 1) {
-      await rec.appendMeta(`bulk${i}`, `session_${i}`, 'default');
+      await rec.appendTitle(`bulk${i}`, `session_${i}`, 'default');
       await rec.recordRun({
         type: 'run', sessionId: `bulk${i}`, profileName: 'spider',
         startedAt: `2026-01-03T00:00:${String(i % 60).padStart(2, '0')}.000Z`, endedAt: '2026-01-03T00:01:00.000Z',

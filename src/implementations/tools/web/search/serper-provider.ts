@@ -17,6 +17,9 @@ import { MAX_API_BODY, MAX_ERROR_DETAIL, readCappedText } from '../../support/sa
 
 const SERPER_ENDPOINT = 'https://google.serper.dev/search';
 
+/** 单次检索的缺省超时（毫秒）；链式调用另有更紧的上限。 */
+const DEFAULT_TIMEOUT_MS = 20_000;
+
 interface SerperOrganic {
   title?: string;
   link?: string;
@@ -50,7 +53,7 @@ export class SerperSearchProvider implements SearchProvider {
       throw new Error('配置错误：未提供 search.serperKey（Serper 免费额度见 serper.dev）');
     }
     this.apiKey = options.apiKey;
-    this.timeoutMs = options.timeoutMs ?? 20_000;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.doFetch = options.fetchImpl ?? fetch;
   }
 

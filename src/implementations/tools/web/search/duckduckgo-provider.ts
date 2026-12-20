@@ -24,6 +24,9 @@ const DDG_ENDPOINT = 'https://html.duckduckgo.com/html/';
 /** 无 JS 端点是给人用的：UA 太"脚本"会被直接挡，这里用一个普通浏览器串。 */
 const USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 
+/** 单次检索的缺省超时（毫秒）：链尾兜底通道不该被限流端点拖死等。 */
+const DEFAULT_TIMEOUT_MS = 20_000;
+
 export interface DuckDuckgoSearchProviderOptions {
   /** 单次检索的超时；缺省取构造函数的默认值，链式调用另有更紧的上限。 */
   readonly timeoutMs?: number;
@@ -37,7 +40,7 @@ export class DuckDuckgoSearchProvider implements SearchProvider {
   private readonly doFetch: typeof fetch;
 
   constructor(options: DuckDuckgoSearchProviderOptions = {}) {
-    this.timeoutMs = options.timeoutMs ?? 20_000;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.doFetch = options.fetchImpl ?? fetch;
   }
 

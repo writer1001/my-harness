@@ -11,7 +11,8 @@ import { probeProxyEndpoint, runtimeProxySupported, selectProxySource } from '..
 import { PREFERRED_BENCH_MODEL, preferPlatformModel } from '../bench/model.js';
 import { ResponseCache } from '../implementations/cache/index.js';
 import { auditArtifacts } from '../governance/audit.js';
-import { listTraces } from '../trace/reader.js';
+import { DEFAULT_TRACE_DIR, listTraces } from '../trace/reader.js';
+import { DEFAULT_PRESET_DIR } from '../preset/index.js';
 import { loadConfig, type ResolvedConfig } from '../config/loader.js';
 import { parseJsonc } from '../utils/jsonc.js';
 import { formatBytes } from '../utils/format.js';
@@ -37,6 +38,12 @@ export interface DoctorCheck {
 const PROBE_TIMEOUT_MS = 3_000;
 const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+/** 模型清单探测的参数：端点与凭据。 */
+export interface DoctorProbeOptions {
+  readonly baseUrl: string;
+  readonly apiKey: string;
+}
+
 /**
  * 依赖注入口。
  *
@@ -46,7 +53,7 @@ const reason = (error: unknown): string => (error instanceof Error ? error.messa
  */
 export interface DoctorDeps {
   /** 模型清单探测；缺省走真实网络。 */
-  readonly probe?: (options: { readonly baseUrl: string; readonly apiKey: string }) => Promise<ModelProbeResult>;
+  readonly probe?: (options: DoctorProbeOptions) => Promise<ModelProbeResult>;
   /** 代理端点探测；缺省走真实网络。 */
   readonly probeProxy?: (raw: string, signal: AbortSignal) => Promise<void>;
   /** 角色文件与产物账本的盘点根目录；缺省项目根。 */
@@ -59,7 +66,7 @@ export interface DoctorDeps {
 export async function collectDoctorChecks(configPath?: string, deps: DoctorDeps = {}): Promise<readonly DoctorCheck[]> {
   const out: DoctorCheck[] = [];
   const add = (check: DoctorCheck): void => {out.push(check);};
-  const probe = deps.probe ?? ((o: { baseUrl: string; apiKey: string }) => probeModels(o));
+  const probe = deps.probe ?? ((o: DoctorProbeOptions) => probeModels(o));
   const probeProxy = deps.probeProxy ?? ((raw: string, signal: AbortSignal) => probeProxyEndpoint(raw, signal));
   const root = deps.root ?? projectRoot();
 
@@ -106,7 +113,7 @@ export async function collectDoctorChecks(configPath?: string, deps: DoctorDeps 
     // 再维护第二份工具清单——两处清单迟早漂移。
     const profile = config.profile;
     try {
-      const doc = parseJsonc(await readFile(join(resolve(root, 'profiles'), `${profile}.json`), 'utf8')) as { tools? : unknown };
+      const doc = parseJsonc(await readFile(join(resolve(root, DEFAULT_PRESET_DIR), `${profile}.json`), 'utf8')) as { tools? : unknown };
       const tools = Array.isArray(doc.tools) ? doc.tools.filter((t): t is string => typeof t === 'string') : [];
       const unknown = tools.filter((t) => RETENTION[t] === undefined);
       add({
@@ -181,7 +188,7 @@ export async function collectDoctorChecks(configPath?: string, deps: DoctorDeps 
   }
 
   // —— 存储 ——
-  const traceDir = resolve(config?.traceDir ?? 'traces');
+  const traceDir = resolve(config?.traceDir ?? DEFAULT_TRACE_DIR);
   const entries = await listTraces(traceDir).catch(() => undefined);
   const dropped = entries === undefined ? 0 : entries.reduce((n, e) => n + (e.droppedLines ?? 0), 0);
   add({
@@ -301,8 +308,13 @@ export function renderChecks(checks: readonly DoctorCheck[]): string {
   return `—— 适配器自检（只读）——\n\n${blocks.join('\n\n')}\n\n${summary}\n先看"阻断"项：它意味着一次真实运行会在某个环节静默失败。`;
 }
 
+/** 命令入口的参数。 */
+export interface RunDoctorOptions {
+  readonly configPath?: string;
+}
+
 /** 命令入口：采集 → 呈现 → 退出码（有 fail 即 1，便于脚本与 CI 判定）。 */
-export async function runDoctor(options: { readonly configPath?: string }): Promise<void> {
+export async function runDoctor(options: RunDoctorOptions): Promise<void> {
   const checks = await collectDoctorChecks(options.configPath);
   writeAnswer(renderChecks(checks));
   if (checks.some((c) => c.status === 'fail')) {process.exitCode = 1;}

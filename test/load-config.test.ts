@@ -43,6 +43,22 @@ describe('loadConfig', () => {
     await expect(loadConfig(path)).rejects.toThrow('不符合 schema');
   });
 
+  it('已迁移的检索旧键响亮拒绝，不静默剥掉', async () => {
+    for (const legacy of ['apiKey', 'serperKey'] as const) {
+      const path = await writeConfig({ ...FULL, search: { [legacy]: 'k' } });
+      await expect(loadConfig(path)).rejects.toThrow(`已迁移的键 search.${legacy}`);
+    }
+  });
+
+  it('anthropic / gemini 的 baseUrl 只接受站点根，带版本段报错；openai-chat 不受限', async () => {
+    for (const [type, version] of [['anthropic', '/v1'], ['gemini', '/v1beta']] as const) {
+      const path = await writeConfig({ ...FULL, llmProviders: [{ type, baseUrl: `https://gw.test${version}`, model: 'm', apiKey: 'k' }] });
+      await expect(loadConfig(path)).rejects.toThrow(`不要带 ${version}`);
+    }
+    const path = await writeConfig({ ...FULL, llmProviders: [{ type: 'openai-chat', baseUrl: 'https://api.openai.com/v1', model: 'm', apiKey: 'k' }] });
+    await expect(loadConfig(path)).resolves.toMatchObject({ llmProviders: [{ baseUrl: 'https://api.openai.com/v1' }] });
+  });
+
   it('完整配置正常加载', async () => {
     const path = await writeConfig(FULL);
     const config = await loadConfig(path);
@@ -51,6 +67,28 @@ describe('loadConfig', () => {
     expect(config.defaults.maxTurns).toBe(10);
     expect(config.profile).toBe('spider');
     expect(config.traceDir).toBe('traces');
+  });
+
+  it('整块配置省略仍得到缺省：缺省值只在 schema.ts 声明一处，loader 不另存副本', async () => {
+    // FULL 没有 crawl/cache/memory/agentsMd/trace/bench 块：归一化 + schema .default() 应让所有字段确定。
+    const path = await writeConfig(FULL);
+    const config = await loadConfig(path);
+    expect(config.crawlRobots).toBe('respect');
+    expect(config.crawlSession).toBe(true);
+    expect(config.traceAutoTitle).toBe(true);
+    expect(config.cache.enabled).toBe(true);
+    expect(config.cache.ttlMs).toBe(hoursToMs(6));
+    expect(config.cache.maxEntries).toBe(500);
+    expect(config.memoryDir).toBe('memory');
+    expect(config.memoryIndexMaxChars).toBe(3000);
+    expect(config.agentsMdEnabled).toBe(true);
+    expect(config.agentsMdMaxChars).toBe(4000);
+    expect(config.searchOrder).toEqual(['serper', 'tavily', 'duckduckgo']);
+    expect(config.bench.profile).toBe('bench');
+    expect(config.bench.platformLimitMs).toBe(60_000);
+    expect(config.bench.budgetMs).toBe(52_000);
+    expect(config.bench.persist).toBe(true);
+    expect(config.bench.persistDir).toBe('bench-runs');
   });
 
   it('覆盖项优先级高于文件', async () => {
@@ -240,16 +278,16 @@ describe('loadConfig', () => {
 
 describe('createLLMProvider（方言与兜底在工厂层）', () => {
   it('未知方言报错带合法清单', () => {
-    expect(() => createLLMProvider({ type: 'unknown', baseUrl: 'http://x', model: 'm', apiKey: 'k' }))
+    expect(() => createLLMProvider({ type: 'unknown', baseUrl: 'http://x', model: 'm', apiKey: 'k', supportsVision: false, supportsTools: true, cacheControl: false }))
       .toThrow('接口方言');
   });
 
   it('三种方言各自可构造；supportsTools=false 时包装饰器（model 仍透出）', () => {
     for (const type of ['openai-chat', 'anthropic', 'gemini']) {
-      const p = createLLMProvider({ type, baseUrl: 'https://x.test', model: 'm', apiKey: 'k' });
+      const p = createLLMProvider({ type, baseUrl: 'https://x.test', model: 'm', apiKey: 'k', supportsVision: false, supportsTools: true, cacheControl: false });
       expect(p.model).toBe('m');
     }
-    const wrapped = createLLMProvider({ type: 'openai-chat', baseUrl: 'https://x.test', model: 'm', apiKey: 'k', supportsTools: false });
+    const wrapped = createLLMProvider({ type: 'openai-chat', baseUrl: 'https://x.test', model: 'm', apiKey: 'k', supportsVision: false, supportsTools: false, cacheControl: false });
     expect(wrapped.model).toBe('m');
     expect(wrapped.constructor.name).toBe('TextToolProtocolProvider');
   });

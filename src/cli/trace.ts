@@ -11,7 +11,7 @@
 import type { CliParseResult } from './parse-args.js';
 import type { Message } from '../types/index.js';
 import type { TraceRecord } from '../trace/recorder.js';
-import { listTraces, readTraceRecords, resolveTraceTarget, type TraceListEntry } from '../trace/reader.js';
+import { DEFAULT_TRACE_DIR, listTraces, readTraceRecords, resolveTraceTarget, type TraceListEntry } from '../trace/reader.js';
 import { TraceRecorder } from '../trace/recorder.js';
 import { displayWidth, padDisplay } from '../utils/display.js';
 import { cacheHitText, cacheWriteText } from '../utils/format.js';
@@ -27,7 +27,7 @@ type TraceParse = Extract<CliParseResult, { type: 'trace' }>;
 interface Located { readonly sessionId: string; readonly filePath: string }
 
 export async function runTraceCommand(parsed: TraceParse): Promise<void> {
-  const outputDir = parsed.outputDir ?? 'traces';
+  const outputDir = parsed.outputDir ?? DEFAULT_TRACE_DIR;
   switch (parsed.action) {
     case 'list': {
       const entries = await listTraces(outputDir);
@@ -78,7 +78,7 @@ export async function runTraceCommand(parsed: TraceParse): Promise<void> {
         return;
       }
       const recorder = new TraceRecorder({ outputDir });
-      await recorder.appendMeta(hit.sessionId, title, 'manual');
+      await recorder.appendTitle(hit.sessionId, title, 'manual');
       writeAnswer(`已改名 → ${stdoutStyle.orchid(`“${title}”`)} ${stdoutStyle.slate(`(会话 ${hit.sessionId})`)}`);
       return;
     }

@@ -5,8 +5,31 @@
  * 明显恶意形式，再对解析结果二次核对它确实落在允许目录内。只信第一道会被特殊字符
  * 绕过，两道都过才有"成品闸门"可依赖。目录参数另允许指向自身，文件参数不允许。
  */
-import { resolve, sep } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { basename, dirname, resolve, sep } from 'node:path';
 import { z } from 'zod';
+
+/**
+ * 路径的真实形态：沿最深的存在段做 realpath，再把缺失的后缀按字面接回。
+ *
+ * 只做词法归一挡不住符号链接——目标可以是指向根外的链接，闸门会以为它仍在根内。
+ * 逐段 realpath 同时覆盖三种形状：目标自身是链接、中间目录是链接、目标尚不存在（写入前）。
+ * 缺失段本身不可能是链接（父目录不存在时子项也不存在），所以接到第一个存在段即可。
+ */
+function realPathOf(path: string): string {
+  let cursor = path;
+  const missing: string[] = [];
+  for (;;) {
+    try {
+      return resolve(realpathSync.native(cursor), ...missing.reverse());
+    } catch {
+      const parent = dirname(cursor);
+      if (parent === cursor) {return path;} // 已到文件系统根，放弃归一
+      missing.push(basename(cursor));
+      cursor = parent;
+    }
+  }
+}
 
 /** 相对文件名安全 schema：拒绝绝对路径 / 盘符 / ".." / NUL。 */
 export function safeRelativeFilename(describeText: string) {
@@ -29,7 +52,13 @@ export function resolveWithin(baseDir: string, filename: string): string | undef
   // 该错误会使所有合法路径被判越界，属于应当避免的配置问题。
   const base = resolve(baseDir);
   const target = resolve(base, filename);
-  return target.startsWith(`${base}${sep}`) ? target : undefined;
+  if (!target.startsWith(`${base}${sep}`)) {return undefined;}
+  // 第二道核对用真实路径：符号链接可以把词法上在根内的路径指到根外。
+  // 基准与目标的缺失段用同一算法归一，避免基准尚不存在时把合法路径误判为越界。
+  const realBase = realPathOf(base);
+  const realTarget = realPathOf(target);
+  if (!realTarget.startsWith(`${realBase}${sep}`)) {return undefined;}
+  return target;
 }
 
 /**

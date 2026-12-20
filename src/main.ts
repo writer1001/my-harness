@@ -16,10 +16,13 @@ import { runDoctor } from './cli/doctor.js';
 import { runTraceCommand } from './cli/trace.js';
 import { startPanel } from './panel/server.js';
 import { runBench, reportBenchFailure } from './bench/index.js';
-import { loadConfig } from './config/loader.js';
+import { loadConfig, CONFIG_FILE_NAME } from './config/loader.js';
 import { buildRuntime } from './app/runtime.js';
 import { projectRoot } from './utils/project-root.js';
 import { writeAnswer, writeError } from './utils/logger.js';
+
+/** 面板的缺省监听端口：--port 未指定时从此端口启动。 */
+const DEFAULT_PANEL_PORT = 10101;
 
 async function main(): Promise<void> {
   const parsed = parseArgs(process.argv.slice(2));
@@ -63,14 +66,14 @@ async function main(): Promise<void> {
       process.exitCode = 1;
       return;
     }
-    const wantedPort = parsed.port ?? 10101;
+    const wantedPort = parsed.port ?? DEFAULT_PANEL_PORT;
     try {
       const handle = await startPanel({
         traceDir: panelConfig.traceDir,
         root: projectRoot(),
         cache: panelConfig.cache,
         config: panelConfig,
-        configPath: parsed.configPath ?? 'config.json',
+        configPath: parsed.configPath ?? CONFIG_FILE_NAME,
       }, wantedPort);
       writeAnswer(`面板已启动：http://127.0.0.1:${handle.port}（Ctrl+C 停止）`);
     } catch (error: unknown) {

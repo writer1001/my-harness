@@ -1,6 +1,13 @@
-import { resolve, sep } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { mkdtemp, mkdir, symlink, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve, sep } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
 import { resolveDirWithin, resolveWithin, safeRelativeFilename, withinRoot } from '../src/implementations/tools/support/path-safety.js';
+
+const made: string[] = [];
+afterEach(async () => {
+  await Promise.all(made.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
 
 describe('safeRelativeFilename', () => {
   const schema = safeRelativeFilename('文件名');
@@ -60,6 +67,44 @@ describe('resolveDirWithin（目录参数专用）', () => {
     expect(resolveDirWithin(base, 'src')).toBe(resolve(base, 'src'));
     expect(resolveDirWithin(base, '../x')).toBeUndefined();
     expect(resolveDirWithin(base, '/etc')).toBeUndefined();
+  });
+});
+
+describe('符号链接越界（闸门用真实路径核对）', () => {
+  it('目标自身是符号链接指向根外：拒绝读写', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'myharness-sym-'));
+    made.push(root);
+    const outside = await mkdtemp(join(tmpdir(), 'myharness-out-'));
+    made.push(outside);
+    await writeFile(join(outside, 'secret.txt'), 'secret', 'utf8');
+    await symlink(join(outside, 'secret.txt'), join(root, 'leak.txt'), 'file');
+
+    expect(resolveWithin(root, 'leak.txt')).toBeUndefined();
+    expect(withinRoot(root, 'leak.txt').ok).toBe(false);
+  });
+
+  it('中间目录是符号链接指向根外：拒绝', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'myharness-sym-'));
+    made.push(root);
+    const outside = await mkdtemp(join(tmpdir(), 'myharness-out-'));
+    made.push(outside);
+    await mkdir(join(outside, 'text'));
+    await writeFile(join(outside, 'text', 'secret.txt'), 'secret', 'utf8');
+    await symlink(join(outside, 'text'), join(root, 'text'), 'dir');
+
+    expect(resolveWithin(root, 'text/secret.txt')).toBeUndefined();
+    expect(withinRoot(root, 'text/secret.txt').ok).toBe(false);
+    expect(resolveDirWithin(root, 'text')).toBeUndefined();
+  });
+
+  it('目录内的普通符号链接仍可用：闸门只拒越界，不拒一切链接', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'myharness-sym-'));
+    made.push(root);
+    await mkdir(join(root, 'output'));
+    await writeFile(join(root, 'output', 'a.txt'), 'a', 'utf8');
+    await symlink(join(root, 'output', 'a.txt'), join(root, 'b.txt'), 'file');
+
+    expect(resolveWithin(root, 'b.txt')).toBe(resolve(root, 'b.txt'));
   });
 });
 

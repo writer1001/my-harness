@@ -139,6 +139,12 @@ function lengthToSec(length: string): number {
   return bits.reduce((acc, n) => acc * 60 + n, 0);
 }
 
+/** 从用户或模型给的字符串里认出的 B 站目标。 */
+export type BiliTarget
+  = { readonly kind: 'video'; readonly bvid: string }
+  | { readonly kind: 'user'; readonly mid: string }
+  | null;
+
 export class BilibiliAdapter {
   private readonly fetcher: PageFetcher;
 
@@ -205,11 +211,6 @@ export class BilibiliAdapter {
  * 从用户或模型给的字符串里认出 B 站目标：BV 号、纯数字 UID、或任意 B 站链接。
  * 链接形态优先级：视频页 > 空间页，因为带 BV 的链接一定指向单个内容。
  */
-export type BiliTarget
-  = { readonly kind: 'video'; readonly bvid: string }
-  | { readonly kind: 'user'; readonly mid: string }
-  | null;
-
 export function parseBiliTarget(input: string): BiliTarget {
   const raw = input.trim();
   if (/^BV[0-9A-Za-z]{5,}$/.test(raw)) {return { kind: 'video', bvid: raw };}

@@ -76,7 +76,7 @@ describe('工具并行执行（D3）', () => {
       buildAssistantMessage('', [buildToolCall('hang', {}, 'c1'), buildToolCall('fast', {}, 'c2')]),
     ]);
     const ac = new AbortController();
-    const loop = new AgentLoop({ llm: provider, session, tools: [hang, fast], maxTurns: 3 });
+    const loop = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm: provider, session, tools: [hang, fast], maxTurns: 3 });
     const running = loop.run('q', undefined, undefined, ac.signal);
     setTimeout(() => {ac.abort();}, 20);
     const result = await running;
@@ -102,7 +102,7 @@ describe('工具并行执行（D3）', () => {
       buildAssistantMessage('完成'),
     ]);
     const tools = [delayTool('a', delay, 'parallel', tracker), delayTool('b', delay, 'parallel', tracker), delayTool('c', delay, 'parallel', tracker)];
-    const agent = new AgentLoop({ llm: provider, session: new Session(), tools, maxTurns: 5 });
+    const agent = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm: provider, session: new Session(), tools, maxTurns: 5 });
     const start = Date.now();
     await agent.run('做');
     const elapsed = Date.now() - start;
@@ -129,7 +129,7 @@ describe('工具并行执行（D3）', () => {
     ]);
     const session = new Session();
     const { events, onEvent } = collect();
-    const agent = new AgentLoop({
+    const agent = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0,
       llm: provider, session,
       tools: [delayTool('a', 120, 'parallel'), delayTool('b', 10, 'parallel'), delayTool('c', 10, 'parallel')],
       maxTurns: 5,
@@ -153,7 +153,7 @@ describe('工具并行执行（D3）', () => {
 
   it('缺省 serial 的工具仍逐个执行（完成顺序=调用顺序）', async () => {
     executionOrder = [];
-    const agent = new AgentLoop({
+    const agent = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0,
       llm: new ScriptedLLMProvider('mock', [
         buildAssistantMessage('', [buildToolCall('slow-a', { text: 'A' }), buildToolCall('fast-b', { text: 'B' })]),
         buildAssistantMessage('完成'),
@@ -171,7 +171,7 @@ describe('工具并行执行（D3）', () => {
     const tracker: Tracker = { active: 0, peak: 0, durations: [] };
     const calls = ['a', 'b', 'c', 'd', 'e'].map((name) => buildToolCall(name, { text: name.toUpperCase() }));
     const session = new Session();
-    const agent = new AgentLoop({
+    const agent = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, toolTimeoutCapMs: 0, toolResultReserveMs: 0,
       llm: new ScriptedLLMProvider('mock', [buildAssistantMessage('', calls), buildAssistantMessage('完成')]),
       session,
       tools: ['a', 'b', 'c', 'd', 'e'].map((name) => delayTool(name, 40, 'parallel', tracker)),
@@ -191,7 +191,7 @@ describe('工具并行执行（D3）', () => {
   it('缺省上限为 8；cap=1 时 parallel 声明退化为逐个执行', async () => {
     const many: Tracker = { active: 0, peak: 0, durations: [] };
     const nine = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'];
-    const agent = new AgentLoop({
+    const agent = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0,
       llm: new ScriptedLLMProvider('mock', [
         buildAssistantMessage('', nine.map((n) => buildToolCall(n, { text: n }))),
         buildAssistantMessage('完成'),
@@ -205,7 +205,7 @@ describe('工具并行执行（D3）', () => {
 
     executionOrder = [];
     const one: Tracker = { active: 0, peak: 0, durations: [] };
-    const serial = new AgentLoop({
+    const serial = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, toolTimeoutCapMs: 0, toolResultReserveMs: 0,
       llm: new ScriptedLLMProvider('mock', [
         buildAssistantMessage('', ['a', 'b', 'c'].map((n) => buildToolCall(n, { text: n }))),
         buildAssistantMessage('完成'),
@@ -223,7 +223,7 @@ describe('工具并行执行（D3）', () => {
   it('取消时：工具消息与调用一一配对，回执数量=调用数量', async () => {
     const controller = new AbortController();
     const session = new Session();
-    const agent = new AgentLoop({
+    const agent = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0,
       llm: new ScriptedLLMProvider('mock', [
         buildAssistantMessage('', [
           buildToolCall('a', { text: 'A' }, 'id-a'),

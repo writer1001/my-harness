@@ -7,6 +7,8 @@
  */
 
 export type {
+  ImageDataPart,
+  ImageUrl,
   ImageUrlPart,
   Message,
   MessageContent,
@@ -19,7 +21,7 @@ export type {
   ToolResultPart,
 } from './message.js';
 
-export type { JSONSchema, Tool, ToolContext, ToolResult, ToolConcurrency, ToolErrorKind, ToolResultSource } from './tool.js';
+export type { ImageAttachment, JSONSchema, Tool, ToolContext, ToolResult, ToolConcurrency, ToolErrorKind, ToolResultSource, UnreachableSignal } from './tool.js';
 
 export type { ChatOptions, ChatResponse, LLMProvider, StreamChunk } from './llm.js';
 

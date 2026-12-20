@@ -52,6 +52,35 @@ interface Attempt {
   readonly attempt: 'first' | 'text-after-image-rejection';
 }
 
+/** 交卷体里的一项产物：相对路径与正文。 */
+interface BenchOutputEntry {
+  readonly path: string;
+  readonly content: string;
+}
+
+/** 本地镜像的参数包：一次交卷后要落下的全部复盘材料。 */
+interface MirrorArgs {
+  readonly cfg: ResolvedConfig;
+  readonly startedAt: string;
+  readonly started: number;
+  readonly run: Attempt;
+  readonly host: string;
+  readonly model: string;
+  readonly clean: (text: string) => string;
+  readonly redactOnly: (text: string) => string;
+  readonly workdir: string;
+  readonly outputs: readonly { readonly path: string }[];
+  readonly omitted: number;
+  readonly egress: BenchEgress;
+  readonly egressSource: BenchEgressSource;
+  readonly attachments: number;
+  readonly proxyPreflightMs: number;
+  readonly vision: boolean;
+  readonly trace: string;
+  readonly block: string;
+  readonly runDeadline: number;
+}
+
 /**
  * 平台地址只做三件把关：协议、内嵌凭据、片段。
  * userinfo 会把 key 带进 URL 文本并可能被改写成 Basic 认证；片段永远不会发到服务端，
@@ -233,22 +262,13 @@ export async function runBench(request: BenchRequest): Promise<void> {
 }
 
 /** 避免正文里的尖括号提前终结结果块。 */
-function resultBlock(answer: string, outputs: readonly { path: string; content: string }[], trace: string): string {
+function resultBlock(answer: string, outputs: readonly BenchOutputEntry[], trace: string): string {
   const json = JSON.stringify({ answer, outputs, trace }).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
   return `${RESULT_OPEN}\n${json}\n${RESULT_CLOSE}`;
 }
 
 /** 镜像是复盘材料：失败只诊断，绝不阻断交卷（同 cache/manifest 的降级纪律）。 */
-async function mirrorOrFail(args: {
-  readonly cfg: ResolvedConfig; readonly startedAt: string; readonly started: number; readonly run: Attempt;
-  readonly host: string; readonly model: string; readonly clean: (text: string) => string;
-  readonly redactOnly: (text: string) => string;
-  readonly workdir: string; readonly outputs: readonly { readonly path: string }[]; readonly omitted: number;
-  readonly egress: BenchEgress; readonly egressSource: BenchEgressSource; readonly attachments: number;
-  readonly proxyPreflightMs: number;
-  readonly vision: boolean;
-  readonly trace: string; readonly block: string; readonly runDeadline: number;
-}): Promise<void> {
+async function mirrorOrFail(args: MirrorArgs): Promise<void> {
   const { cfg, startedAt, started, run, host, model, vision, clean, redactOnly, workdir, outputs, omitted, trace, block, runDeadline, egress, egressSource, attachments, proxyPreflightMs } = args;
   const wait = Math.min(5_000, Math.max(0, runDeadline - performance.now()));
   if (wait === 0) {diag('bench', '收尾预算已用尽，跳过本地镜像'); return;}

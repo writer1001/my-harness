@@ -81,7 +81,7 @@ describe('OpenAI 方言的流释放', () => {
       headers: new Headers({ 'content-type': 'text/event-stream' }),
       body,
     } as unknown as Response;
-    return new OpenAICompatibleProvider({
+    return new OpenAICompatibleProvider({ supportsVision: false,
       name: 't', apiKey: 'k', model: 'm', baseUrl: 'https://x.test',
       fetchImpl: (async () => response) as unknown as typeof fetch,
     });
@@ -132,9 +132,9 @@ describe('Anthropic / Gemini 方言的流释放', () => {
     } as unknown as Response;
     const fetchImpl = (async () => response) as unknown as typeof fetch;
     if (kind === 'anthropic') {
-      return new AnthropicProvider({ name: 'a', apiKey: 'k', model: 'm', baseUrl: 'https://x.test', fetchImpl });
+      return new AnthropicProvider({ supportsVision: false, cacheControl: false, name: 'a', apiKey: 'k', model: 'm', baseUrl: 'https://x.test', fetchImpl });
     }
-    return new GeminiProvider({ name: 'g', apiKey: 'k', model: 'm', baseUrl: 'https://x.test', fetchImpl });
+    return new GeminiProvider({ supportsVision: false, name: 'g', apiKey: 'k', model: 'm', baseUrl: 'https://x.test', fetchImpl });
   }
 
   for (const kind of ['anthropic', 'gemini'] as const) {

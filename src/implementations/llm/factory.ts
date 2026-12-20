@@ -19,9 +19,9 @@ export interface LLMProviderConfig {
   readonly baseUrl: string;
   readonly model: string;
   readonly apiKey: string;
-  readonly supportsVision?: boolean; // 缺省 false：不声明就当只能处理文字
-  readonly supportsTools?: boolean;  // 缺省 true；false 时套文本协议兜底
-  readonly cacheControl?: boolean;   // 缺省 false；仅 Anthropic 方言据此打显式缓存断点
+  readonly supportsVision: boolean; // 不声明就当只能处理文字；装配层由 config 解析后传入
+  readonly supportsTools: boolean;  // false 时套文本协议兜底；装配层由 config 解析后传入
+  readonly cacheControl: boolean;   // 仅 Anthropic 方言据此打显式缓存断点；装配层由 config 解析后传入
   readonly fetchImpl?: typeof fetch; // 测试注入
 }
 
@@ -34,7 +34,7 @@ export function createLLMProvider(config: LLMProviderConfig): LLMProvider {
     apiKey: config.apiKey,
     model: config.model,
     baseUrl: config.baseUrl,
-    ...(config.supportsVision !== undefined ? { supportsVision: config.supportsVision } : {}),
+    supportsVision: config.supportsVision,
     ...(config.fetchImpl !== undefined ? { fetchImpl: config.fetchImpl } : {}),
   };
 
@@ -45,10 +45,7 @@ export function createLLMProvider(config: LLMProviderConfig): LLMProvider {
       break;
     }
     case 'anthropic': {
-      provider = new AnthropicProvider({
-        ...shared, name: config.type,
-        ...(config.cacheControl !== undefined ? { cacheControl: config.cacheControl } : {}),
-      });
+      provider = new AnthropicProvider({ ...shared, name: config.type, cacheControl: config.cacheControl });
       break;
     }
     case 'gemini': {
@@ -59,5 +56,5 @@ export function createLLMProvider(config: LLMProviderConfig): LLMProvider {
       throw new Error(`不支持的 LLM 接口方言 "${config.type}"（可用：${LLM_DIALECTS.join(' / ')}）`);
   }
 
-  return config.supportsTools === false ? new TextToolProtocolProvider(provider) : provider;
+  return config.supportsTools ? provider : new TextToolProtocolProvider(provider);
 }

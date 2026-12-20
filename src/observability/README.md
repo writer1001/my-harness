@@ -9,9 +9,10 @@
 
 ## 口径（有意固定，改动前先看这里）
 
-- 一切长度都是**字符数**（`string.length`，UTF-16 码元），不是字节；图片引用不计。
-- `chars` 覆盖 run.messages 的全部片段（含 tool_calls 参数序列化长度），因为那正是发给模型的体积；
-  `toolChars` 是其中 `role==='tool'` 的消息，占比据此算。
+- 一切长度都是**字符数**（`string.length`，UTF-16 码元），不是字节；远程 `image_url` 只存引用，不计。
+- `chars` 覆盖 run.messages 的全部片段（含 tool_calls 参数序列化长度与内联图片的 base64），
+  因为那正是发给模型的体积；`toolChars` 是其中 `role==='tool'` 的消息，占比据此算。图片是每轮
+  实发的最大成本项，漏算会让体检表看不见最贵的开销。
 - 重复占比只统计完全相同的 text / tool_result 内容串：同串出现 n 次，重复量记 (n-1)×长度。
   tool_calls 参数不参与（几乎不重复，且序列化开销大），故该占比偏保守。
 - `folds` 是各 run 末次投影折叠的 toolCallId 数之和（水位口径），不是折叠事件总数。

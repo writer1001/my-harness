@@ -2,6 +2,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { FetchTool } from '../src/implementations/tools/web/fetch-tool.js';
+import { SiteSession } from '../src/implementations/tools/support/site-session.js';
 
 const ctx = { sessionId: 'test' };
 
@@ -53,7 +54,7 @@ afterAll(async () => {
 
 describe('FetchTool × robots.txt（本地服务器集成）', () => {
   it('respect：被 Disallow 的路径拒绝，未禁路径放行', async () => {
-    const tool = new FetchTool({ robotsDefault: 'respect', allowPrivate: true });
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }), robotsDefault: 'respect', allowPrivate: true });
     const denied = await tool.execute({ url: `${origin}/secret/data` }, ctx);
     expect(denied.ok).toBe(false);
     if (!denied.ok) {expect(denied.error).toContain('robots.txt');}
@@ -64,7 +65,7 @@ describe('FetchTool × robots.txt（本地服务器集成）', () => {
 
   it('ignore：完全不探测 robots.txt', async () => {
     const before = robotsHits.filter((u) => u === '/robots.txt').length;
-    const tool = new FetchTool({ robotsDefault: 'ignore', allowPrivate: true });
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }), robotsDefault: 'ignore', allowPrivate: true });
     const result = await tool.execute({ url: `${origin}/secret/data` }, ctx);
     expect(result.ok).toBe(true);
     const after = robotsHits.filter((u) => u === '/robots.txt').length;
@@ -73,7 +74,7 @@ describe('FetchTool × robots.txt（本地服务器集成）', () => {
 
   it('respect + 不放行私址：内网目标被拒且**一个包都不发**（robots 探测不得当 SSRF 探针）', async () => {
     const before = robotsHits.length;
-    const tool = new FetchTool({ robotsDefault: 'respect' }); // allowPrivate 默认 false
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }), robotsDefault: 'respect' }); // allowPrivate 默认 false
     const result = await tool.execute({ url: `${origin}/page` }, ctx);
     expect(result.ok).toBe(false);
     if (!result.ok) {expect(result.error).toContain('private networks');}
@@ -81,7 +82,7 @@ describe('FetchTool × robots.txt（本地服务器集成）', () => {
   }, 30_000);
 
   it('同 origin 的 robots 只拉一次（跨实例无关；实例内缓存生效）', async () => {
-    const tool = new FetchTool({ robotsDefault: 'respect', allowPrivate: true });
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }), robotsDefault: 'respect', allowPrivate: true });
     const before = robotsHits.filter((u) => u === '/robots.txt').length;
     await tool.execute({ url: `${origin}/a` }, ctx);
     await tool.execute({ url: `${origin}/b` }, ctx);
@@ -91,7 +92,7 @@ describe('FetchTool × robots.txt（本地服务器集成）', () => {
 
   it('Crawl-delay 超过等待上限：如实拒绝而不睡穿，内容页零请求（自声明挂钟不说谎）', async () => {
     slowPageHits.length = 0;
-    const tool = new FetchTool({ robotsDefault: 'respect', allowPrivate: true });
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }), robotsDefault: 'respect', allowPrivate: true });
     const first = await tool.execute({ url: `${slowOrigin}/a` }, ctx);
     expect(first.ok).toBe(true);   // 首次没有历史命中，直接放行
     const second = await tool.execute({ url: `${slowOrigin}/b` }, ctx);

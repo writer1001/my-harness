@@ -11,6 +11,9 @@ import type {
 } from './search-provider.js';
 import { MAX_API_BODY, MAX_ERROR_DETAIL, readCappedText } from '../../support/safe-body.js';
 
+/** 单次检索的缺省超时（毫秒）。 */
+const DEFAULT_TIMEOUT_MS = 20_000;
+
 interface TavilyApiResult {
   title: string;
   url: string;
@@ -44,7 +47,7 @@ export class TavilySearchProvider implements SearchProvider {
       );
     }
     this.apiKey = options.apiKey;
-    this.timeoutMs = options.timeoutMs ?? 20_000;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.doFetch = options.fetchImpl ?? fetch;
   }
 

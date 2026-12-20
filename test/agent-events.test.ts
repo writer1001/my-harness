@@ -28,7 +28,7 @@ const scripted = () => new ScriptedLLMProvider('mock', [
 describe('AgentLoop 过程事件（阻塞式）', () => {
   it('llm-done → tool-start → tool-result → llm-done 顺序与字段', async () => {
     const { events, onEvent } = collect();
-    const agent = new AgentLoop({ llm: scripted(), session: new Session(), tools: [new EchoTool()], maxTurns: 5 });
+    const agent = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm: scripted(), session: new Session(), tools: [new EchoTool()], maxTurns: 5 });
     const result = await agent.run('做', undefined, onEvent);
 
     expect(result.finishReason).toBe('stop');
@@ -58,7 +58,7 @@ describe('AgentLoop 过程事件（阻塞式）', () => {
 
   it('未知工具：tool-result 以 ok=false 播报（错误回喂路径同样可见）', async () => {
     const { events, onEvent } = collect();
-    const agent = new AgentLoop({
+    const agent = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0,
       llm: new ScriptedLLMProvider('mock', [
         buildAssistantMessage('', [buildToolCall('nope', {})]),
         buildAssistantMessage('算了'),
@@ -74,7 +74,7 @@ describe('AgentLoop 过程事件（阻塞式）', () => {
 describe('AgentLoop 过程事件（流式）', () => {
   it('runStream 同样发事件且顺序一致', async () => {
     const { events, onEvent } = collect();
-    const agent = new AgentLoop({ llm: scripted(), session: new Session(), tools: [new EchoTool()], maxTurns: 5 });
+    const agent = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm: scripted(), session: new Session(), tools: [new EchoTool()], maxTurns: 5 });
     await agent.runStream('做', () => {}, undefined, onEvent);
     expect(events.map((e) => e.type)).toEqual(['llm-done', 'tool-start', 'tool-result', 'llm-done']);
   });

@@ -15,6 +15,7 @@
 import { resolve } from 'node:path';
 import { auditArtifacts, auditTraces, DEFAULT_KEEP_DAYS } from '../governance/audit.js';
 import { applyArtifactAudit, applyTraceAudit } from '../governance/apply.js';
+import { DEFAULT_TRACE_DIR } from '../trace/index.js';
 import { formatBytes } from '../utils/format.js';
 import { projectRoot } from '../utils/project-root.js';
 import { stdoutStyle, writeAnswer } from '../utils/logger.js';
@@ -33,7 +34,7 @@ export async function runPrune(options: PruneOptions): Promise<void> {
 }
 
 async function pruneTraces(options: PruneOptions): Promise<void> {
-  const traceDir = resolve(options.outputDir ?? 'traces');
+  const traceDir = resolve(options.outputDir ?? DEFAULT_TRACE_DIR);
   const keepDays = options.keepDays ?? DEFAULT_KEEP_DAYS;
   const audit = await auditTraces(traceDir, keepDays, Date.now());
   const { expired, straySidecars } = audit;
@@ -47,7 +48,12 @@ async function pruneTraces(options: PruneOptions): Promise<void> {
   }
   writeAnswer('');
   for (const item of expired) {
-    writeAnswer(`  ${stdoutStyle.orchid(item.title)} ${stdoutStyle.slate(`(${item.id.slice(0, 8)}…) ${item.ageDays} 天前 · ${formatBytes(item.bytes)}`)}`);
+    // 连带项（含孤儿）按入列原因标注，不用自身年龄——它的年龄不代表删除理由。
+    let age = `${item.ageDays} 天前`;
+    if (item.viaParent !== undefined) {
+      age = item.orphan === true ? '父不在册 · 连带清理' : `随父 ${item.viaParent.slice(0, 8)}… 连带`;
+    }
+    writeAnswer(`  ${stdoutStyle.orchid(item.title)} ${stdoutStyle.slate(`(${item.id.slice(0, 8)}…) ${age} · ${formatBytes(item.bytes)}`)}`);
   }
   for (const item of straySidecars) {
     writeAnswer(`  ${stdoutStyle.slate(`无主任务清单 ${item.path} · ${item.ageDays} 天前 · ${formatBytes(item.bytes)}`)}`);

@@ -136,6 +136,39 @@ could bypass it.
 - Layering direction, the single output gate, the resolved-path whitelist and the sanitising rule
   are asserted by `test/architecture.test.ts`. Relax a rule there only together with this file.
 
+## Code organization
+
+A reader learns what a file depends on and produces from its top, before reading
+its body. These rules apply to every module under `src/`.
+
+1. **Contracts open the file, declared as types only.** The first declarations in
+a file are its public contracts: named interfaces and type aliases. A dependency
+shape is never written as an inline object type in a parameter list; give it a
+name.
+2. **Declare from the inside out.** Value types and discriminated unions come
+first because they depend on nothing. Aggregated context types shared by several
+components (`ToolContext`, `MountContext`, `LoopLedger`) come next. Component
+input contracts (`XxxOptions`, `LoadConfigOverrides`) follow, since they build on
+the earlier groups. Component output contracts (`AgentRunResult`, `XxxResult`)
+and class declarations come last.
+3. **Hold what this layer reads; forward what it passes on.** A constructor
+parameter that a method of this layer reads becomes a `private readonly` field.
+A parameter only handed to a lower layer stays a local parameter and is not
+promoted to a field. The exception is a lower layer constructed lazily: then
+this layer holds the parameter until that construction happens.
+4. **Aggregate what travels together.** When three or more parameters are always
+passed together to the same target, define one semantic type for the group and
+hold a single field. Type that field with `Pick<Source, …>` or a named interface
+rather than redeclaring the same group in several layers.
+5. **Configuration defaults are interpreted once, in the config layer.** A
+default that comes from configuration is declared exactly once: `schema.ts`
+carries it for file-shaped values (the loader normalizes omitted blocks to
+empty objects and consumes the parsed result), and the loader carries it for
+values no schema field holds. A component contract carries no `?? default`
+fallback for such a value: absence is an assembly error and surfaces at
+assembly time. Internal tuning constants that no configuration field controls
+may still default in the component, as named constants at the top of the file.
+
 ## Invariants
 
 - The conversation window is append-only, and a tool message must carry its call id.

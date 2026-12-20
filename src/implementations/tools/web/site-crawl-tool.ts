@@ -20,7 +20,7 @@ import { truncateText } from '../../../utils/truncate.js';
 import { parseToolArgs } from '../support/tool-args.js';
 import { MAX_TEXT_BODY, discardBody, readCappedText } from '../support/safe-body.js';
 import { extractReadableText } from './fetch-tool.js';
-import { FetchPolicyError, deadlineSignal, safeFetch } from '../support/safe-fetch.js';
+import { FetchPolicyError, deadlineSignal, safeFetch, type SafeFetchOptions } from '../support/safe-fetch.js';
 import { SiteSession } from '../support/site-session.js';
 import { AGENT_UA, RobotsCache } from '../support/robots.js';
 import { isCacheableContentType, ResponseCache } from '../../cache/index.js';
@@ -44,6 +44,14 @@ export const siteCrawlParameters = z.object({
   match: z.string().min(1).max(200).optional()
     .describe('只回传正文中匹配该正则的行（每页给出命中条数）：跨页统计、日期/编号抽取用它，'
       + '不必把整页正文灌进窗口'),
+  url_template: z.string().min(4).max(500).optional()
+    .describe('分页 URL 模板：用 {page} 作页码占位符，如 https://x/list_{page}.htm；'
+      + '与 page_range 配套，直接按推算页码入队，适合脚本生成、链接不在 DOM 里的分页'),
+  page_range: z.object({
+    from: z.number().int().min(0),
+    to: z.number().int().min(0),
+    step: z.number().int().min(1).max(100).default(1).optional(),
+  }).optional().describe('与 url_template 配套的页码区间（含端点）；受 limit 总页数上限约束'),
 });
 
 export type SiteCrawlToolArgs = z.infer<typeof siteCrawlParameters>;
@@ -51,14 +59,17 @@ export type SiteCrawlToolArgs = z.infer<typeof siteCrawlParameters>;
 export interface SiteCrawlToolOptions {
   /** 整次爬取的总时限；内部称为 budgetMs，与单跳网络请求的 timeoutMs 区分。 */
   readonly timeoutMs?: number;
-  readonly robotsDefault?: RobotsPolicyMode; // 与 config crawl.robots 对齐
+  readonly robotsDefault: RobotsPolicyMode; // 与 config crawl.robots 对齐（装配层注入）
   readonly allowPrivate?: boolean;   // 仅供测试/内网演示
-  readonly viaProxy?: boolean;       // 已知走代理：SSRF 只按字面量判（见 private-ip）
-  readonly session?: SiteSession;    // 站点浏览态：同域逐页带 Referer 与游客 cookie
+  readonly viaProxy: boolean;        // 装配层注入：已知走代理，SSRF 只按字面量判（见 private-ip）
+  readonly session: SiteSession;     // 站点浏览态（装配层按 crawl.session 注入）：同域逐页带 Referer 与游客 cookie
   readonly fetchImpl?: typeof fetch;
   readonly cache?: ResponseCache;    // 逐页正文写入本地缓存（装配层注入）：被窗口折叠后模型可单页重取，零网络
   readonly maxInjectChars?: number;  // 单次调用回喂的正文总量上限；测试用小值验证压缩
 }
+
+/** 整次爬取的缺省时间预算（毫秒）：单次调用截止 = 本预算 + 收尾余量。 */
+const DEFAULT_BUDGET_MS = 120_000;
 
 /** 单次调用回喂的正文总量上限：爬取的意义在于覆盖面，覆盖面靠倾倒正文换不来。 */
 const MAX_CRAWL_INJECT = 30_000;
@@ -83,13 +94,16 @@ export function normalizeUrl(raw: string): string | null {
   } catch {return null;}
 }
 
-interface QueueItem { readonly url: string; readonly depth: number }
+interface QueueItem { readonly url: string; readonly depth: number; readonly template?: boolean | undefined }
 
 export class SiteCrawlTool implements Tool {
   readonly name = 'site-crawl';
   readonly description =
     '本地整站爬取循环：从起始 URL 起按深度/广度限幅抓页（自动去重、同域限速、可配路径过滤，'
     + 'respect 时遵守 robots）。跨页计数/抽取请配 match 只回命中行；不传则每页截断返回正文。'
+    + '列表统计题型：先用 web-fetch 读页脚的总记录数/每页条数/当前页，推算页码范围后用 select_paths'
+    + '（如列表页的路径正则）+ match 一次批量取回全部命中页，limit 覆盖推算页数；分页链接不在 DOM 里时'
+    + '用 url_template + page_range 直接按页码取回；不要逐页 render 探索。'
     + '各页已写进本地缓存，之后可用 web-fetch 的 find 精确重取单页。';
   readonly parameters: JSONSchema = zodSchemaToToolParameters(siteCrawlParameters);
 
@@ -97,23 +111,22 @@ export class SiteCrawlTool implements Tool {
   private readonly budgetMs: number;
   readonly timeoutMs: number;
   private readonly robotsDefault: RobotsPolicyMode;
-  private readonly allowPrivate: boolean;
-  private readonly viaProxy: boolean;
+  /** 每次 safeFetch 的共用参数（网络实现、私址/代理口径、站点浏览态）：成组传向同一目标，只持这一份。 */
+  private readonly fetchOptions: SafeFetchOptions;
   private readonly session: SiteSession;
-  private readonly doFetch: typeof fetch;
   private readonly robots: RobotsCache;
   private readonly cache: ResponseCache | undefined;
   private readonly maxInjectChars: number;
 
-  constructor(options: SiteCrawlToolOptions = {}) {
-    this.budgetMs = options.timeoutMs ?? 120_000;
+  constructor(options: SiteCrawlToolOptions) {
+    this.budgetMs = options.timeoutMs ?? DEFAULT_BUDGET_MS;
     this.timeoutMs = this.budgetMs + 60_000;   // 留收尾与回喂余量，让预算自己先说话
-    this.robotsDefault = options.robotsDefault ?? 'respect';
-    this.allowPrivate = options.allowPrivate ?? false;
-    this.viaProxy = options.viaProxy ?? false;
-    this.session = options.session ?? new SiteSession();
-    this.doFetch = options.fetchImpl ?? fetch;
-    this.robots = new RobotsCache({ fetchImpl: this.doFetch, allowPrivate: this.allowPrivate, viaProxy: this.viaProxy });
+    this.robotsDefault = options.robotsDefault;
+    const doFetch = options.fetchImpl ?? fetch;
+    const allowPrivate = options.allowPrivate ?? false;
+    this.fetchOptions = { fetchImpl: doFetch, allowPrivate, viaProxy: options.viaProxy, session: options.session };
+    this.session = options.session;
+    this.robots = new RobotsCache({ fetchImpl: doFetch, allowPrivate, viaProxy: options.viaProxy });
     this.cache = options.cache;
     this.maxInjectChars = options.maxInjectChars ?? MAX_CRAWL_INJECT;
   }
@@ -122,8 +135,17 @@ export class SiteCrawlTool implements Tool {
     const parsed = parseToolArgs(siteCrawlParameters, args);
     if (!parsed.ok) {return parsed;}
     const { url, max_depth = 1, max_breadth = 10, limit = 20, same_origin = true,
-      select_paths, exclude_paths, max_chars = 3_000, delay_ms = 300, match } = parsed.data;
+      select_paths, exclude_paths, max_chars = 3_000, delay_ms = 300, match, url_template, page_range } = parsed.data;
 
+    if ((url_template === undefined) !== (page_range === undefined)) {
+      return { ok: false, error: 'Invalid arguments: url_template 与 page_range 必须同时提供' };
+    }
+    if (url_template !== undefined && !url_template.includes('{page}')) {
+      return { ok: false, error: 'Invalid arguments: url_template 必须包含 {page} 占位符' };
+    }
+    if (page_range !== undefined && page_range.to < page_range.from) {
+      return { ok: false, error: 'Invalid arguments: page_range.to 不能小于 from' };
+    }
     const start = normalizeUrl(url);
     if (start === null) {return { ok: false, error: 'Invalid arguments: url 必须是绝对 http(s) URL' };}
     const origin = new URL(start).origin;
@@ -167,6 +189,17 @@ export class SiteCrawlTool implements Tool {
     const capLimited = capEnd < internalEnd;
     const frontier: QueueItem[] = [{ url: start, depth: 0 }];
     const visited = new Set<string>([start]);
+    // 模板页码直接入队：脚本生成的分页链接不在 DOM 里，只能靠推算页码批量取回。
+    if (url_template !== undefined && page_range !== undefined) {
+      const step = page_range.step ?? 1;
+      for (let p = page_range.from; p <= page_range.to; p += step) {
+        const built = normalizeUrl(url_template.replaceAll('{page}', String(p)));
+        if (built === null || visited.has(built)) {continue;}
+        if (new URL(built).origin !== origin) {continue;} // 模板跨站即拒绝，不扩展信任边界
+        visited.add(built);
+        frontier.push({ url: built, depth: 0, template: true });
+      }
+    }
     const lastHitAt = new Map<string, number>();
     /** origin → robots 策略的本轮缓存（与跨调用不同，故是局部量）。 */
     const policyOf = new Map<string, Promise<{ allowed(p: string): boolean; crawlDelaySec?: number }>>();
@@ -185,7 +218,7 @@ export class SiteCrawlTool implements Tool {
       const item = frontier.shift();
       if (item === undefined) {break;}
       const itemOrigin = new URL(item.url).origin;
-      if (item.depth > 0) {
+      if (item.depth > 0 || item.template === true) {
         const pacePolicy = this.robotsDefault === 'respect' ? await getPolicy(itemOrigin) : undefined;
         // 节流基线取本轮记录与浏览态记录中较晚者；后者跨调用存活，保证连续多轮抓取仍遵守站点间隔。
         const remembered = this.session.lastHitAt(item.url);
@@ -212,9 +245,7 @@ export class SiteCrawlTool implements Tool {
           // 单跳下限与收轮余量同源：下限须小于收轮余量，否则最后一跳会跨过运行级截止，
         // 工具来不及交回部分结果就被编排层放弃。
         signal: deadlineSignal(Math.min(30_000, Math.max(250, deadline - Date.now())), context.signal),
-        }, {
-          fetchImpl: this.doFetch, allowPrivate: this.allowPrivate, viaProxy: this.viaProxy, session: this.session,
-        });
+        }, this.fetchOptions);
         lastHitAt.set(new URL(item.url).origin, Date.now());
       } catch (error: unknown) {
         failed += 1;
@@ -248,7 +279,7 @@ export class SiteCrawlTool implements Tool {
       }
 
       // robots 子链接检查在入队前：禁入路径根本不请求（比抓完再丢更礼貌）。
-      if (item.depth < max_depth) {
+      if (item.depth < max_depth && item.template !== true) {
         let enqueued = 0; // max_breadth 语义：本页**实际跟进**的链接数，非页内链接总数
         for (const href of expandableLinks($, finalUrl)) {
           if (enqueued >= max_breadth) {break;}

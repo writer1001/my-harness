@@ -97,6 +97,31 @@ describe('dsh prune（trace 超期治理）', () => {
     const exists = async (p: string): Promise<boolean> => stat(p).then(() => true, () => false);
     expect(await exists(join(traceDir, 'fresh.jsonl'))).toBe(false);
   });
+
+  it('孤儿会话（父不在册）：预览列出并标注，--apply 连带清掉', async () => {
+    const { traceDir } = await fixture();
+    const rec = new TraceRecorder({ outputDir: traceDir });
+    const oneRun = {
+      type: 'run' as const, profileName: 'spider', startedAt: '2026-01-01T00:00:00.000Z',
+      endedAt: '2026-01-01T00:00:01.000Z', input: 'q', turns: 1, finishReason: 'stop', toolCallsCount: 0,
+      messages: [createMessage({ role: 'user', content: 'q' }), createMessage({ role: 'assistant', content: 'a' })],
+    };
+    await rec.recordRun({ ...oneRun, sessionId: 'orphan-parent' });
+    await rec.recordRun({ ...oneRun, sessionId: 'orphan-child' });
+    await rec.appendTitle('orphan-child', '子任务 · 调研', 'sub', 'orphan-parent');
+    // 模拟父被非级联路径删除（手动 rm）：子还在，且保持新鲜。
+    await rm(join(traceDir, 'orphan-parent.jsonl'), { force: true });
+
+    await runPrune({ outputDir: traceDir, keepDays: 30, apply: false, orphans: false });
+    expect(out()).toContain('子任务 · 调研');
+    expect(out()).toContain('父不在册');
+    const exists = async (p: string): Promise<boolean> => stat(p).then(() => true, () => false);
+    expect(await exists(join(traceDir, 'orphan-child.jsonl'))).toBe(true);
+
+    await runPrune({ outputDir: traceDir, keepDays: 30, apply: true, orphans: false });
+    expect(await exists(join(traceDir, 'orphan-child.jsonl'))).toBe(false);
+    expect(await exists(join(traceDir, 'fresh.jsonl'))).toBe(true);
+  });
 });
 
 describe('dsh prune --orphans（产物账实核对）', () => {

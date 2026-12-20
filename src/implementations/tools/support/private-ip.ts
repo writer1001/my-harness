@@ -134,6 +134,12 @@ export function isPrivateHost(hostname: string): boolean {
   return host === 'localhost' || host.endsWith('.localhost') || isReservedV4(host);
 }
 
+/** isPrivateTarget 的判定参数：viaProxy 来自装配层的代理解析，resolve 仅供测试注入。 */
+export interface PrivateTargetOptions {
+  readonly viaProxy?: boolean;
+  readonly resolve?: (host: string) => Promise<readonly string[]>;
+}
+
 /**
  * 完整判定：先查字面量；不是 IP 形式才做域名解析，把每个解析结果再过一遍字面量判定。
  * 已是公网 IP 字面量的不再查 DNS——答案不可能比字面量更好。
@@ -152,7 +158,7 @@ export function isPrivateHost(hostname: string): boolean {
  */
 export async function isPrivateTarget(
   hostname: string,
-  options: { viaProxy?: boolean; resolve?: (host: string) => Promise<readonly string[]> } = {},
+  options: PrivateTargetOptions = {},
 ): Promise<boolean> {
   const bare = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (isPrivateHost(bare)) {return true;}

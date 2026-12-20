@@ -50,15 +50,18 @@ export interface ContextReview {
 }
 
 /**
- * 一条消息 sent 给模型的字符数：文本与工具结果按正文长度，工具调用参数按顶层
+ * 一条消息 sent 给模型的字符数：文本、工具结果与图片按各自正文长度，工具调用参数按顶层
  * `message.toolCalls` 序列化长度（content 里没有 tool_calls part——那是从未被创建的
- * 变体，旧口径整份漏算了工具调用参数）。图片引用不计。
+ * 变体，旧口径整份漏算了工具调用参数）。`image_url` 只存远程地址，不计。
+ * `image_data` 的 base64 是每轮实发载荷，必须计入——它是最大的成本项，漏算会让体检表
+ * 看不见最贵的开销。
  */
 function messageCharsOf(message: Message): number {
   let total = 0;
   for (const part of message.content) {
     if (part.type === 'text') {total += part.text.length;}
     else if (part.type === 'tool_result') {total += part.content.length;}
+    else if (part.type === 'image_data') {total += part.data.length;}
   }
   if (message.toolCalls !== undefined && message.toolCalls.length > 0) {
     total += JSON.stringify(message.toolCalls).length;

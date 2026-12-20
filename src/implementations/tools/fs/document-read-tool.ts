@@ -23,7 +23,7 @@ import { truncateText } from '../../../utils/truncate.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { projectRoot } from '../../../utils/project-root.js';
 import { safeRelativeFilename, withinRoot } from '../support/path-safety.js';
-import { readCapped } from '../support/read-cap.js';
+import { maxFileBytesFromMb, readCapped } from '../support/read-cap.js';
 import { secretReadNote } from '../support/secret-path.js';
 import { parseToolArgs } from '../support/tool-args.js';
 
@@ -46,7 +46,7 @@ const DEFAULT_FULL_PARSE_MB = 8;
 
 export interface DocumentReadToolOptions {
   readonly root?: string;
-  readonly maxFileMb?: number;      // 预检上限：解析需整读进内存，不设防则巨型"文档"直接撞死进程，默认 50
+  readonly maxFileMb?: number;      // 预检上限：解析需整读进内存，不设防则巨型"文档"直接撞死进程；缺省用 read-cap 的 DEFAULT_MAX_FILE_MB
   readonly fullParseMb?: number;    // 未指定页码范围时的整本解析上限，默认 8；设 0 等于关掉这道门槛
 }
 
@@ -66,7 +66,7 @@ export class DocumentReadTool implements Tool {
 
   constructor(options: DocumentReadToolOptions = {}) {
     this.root = resolve(options.root ?? projectRoot());
-    this.maxFileBytes = (options.maxFileMb ?? 50) * 1024 * 1024;
+    this.maxFileBytes = maxFileBytesFromMb(options.maxFileMb);
     this.fullParseBytes = (options.fullParseMb ?? DEFAULT_FULL_PARSE_MB) * 1024 * 1024;
   }
 

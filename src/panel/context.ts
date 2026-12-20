@@ -12,6 +12,7 @@ import { readdir } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { type ResolvedConfig } from '../config/loader.js';
 import { readTraceRecords, resolveTracePath, type TraceReadResult } from '../trace/reader.js';
+import { DEFAULT_PRESET_DIR } from '../preset/index.js';
 import type { CacheConfig, LLMProvider } from '../types/index.js';
 
 /** 面板运行所需的一切外部位置与装配素材（main 从 ResolvedConfig 组装；测试自造）。 */
@@ -21,7 +22,7 @@ export interface PanelContext {
   readonly cache: CacheConfig;
   readonly config: ResolvedConfig;   // 面板内跑任务（runTurn）要完整的装配配置
   readonly configPath: string;       // 设置界面的读/写目标（与启动时 loadConfig 同一路径）
-  readonly presetDir?: string;       // profiles 目录（缺省 'profiles'，相对 root/进程）
+  readonly presetDir?: string;       // profiles 目录（缺省 DEFAULT_PRESET_DIR，相对 root/进程）
   readonly llm?: LLMProvider;        // 测试注入：有则代替 config.llmProviders 建路由
 }
 
@@ -60,7 +61,7 @@ export async function profileNames(ctx: PanelContext, fallback: readonly string[
   // resolve 而非 join：presetDir 允许绝对路径，join 会把 /abs 拼到 root 之后，
   // 静默落回 fallback 反而掩盖真正的配置错误。
   try {
-    return (await readdir(resolve(ctx.root, ctx.presetDir ?? 'profiles')))
+    return (await readdir(resolve(ctx.root, ctx.presetDir ?? DEFAULT_PRESET_DIR)))
       .filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -'.json'.length)).sort();
   } catch {
     return [...fallback];

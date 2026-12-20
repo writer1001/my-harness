@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { normalizeUrl, SiteCrawlTool } from '../src/implementations/tools/web/site-crawl-tool.js';
 import { FetchTool } from '../src/implementations/tools/web/fetch-tool.js';
 import { ResponseCache } from '../src/implementations/cache/response-cache.js';
+import { SiteSession } from '../src/implementations/tools/support/site-session.js';
 
 const ctx = { sessionId: 'test' };
 const tempDirs: string[] = [];
@@ -34,6 +35,9 @@ const ROUTES: Record<string, string> = {
   '/wide': page('WIDE', ['/w1', '/w2', '/w3', '/w4', '/w5']),
   '/capped': page('CAPPED', ['/d1', '/d2', '/d3', '/d4', '/d5', '/d6']),
   '/moved/index.html': page('MOVED', ['sub']), // 相对链：基准正确时解析到 /moved/sub
+  '/list_1': page('LIST-1', []),
+  '/list_2': page('LIST-2', []),
+  '/list_3': page('LIST-3', []),
 };
 
 beforeAll(async () => {
@@ -93,7 +97,7 @@ afterAll(async () => {
 });
 
 function tool(cache?: ResponseCache): SiteCrawlTool {
-  return new SiteCrawlTool({ allowPrivate: true, robotsDefault: 'respect', timeoutMs: 30_000, ...(cache !== undefined ? { cache } : {}) });
+  return new SiteCrawlTool({ viaProxy: false, session: new SiteSession({ enabled: true }), allowPrivate: true, robotsDefault: 'respect', timeoutMs: 30_000, ...(cache !== undefined ? { cache } : {}) });
 }
 
 describe('normalizeUrl（纯函数）', () => {
@@ -103,6 +107,42 @@ describe('normalizeUrl（纯函数）', () => {
     expect(normalizeUrl('http://ex.com/p?spm=a&k=1')).toBe('http://ex.com/p?k=1');
     expect(normalizeUrl('ftp://ex.com/p')).toBeNull();
     expect(normalizeUrl('not a url')).toBeNull();
+  });
+});
+
+describe('分页 URL 模板（脚本生成、链接不在 DOM 里的列表）', () => {
+  it('按推算页码一次批量取回全部页，且起始页不作链接跟进', async () => {
+    hits.clear();
+    const result = await tool().execute({
+      url: `${origin}/list_1`,
+      url_template: `${origin}/list_{page}`,
+      page_range: { from: 1, to: 3 },
+      limit: 5, delay_ms: 0, match: 'LIST',
+    }, ctx);
+    expect(result.ok).toBe(true);
+    for (const p of [1, 2, 3]) {expect(hits.get(`/list_${p}`)).toBe(1);}
+    if (result.ok) {
+      expect(result.data).toContain('实抓 3 页');
+      expect(result.data).toContain('LIST-3');
+    }
+    // 模板页不跟进链接：起始页若被当成普通页，会额外抓到 /a /b 等。
+    expect(hits.has('/a')).toBe(false);
+  });
+
+  it('模板/区间不配对、缺占位符、反区间都在请求前拒绝', async () => {
+    hits.clear();
+    const cases = [
+      { url: `${origin}/list_1`, url_template: `${origin}/list_{page}` },
+      { url: `${origin}/list_1`, page_range: { from: 1, to: 3 } },
+      { url: `${origin}/list_1`, url_template: `${origin}/list_1`, page_range: { from: 1, to: 3 } },
+      { url: `${origin}/list_1`, url_template: `${origin}/list_{page}`, page_range: { from: 3, to: 1 } },
+    ];
+    for (const args of cases) {
+      const r = await tool().execute(args, ctx);
+      expect(r.ok).toBe(false);
+      if (!r.ok) {expect(r.error).toContain('Invalid arguments');}
+    }
+    expect(hits.size).toBe(0);
   });
 });
 
@@ -205,7 +245,7 @@ describe('SiteCrawlTool（本地爬取循环）', () => {
 
   it('运行级截止早于内部预算：自行收轮，已抓页面照实交回', async () => {
     hits.clear();
-    const capped = new SiteCrawlTool({ allowPrivate: true, robotsDefault: 'respect', timeoutMs: 30_000 });
+    const capped = new SiteCrawlTool({ viaProxy: false, session: new SiteSession({ enabled: true }), allowPrivate: true, robotsDefault: 'respect', timeoutMs: 30_000 });
     const r = await capped.execute({ url: `${origin}/capped`, max_depth: 1, limit: 20, delay_ms: 0 },
       { sessionId: 'test', deadlineAtMs: Date.now() + 900 });
     // 关键不是抓了几页，而是没有空手而归：工具在编排层放弃它之前把结果交了回来。
@@ -240,7 +280,7 @@ describe('SiteCrawlTool（本地爬取循环）', () => {
   });
 
   it('页数一多就压低每页显示：limit × max_chars 不再等于注入量', async () => {
-    const capped = new SiteCrawlTool({
+    const capped = new SiteCrawlTool({ viaProxy: false, session: new SiteSession({ enabled: true }),
       allowPrivate: true, robotsDefault: 'respect', timeoutMs: 30_000, maxInjectChars: 1_200,
     });
     const r = await capped.execute({ url: `${origin}/`, max_depth: 1, delay_ms: 0, max_chars: 20_000 }, ctx);
@@ -259,7 +299,7 @@ describe('SiteCrawlTool（本地爬取循环）', () => {
 
   it('站点要求的间隔长于剩余预算：先收轮并如实说明，既不睡穿硬顶也不无间隔抢抓', async () => {
     slowHits.length = 0;
-    const slowTool = new SiteCrawlTool({ allowPrivate: true, robotsDefault: 'respect', timeoutMs: 2_000 });
+    const slowTool = new SiteCrawlTool({ viaProxy: false, session: new SiteSession({ enabled: true }), allowPrivate: true, robotsDefault: 'respect', timeoutMs: 2_000 });
     const result = await slowTool.execute({ url: `${slowOrigin}/`, max_depth: 1, delay_ms: 0 }, ctx);
     expect(result.ok).toBe(true); // 已抓到的首页仍正常交付，收轮不是失败
     if (result.ok) {
@@ -282,7 +322,7 @@ describe('SiteCrawlTool（本地爬取循环）', () => {
     expect(entry?.body).toContain('PAGE-B');
 
     // 关键断言：web-fetch 用同一缓存重取时命中，fetchImpl 一旦被调即爆——证明键互操作。
-    const fetcher = new FetchTool({
+    const fetcher = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }),
       robotsDefault: 'ignore', allowPrivate: true, cache,
       fetchImpl: (async () => {throw new Error('不该发网络请求');}) as unknown as typeof fetch,
     });

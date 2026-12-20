@@ -13,29 +13,44 @@ import type { Message } from '../../types/index.js';
 import { createSummaryMessage, isOriginalSystem } from './message-factory.js';
 
 /**
- * 压缩保留区的起点：从末尾数 keepRecent 条，但切点不得拆开 assistant(toolCalls) 与
- * 它的 tool 结果。两处调用（Session.compact 与 trace 重放）共用这一把尺，
- * 否则续跑重建出的窗口会与当时实际使用的窗口不同形。
+ * 返回保留区的起点行，能保证切点不在 toolCalls 与其 tool 结果之间，
+ * 也不会把 tool 结果后的 tool-image 附件与其对应 tool 消息拆开。
  */
 export function compactionStart(history: readonly Message[], keepRecent: number): number {
   const desired = Math.max(0, history.length - Math.max(0, keepRecent));
-  // 从期望切点向前找最近的安全边界：一条 assistant 且其全部 tool 结果都在其后的位置。
-  // 直接退一格可能落到上一轮的孤儿 tool 上——那是本函数要防的形态，不能自己制造。
+  // 从期望切点向前找最近的安全边界：一条 assistant 且其全部 tool 结果（含随后的图片附件）都在其后的位置。
   for (let start = desired; start > 0; start -= 1) {
     const first = history[start];
-    if (first?.role === 'tool') {continue;} // 起点不能是 tool（没有可见的调用）
+    if (first?.role === 'tool' || isToolImageMessage(first)) {continue;} // 起点不能是 tool 或其图片附件
     if (first?.role !== 'assistant' || (first.toolCalls?.length ?? 0) === 0) {return start;}
     const needed = new Set(first.toolCalls?.map((call) => call.id));
     for (let i = start + 1; i < history.length; i += 1) {
       const message = history[i];
       if (message?.role !== 'tool' || message.toolCallId === undefined) {break;}
       needed.delete(message.toolCallId);
+      // tool 结果后紧跟的同调用图片附件属于同一组，切点不能落在它们之间。
+      const attached = history[i + 1];
+      if (attached !== undefined && isToolImageMessage(attached) && attached.metadata?.['toolCallId'] === message.toolCallId) {i += 1;}
     }
-    if (needed.size === 0) {return start;} // 调用与其结果都在保留区里
+    if (needed.size === 0) {return start;} // 调用与其结果/图片附件都在保留区里
   }
-  return 0;
+  return 0; // 不切
 }
 
+/** 工具返回的图片附件宿主消息：role=user，靠 metadata.kind 识别。 */
+function isToolImageMessage(message: Message | undefined): boolean {
+  return message !== undefined && message.role === 'user' && message.metadata?.['kind'] === 'tool-image';
+}
+
+
+/**
+ * 一次压缩产出的两个稳定身份：切点锚与摘要消息自身。
+ * 两者都要进 compact 事件——锚点可能指向前一条摘要，摘要自身也会被后一次压缩当作锚点。
+ */
+export interface CompactionIds {
+  readonly startMessageId: string;
+  readonly summaryMessageId: string;
+}
 
 /** Session 构造选项。 */
 export interface SessionOptions {
@@ -81,15 +96,22 @@ export class Session {
   /**
    * 上下文压缩（过程之外）：保留原始 system 指令与最近 keepRecent 条对话，
    * 更早的对话替换为一条摘要。摘要带 SUMMARY_KIND 标记，与原始 system 区分。
+   * 返回切点锚与摘要消息自身的 id，供 trace 的 compact 事件落盘——重放据此复用摘要身份，
+   * 不再靠 keepRecent 重算，也不为摘要重新生成 id。保留段为空不允许落盘。
    *
    * 切点必须落在工具轮边界：assistant(toolCalls) 与其 tool 结果是一个不可分的组，
-   * 把它们拆开会让窗口以孤儿 tool 消息开头，OpenAI/Anthropic 直接 400。
+   * tool 结果后的 tool-image 附件也随同调用一起保留；拆开会让窗口以孤儿 tool 消息
+   * 或孤立的"请直接看图"开头。
    */
-  compact(summary: string, keepRecent: number): void {
+  compact(summary: string, keepRecent: number): CompactionIds {
     const system = this.history.filter(isOriginalSystem);
     const conversation = this.history.filter((message) => !isOriginalSystem(message));
     const start = compactionStart(conversation, keepRecent);
     const recent = conversation.slice(start);
-    this.history = [...system, createSummaryMessage(summary), ...recent];
+    const anchor = recent[0];
+    if (anchor === undefined) {throw new Error('Session.compact: 保留段为空，不允许压缩');}
+    const summaryMessage = createSummaryMessage(summary);
+    this.history = [...system, summaryMessage, ...recent];
+    return { startMessageId: anchor.id, summaryMessageId: summaryMessage.id };
   }
 }

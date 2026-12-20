@@ -19,6 +19,9 @@ import type { CommandExecutor, CommandResult } from './executor.js';
 /** curl/wget 的连接失败特征（它们在退出码 + stderr 里报，不走异常）。 */
 const CURL_CONNECT_FAILURE = /Failed to connect to|couldn't connect|could not connect|Connection refused|Proxy Connection failed|timed out/i;
 
+/** 输出字符数的缺省上限：超出截断并标注，防一条命令的海量输出撑爆窗口。 */
+const DEFAULT_MAX_OUTPUT_CHARS = 20_000;
+
 export const shellParameters = z.object({
   command: z.string().min(1).describe('要执行的 shell 命令'),
   cwd: z.string().optional().describe('工作目录（相对项目根，"." 或省略 = 项目根）'),
@@ -49,7 +52,7 @@ export class ShellTool implements Tool {
   constructor(options: ShellToolOptions) {
     this.executor = options.executor;
     this.defaultCwd = options.defaultCwd ?? projectRoot();
-    this.maxOutputChars = options.maxOutputChars ?? 20_000;
+    this.maxOutputChars = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
   }
 
   async execute(args: unknown, context: ToolContext): Promise<ToolResult> {

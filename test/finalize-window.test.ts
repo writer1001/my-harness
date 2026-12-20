@@ -32,7 +32,7 @@ describe('finalized：答案是否诞生在收束窗内', () => {
   it('轮次到顶那一轮才交卷 → stop 且 finalized', async () => {
     // 收束窗的前提是预留窗开关开着：toolResultReserveMs=0 等于"不为收束留时间"，
     // 轮次到顶就是普通的 max_turns，不是被迫作答。
-    const agent = new AgentLoop({
+    const agent = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0,
       llm: twoTurns(), session: new Session(), tools: [new EchoTool()], maxTurns: 2, toolResultReserveMs: 1_000,
     });
     const result = await agent.run('做');
@@ -40,7 +40,7 @@ describe('finalized：答案是否诞生在收束窗内', () => {
   });
 
   it('剩余工作时间跌进预留窗 → 同一事实', async () => {
-    const agent = new AgentLoop({
+    const agent = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0,
       llm: new ScriptedLLMProvider('mock', [buildAssistantMessage('直接答')]),
       session: new Session(), tools: [new EchoTool()], maxTurns: 9,
       toolResultReserveMs: 8_000, remainingWorkMs: () => 3_000,
@@ -50,7 +50,7 @@ describe('finalized：答案是否诞生在收束窗内', () => {
   });
 
   it('自然答完（未进收束窗）不带该字段：缺席表示"没有被迫"', async () => {
-    const agent = new AgentLoop({ llm: twoTurns(), session: new Session(), tools: [new EchoTool()], maxTurns: 9 });
+    const agent = new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm: twoTurns(), session: new Session(), tools: [new EchoTool()], maxTurns: 9 });
     const result = await agent.run('做');
     expect(result.finishReason).toBe('stop');
     expect('finalized' in result).toBe(false);
@@ -60,11 +60,11 @@ describe('finalized：答案是否诞生在收束窗内', () => {
 describe('run 与 runStream 同构（同脚本给同结论）', () => {
   it('多轮工具的用量、轮次、调用数与折叠水位两路一致', async () => {
     const block = async (maxTurns: number): Promise<{ a: unknown; b: unknown }> => {
-      const a = await new AgentLoop({
+      const a = await new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0,
         llm: twoTurns(), session: new Session(), tools: [new EchoTool()], maxTurns,
       }).run('做');
       let streamed = '';
-      const b = await new AgentLoop({
+      const b = await new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0,
         llm: twoTurns(), session: new Session(), tools: [new EchoTool()], maxTurns,
       }).runStream('做', (delta) => {streamed += delta;});
       expect(streamed).toBe('答案');
@@ -83,9 +83,9 @@ describe('run 与 runStream 同构（同脚本给同结论）', () => {
   it('两路都在取消时给出同一收场（error 与 turns 同形）', async () => {
     const controller = new AbortController();
     controller.abort();
-    const run = await new AgentLoop({ llm: twoTurns(), session: new Session(), tools: [new EchoTool()], maxTurns: 5 })
+    const run = await new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm: twoTurns(), session: new Session(), tools: [new EchoTool()], maxTurns: 5 })
       .run('做', 5, undefined, controller.signal);
-    const stream = await new AgentLoop({ llm: twoTurns(), session: new Session(), tools: [new EchoTool()], maxTurns: 5 })
+    const stream = await new AgentLoop({ freshTurns: 0, toolTimeoutMs: 0, maxParallelTools: 8, toolTimeoutCapMs: 0, toolResultReserveMs: 0, llm: twoTurns(), session: new Session(), tools: [new EchoTool()], maxTurns: 5 })
       .runStream('做', () => {}, 5, undefined, controller.signal);
     expect(run).toMatchObject({ finishReason: 'cancelled', error: '已取消', turns: 1, toolCallsCount: 0 });
     expect(stream).toEqual(run);

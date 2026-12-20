@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  HttpFetcher, fetchTiered, type FetchContent, type PageFetcher,
+  DEFAULT_FETCH_TIMEOUT_MS, HttpFetcher, fetchTiered, type FetchContent, type PageFetcher,
 } from '../src/implementations/fetcher/index.js';
 
 function content(over: Partial<FetchContent> = {}): FetchContent {
@@ -90,7 +90,7 @@ describe('HttpFetcher', () => {
 
   it('返回原始正文、终态 URL 与内容类型', async () => {
     const { impl, seen } = stubFetch(200, '{"code":0}', { 'content-type': 'application/json' });
-    const fetcher = new HttpFetcher({ fetchImpl: impl });
+    const fetcher = new HttpFetcher({ fetchImpl: impl, viaProxy: false, defaultTimeoutMs: DEFAULT_FETCH_TIMEOUT_MS });
     const r = await fetcher.fetch('https://api.test/x?a=1');
     expect(r.ok).toBe(true);
     if (r.ok) {
@@ -103,27 +103,27 @@ describe('HttpFetcher', () => {
 
   it('非 2xx 不报错而是交回状态：由适配器判断这算不算失败', async () => {
     const { impl } = stubFetch(412, '<html>blocked</html>');
-    const r = await new HttpFetcher({ fetchImpl: impl }).fetch('https://api.test/x');
+    const r = await new HttpFetcher({ fetchImpl: impl, viaProxy: false, defaultTimeoutMs: DEFAULT_FETCH_TIMEOUT_MS }).fetch('https://api.test/x');
     expect(r.ok).toBe(true);
     if (r.ok) {expect(r.status).toBe(412);}
   });
 
   it('超体积闸门时报失败而不是截断（适配器解析半份 JSON 比失败更糟）', async () => {
     const { impl } = stubFetch(200, 'x'.repeat(4096), { 'content-type': 'text/plain' });
-    const r = await new HttpFetcher({ fetchImpl: impl, maxBytes: 100 }).fetch('https://api.test/x');
+    const r = await new HttpFetcher({ fetchImpl: impl, maxBytes: 100, viaProxy: false, defaultTimeoutMs: DEFAULT_FETCH_TIMEOUT_MS }).fetch('https://api.test/x');
     expect(r.ok).toBe(false);
   });
 
   it('网络异常收敛成失败结果，不把异常抛给适配器', async () => {
     const impl = (async () => {throw new TypeError('fetch failed');}) as typeof fetch;
-    const r = await new HttpFetcher({ fetchImpl: impl }).fetch('https://api.test/x');
+    const r = await new HttpFetcher({ fetchImpl: impl, viaProxy: false, defaultTimeoutMs: DEFAULT_FETCH_TIMEOUT_MS }).fetch('https://api.test/x');
     expect(r.ok).toBe(false);
     if (!r.ok) {expect(r.error).toContain('fetch failed');}
   });
 
   it('内网目标在通道层就被拒（适配器不享有第二套 SSRF）', async () => {
     const { impl, seen } = stubFetch(200, 'secret');
-    const r = await new HttpFetcher({ fetchImpl: impl }).fetch('http://127.0.0.1/admin');
+    const r = await new HttpFetcher({ fetchImpl: impl, viaProxy: false, defaultTimeoutMs: DEFAULT_FETCH_TIMEOUT_MS }).fetch('http://127.0.0.1/admin');
     expect(r.ok).toBe(false);
     expect(seen).toHaveLength(0);
   });

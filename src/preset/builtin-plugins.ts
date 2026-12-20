@@ -20,7 +20,7 @@ import {
   FileEditTool, SearchContentTool, MemoryWriteTool,
   InputReadTool, FileDownloadTool, MediaDownloadTool, FileInfoTool, DocumentReadTool,
   BulkFetchTool, ListDirTool, LocalCommandExecutor, SearchFileTool, ShellTool, TodoWriteTool,
-  TaskTool, BilibiliTool,
+  TaskTool, BilibiliTool, ImageViewTool, PlatformExtractTool,
 } from '../implementations/tools/index.js';
 import { SearchRouter } from '../implementations/tools/web/search/search-router.js';
 import type { ToolPlugin } from './plugin.js';
@@ -140,6 +140,10 @@ const filesPlugin: ToolPlugin<MountContext> = {
         store: new MemoryStore({ root: config.root, dir: config.memoryDir }),
       })),
       registry.register('file-read', (config) => new FileReadTool({ root: config.root })),
+      registry.register('image-view', (config) => new ImageViewTool({ root: config.root })),
+      registry.register('platform-extract', (config) => new PlatformExtractTool({
+        viaProxy: proxyKnown(config),
+      })),
       registry.register('file-download', (config) => new FileDownloadTool({
         root: config.root,
         robotsDefault: config.crawlRobots,
@@ -182,7 +186,6 @@ const codePlugin: ToolPlugin<MountContext> = {
       registry.register('todo-write', () => new TodoWriteTool()),
       registry.register('task', (config) => new TaskTool({
         ...(config.subagent !== undefined ? { spawner: config.subagent } : {}),
-        defaultProfile: config.profile,
       })),
     ];
     return () => {for (const dispose of disposers) {dispose();}};
@@ -198,7 +201,7 @@ const codePlugin: ToolPlugin<MountContext> = {
 const sitesPlugin: ToolPlugin<MountContext> = {
   name: 'sites',
   mount(registry) {
-    return registry.register('bilibili', () => new BilibiliTool());
+    return registry.register('bilibili', (config) => new BilibiliTool({ viaProxy: proxyKnown(config) }));
   },
 };
 

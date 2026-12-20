@@ -6,7 +6,10 @@ import type { TodoItem } from '../implementations/tools/agent/todo-write-tool.js
 import type { TraceCompactRecord, TraceMetaRecord, TraceRecord, TraceRunRecord } from './recorder.js';
 import { COMPACT_EVENT } from './recorder.js';
 import { diag } from '../utils/logger.js';
-import { compactionStart, createSummaryMessage } from '../implementations/session/index.js';
+import { createSummaryMessage } from '../implementations/session/index.js';
+
+/** 缺省 trace 目录（相对项目根）：reader 的缺省参数与 CLI 子命令共用同一名字，避免两处各写 'traces'。 */
+export const DEFAULT_TRACE_DIR = 'traces';
 
 export interface TraceListEntry {
   readonly sessionId: string;
@@ -14,23 +17,17 @@ export interface TraceListEntry {
   readonly filePath: string;
   readonly userMessages: number;
   readonly modifiedAt: string;
-  /** 子代理会话的父 id（非子会话为 undefined）：列表据此标记，并提醒删除不影响父会话。 */
+  /** 子代理会话的父 id：列表据此标记，并提醒删除不影响父会话。 */
   readonly parentSession?: string;
-  /**
-   * 本次读取被跳过而不入历史的行数（仅在 > 0 时出现）。
-   * 它是"续跑后对话变短"的唯一客观线索，不报出来就只能猜。
-   */
+  /** 本次读取被跳过而不入历史的行数（仅在 > 0 时出现）。*/
   readonly droppedLines?: number;
-  /**
-   * 仅 `listTraces(..., { withRecords: true })` 时带着本文件的已解析记录。
-   * 让需要 run 元数据的消费者（面板首屏）复用同一次读与解析，不必再 `readTraceFile` 一遍；
-   * 不是缓存、不是索引——条目只活在这一次调用的返回值里，下个请求照旧全量重读。
-   */
+  /** 让需要元数据的消费者复用同一次读与解析，不当缓存，下个请求全量重读。*/
   readonly records?: readonly TraceRecord[];
 }
 
 export interface ListTracesOptions {
   readonly withRecords?: boolean;
+  readonly includeSub?: boolean;
 }
 
 export interface TraceReadResult {
@@ -41,13 +38,7 @@ export interface TraceReadResult {
   readonly invalid: number;
 }
 
-/**
- * 读 trace 文件并**报告丢弃了多少行**。
- *
- * 坏行照旧跳过（一行坏不该毒掉整份历史），但从此前无处得知：静默丢弃等于
- * "历史局部损坏"永远无人知晓——续跑会莫名其妙地少一段对话，而现场看上去完全正常。
- * 这里把计数交出去，由呈现层（终端体检表、面板）说给用户，reader 自己不写 stdout。
- */
+/** 读 trace 文件并**报告丢弃了多少行**。坏行照旧跳过，把计数交出，由呈现层说给用户。*/
 export async function readTraceRecords(path: string): Promise<TraceReadResult> {
   const raw = await readFile(path, 'utf8');
   const records: TraceRecord[] = [];
@@ -62,12 +53,13 @@ export async function readTraceRecords(path: string): Promise<TraceReadResult> {
   return { records, malformed, invalid };
 }
 
-/** 只要记录、不关心损坏计数的调用方用的简写。 */
+/** 只要记录、不关心损坏计数。 */
 export async function readTraceFile(path: string): Promise<readonly TraceRecord[]> {
   return (await readTraceRecords(path)).records;
 }
 
-export async function listTraces(outputDir = 'traces', options: ListTracesOptions = {}): Promise<readonly TraceListEntry[]> {
+/** 返回所有 trace 的完整信息。默认不含子会话，需要 includeSub=true。 */
+export async function listTraces(outputDir = DEFAULT_TRACE_DIR, options: ListTracesOptions = {}): Promise<readonly TraceListEntry[]> {
   const dir = resolve(outputDir);
   let names: string[];
   try {names = await readdir(dir);}
@@ -79,9 +71,12 @@ export async function listTraces(outputDir = 'traces', options: ListTracesOption
     const filePath = resolve(dir, name);
     try {
       const { records, malformed, invalid } = await readTraceRecords(filePath);
+      const parent = latestParent(records);
+      // 默认子会话不进列表。
+      if (parent !== undefined && options.includeSub !== true) {continue;}
       const dropped = malformed + invalid;
       if (records.length === 0) {
-        // 整份日志都不可用时仍不进列表（无历史可续），但要说出来：否则"会话凭空消失"与"从没见过"同形。
+        // 整份日志都不可用时不进列表，但要说出来：否则"会话凭空消失"与"从没见过"同形。
         if (dropped > 0) {diag('trace', `${name} 的 ${dropped} 行全部解析失败（坏行 ${malformed} · 形状不合 ${invalid}）`);}
         continue;
       }
@@ -90,7 +85,6 @@ export async function listTraces(outputDir = 'traces', options: ListTracesOption
         0,
       );
       const info = await stat(filePath);
-      const parent = latestParent(records);
       entries.push({
         sessionId: name.slice(0, -('.jsonl'.length)),
         // 标题取最后一条 meta（default→auto→manual 的覆盖链），无 meta 回退 sessionId。
@@ -110,28 +104,46 @@ export async function listTraces(outputDir = 'traces', options: ListTracesOption
   return entries;
 }
 
-/** 会话标题：最后一条 meta 事件的 title；没有 meta 返回 undefined。 */
+/** 会话标题：最后一条 kind='title' 的 meta 事件的 title；没有则返回 undefined。 */
 export function latestTitle(records: readonly TraceRecord[]): string | undefined {
   let title: string | undefined;
   for (const record of records) {
-    if (record.type === 'meta') {title = record.title;}
+    if (record.type === 'meta' && record.kind === 'title') {title = record.title;}
   }
   return title;
 }
 
-/** 子代理归属：最后一条带 parent 的 meta（改名追加新 meta 不应丢掉父指针）。 */
+/** 子代理归属：最后一条 kind='title' 且带 parent 的 meta。 */
 export function latestParent(records: readonly TraceRecord[]): string | undefined {
   let parent: string | undefined;
   for (const record of records) {
-    if (record.type === 'meta' && record.parent !== undefined) {parent = record.parent;}
+    if (record.type === 'meta' && record.kind === 'title' && record.parent !== undefined) {parent = record.parent;}
   }
   return parent;
+}
+
+/** 会话状态：最后一条 kind='status' 的 meta 的 status；没有则返回 undefined。 */
+export function latestStatus(records: readonly TraceRecord[]): 'archived' | 'deleted' | 'active' | undefined {
+  let status: 'archived' | 'deleted' | 'active' | undefined;
+  for (const record of records) {
+    if (record.type === 'meta' && record.kind === 'status') {status = record.status;}
+  }
+  return status;
+}
+
+/** 最后一次角色切换：最后一条 kind='profile-change' 的 meta 的 profile；没有则返回 undefined。 */
+export function latestProfileChange(records: readonly TraceRecord[]): string | undefined {
+  let profile: string | undefined;
+  for (const record of records) {
+    if (record.type === 'meta' && record.kind === 'profile-change') {profile = record.profile;}
+  }
+  return profile;
 }
 
 /**
  * 把用户给的三种形态——文件路径、会话 ID、标题——统一解析成会话 ID。
  * 优先级固定，避免歧义：
- *   ① .jsonl 结尾 → 视为路径，取文件名（去后缀）；
+ *   ① .jsonl 结尾 → 视为路径，去后缀；
  *   ② 存在同名 <outputDir>/<x>.jsonl → 视为会话 ID；
  *   ③ 否则按标题匹配，唯一命中才返回（多命中返回歧义标记，由调用方报告）。
  * 返回 null = 未找到；返回 { ambiguous: true } = 标题歧义。
@@ -141,7 +153,7 @@ export type TraceTarget
   | { readonly kind: 'ambiguous'; readonly candidates: readonly string[] }
   | null;
 
-export async function resolveTraceTarget(target: string, outputDir = 'traces'): Promise<TraceTarget> {
+export async function resolveTraceTarget(target: string, outputDir = DEFAULT_TRACE_DIR): Promise<TraceTarget> {
   if (target.endsWith('.jsonl')) {
     const filePath = resolveTracePath(target, outputDir);
     return { kind: 'id', sessionId: basename(filePath, '.jsonl'), filePath };
@@ -171,9 +183,13 @@ export function replayHistory(records: readonly TraceRecord[]): Message[] {
     } else if (record.type === 'context') {
       history.push(record.message);
     } else if (record.type === COMPACT_EVENT) {
-      const recent = history.slice(compactionStart(history, record.keepRecent));
+      // 按锚点消息 id 直接定位保留段；找不到即报错，不重算、不静默兼容。
+      // 先算切片再清空，避免清空后丢掉待保留段；摘要复用落盘 id，因锚点可能指向它。
+      const idx = history.findIndex((m) => m.id === record.startMessageId);
+      if (idx < 0) {throw new Error(`compact 锚点消息不在历史中：${record.startMessageId}`);}
+      const recent = history.slice(idx);
       history.splice(0);
-      history.push(createSummaryMessage(record.summary), ...recent);
+      history.push(createSummaryMessage(record.summary, record.summaryMessageId), ...recent);
     }
     // meta：只是标题声明，不进窗口。
   }
@@ -205,7 +221,7 @@ export function extractAssistantTurns(records: readonly TraceRecord[]): Message[
 }
 
 /** 会话 ID 或文件路径进，trace 文件路径出。 */
-export function resolveTracePath(sessionID: string, outputDir = 'traces'): string {
+export function resolveTracePath(sessionID: string, outputDir = DEFAULT_TRACE_DIR): string {
   if (sessionID.endsWith('.jsonl')) {
     return resolve(sessionID);
   }
@@ -254,8 +270,23 @@ function parseTraceLine(line: string): LineParse {
   const record = raw as Record<string, unknown>;
   const shape = (ok: boolean, out: TraceRecord): LineParse => (ok ? { kind: 'ok', record: out } : { kind: 'invalid' });
   switch (record['type']) {
-    case 'meta':
-      return shape(typeof record['title'] === 'string' && typeof record['sessionId'] === 'string', record as unknown as TraceRecord);
+    case 'meta': {
+      // kind 是必填判别字段：缺失或未知判 invalid，不回填、不兼容旧格式。
+      const kind = record['kind'];
+      if (kind === 'title') {
+        return shape(typeof record['title'] === 'string' && typeof record['sessionId'] === 'string',
+          record as unknown as TraceRecord);
+      }
+      if (kind === 'status') {
+        return shape(typeof record['status'] === 'string' && typeof record['sessionId'] === 'string',
+          record as unknown as TraceRecord);
+      }
+      if (kind === 'profile-change') {
+        return shape(typeof record['profile'] === 'string' && typeof record['sessionId'] === 'string',
+          record as unknown as TraceRecord);
+      }
+      return { kind: 'invalid' };
+    }
     case 'run':
       return shape(Array.isArray(record['messages']) && typeof record['sessionId'] === 'string', record as unknown as TraceRecord);
     case 'context': {
@@ -263,7 +294,7 @@ function parseTraceLine(line: string): LineParse {
       return parsed.success ? { kind: 'ok', record: parsed.data } : { kind: 'invalid' };
     }
     case COMPACT_EVENT:
-      return shape(typeof record['summary'] === 'string' && typeof record['keepRecent'] === 'number', record as unknown as TraceRecord);
+      return shape(typeof record['summary'] === 'string' && typeof record['startMessageId'] === 'string' && typeof record['summaryMessageId'] === 'string', record as unknown as TraceRecord);
     default:
       return { kind: 'invalid' };
   }

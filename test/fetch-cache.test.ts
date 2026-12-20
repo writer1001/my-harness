@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FetchTool } from '../src/implementations/tools/web/fetch-tool.js';
 import { ResponseCache } from '../src/implementations/cache/response-cache.js';
+import { SiteSession } from '../src/implementations/tools/support/site-session.js';
 
 const ctx = { sessionId: 'test' };
 const created: string[] = [];
@@ -21,7 +22,7 @@ describe('FetchTool × 缓存', () => {
   it('同 URL 第二次走缓存，不再发网络请求', async () => {
     let hits = 0;
     const cache = await tempCache();
-    const tool = new FetchTool({
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }),
       robotsDefault: 'ignore', allowPrivate: true, cache,
       fetchImpl: (async () => {
         hits += 1;
@@ -48,7 +49,7 @@ describe('FetchTool × 缓存', () => {
   it('use_cache=false 跳过读取但仍发请求（拿最新内容）', async () => {
     let hits = 0;
     const cache = await tempCache();
-    const tool = new FetchTool({
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }),
       robotsDefault: 'ignore', allowPrivate: true, cache,
       fetchImpl: (async () => {
         hits += 1;
@@ -64,7 +65,7 @@ describe('FetchTool × 缓存', () => {
   it('缓存键含查询串与请求头：不同写法不串数据', async () => {
     let hits = 0;
     const cache = await tempCache();
-    const tool = new FetchTool({
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }),
       robotsDefault: 'ignore', allowPrivate: true, cache,
       fetchImpl: (async () => {
         hits += 1;
@@ -81,7 +82,7 @@ describe('FetchTool × 缓存', () => {
   it('非 2xx 不写缓存；失败后可重试', async () => {
     let fail = true;
     const cache = await tempCache();
-    const tool = new FetchTool({
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }),
       robotsDefault: 'ignore', allowPrivate: true, cache,
       fetchImpl: (async () => fail
         ? new Response('nope', { status: 500 })
@@ -98,7 +99,7 @@ describe('FetchTool × 缓存', () => {
     let hits = 0;
     const cache = await tempCache();
     const body = 'A'.repeat(1000) + 'MARKER' + 'B'.repeat(1000);
-    const tool = new FetchTool({
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }),
       robotsDefault: 'ignore', allowPrivate: true, cache,
       fetchImpl: (async () => {
         hits += 1;
@@ -120,7 +121,7 @@ describe('FetchTool × 缓存', () => {
   });
 
   it('未注入缓存时行为不变（不报错、不缓存）', async () => {
-    const tool = new FetchTool({
+    const tool = new FetchTool({ viaProxy: false, maxCalls: 6, session: new SiteSession({ enabled: true }),
       robotsDefault: 'ignore', allowPrivate: true,
       fetchImpl: (async () => new Response('<html><body><p>y</p></body></html>', { status: 200, headers: { 'content-type': 'text/html' } })) as typeof fetch,
     });

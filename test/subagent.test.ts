@@ -10,7 +10,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { TaskTool, type SubagentOutcome, type SubagentRequest, type SubagentSpawner } from '../src/implementations/tools/agent/task-tool.js';
+import { TaskTool, assertSubagentToolsAllowed, type SubagentOutcome, type SubagentRequest, type SubagentSpawner } from '../src/implementations/tools/agent/task-tool.js';
 import { buildRuntime, runAndRecord } from '../src/app/runtime.js';
 import type { ResolvedConfig } from '../src/config/loader.js';
 import { ScriptedLLMProvider, buildAssistantMessage, buildToolCall } from '../src/implementations/llm/index.js';
@@ -87,7 +87,7 @@ describe('TaskTool（委托与回报形状）', () => {
 
   it('成功委托：结论正文 + 统计行回喂，模型自报的预算透传下去', async () => {
     const { spawner, calls } = fakeSpawner({ sessionId: 'child-abc' });
-    const tool = new TaskTool({ spawner, defaultProfile: 'spider' });
+    const tool = new TaskTool({ spawner });
     const r = await tool.execute({ prompt: '调研 X 站的公开内容并汇总三条要点', max_turns: 6, budget_ms: 30_000 }, ctx);
     expect(r.ok).toBe(true);
     if (r.ok) {
@@ -161,6 +161,18 @@ describe('TaskTool（委托与回报形状）', () => {
   });
 });
 
+describe('子角色权限边界（委托不得提权）', () => {
+  it('子集通过：同名与少一项都合法', () => {
+    expect(() => assertSubagentToolsAllowed(['task', 'file-read'], ['task', 'file-read', 'shell'])).not.toThrow();
+    expect(() => assertSubagentToolsAllowed([], ['task'])).not.toThrow();
+  });
+
+  it('越界拒绝：报出多出的工具名，不静默降级', () => {
+    expect(() => assertSubagentToolsAllowed(['task', 'shell'], ['task', 'file-read']))
+      .toThrow(/shell.*委托不能提权/);
+  });
+});
+
 // —— 集成：真装配的递归子运行时 ——
 
 async function configFixture(): Promise<{ config: ResolvedConfig; traceDir: string; presetDir: string }> {
@@ -182,6 +194,7 @@ async function configFixture(): Promise<{ config: ResolvedConfig; traceDir: stri
     profile: 'boss', searchKeys: { tavily: 'k' }, searchOrder: ['serper', 'tavily', 'duckduckgo'], traceDir,
     crawlRobots: 'ignore', crawlSession: true, traceAutoTitle: false, pluginDirs: [],
     memoryDir: 'memory', memoryIndexMaxChars: 3000,
+    agentsMdEnabled: true, agentsMdMaxChars: 4000,
     webFetchQuota: 0, webSearchQuota: 0,
     bench: { platformLimitMs: 600_000, toolResultReserveMs: 12_000, profile: 'bench', budgetMs: 500_000, toolCapMs: 120_000, maxWebFetchCalls: 6, maxWebSearchCalls: 12, providerIndex: 0, finalizeReserveMs: 30_000, persist: false, persistDir: 'bench-runs' },
     cache: { enabled: true, ttlMs: 60_000, maxEntries: 10, maxBytes: 100_000, dir: join(root, '.cache') },
@@ -303,5 +316,29 @@ describe('子代理装配（buildRuntime 递归）', () => {
     const childRaw = await readFile(join(traceDir, await onlyChildFile(traceDir, parent.session.id)), 'utf8');
     expect(childRaw).toContain('"type":"run"');
     expect(childRaw).toContain('子还在干活');
+  }, 30_000);
+
+  it('profile 提权被拒：子角色多出 shell 时无子会话落盘，父轮收到工具错误', async () => {
+    const { config, traceDir, presetDir } = await configFixture();
+    // 父角色 boss 只有 task/todo-write/file-read；elevated 多出 shell。
+    await writeFile(join(presetDir, 'elevated.json'), JSON.stringify({
+      systemPrompt: '权限更高的角色。',
+      tools: ['task', 'todo-write', 'file-read', 'shell'],
+      toolFreshTurns: 1,
+    }), 'utf8');
+    const llm = new ScriptedLLMProvider('t', [
+      buildAssistantMessage('', [buildToolCall('task', { prompt: '委托一件需要提权的事', profile: 'elevated' }, 'call-escalate')]),
+      buildAssistantMessage('既然子任务被拒，我自己如实回答。'),
+    ]);
+    const parent = await buildRuntime(config, { presetDir, llm });
+    expect(parent.info.tools).not.toContain('shell');
+
+    const result = await parent.agent.run('派个活');
+    expect(result.finishReason).toBe('stop');
+    const text = parent.session.getHistory().map(flatten).join('\n');
+    expect(text).toContain('shell');
+    expect(text).toContain('委托不能提权');
+    // 子运行时被拒在跑之前：没有子会话 trace 产生。
+    expect((await readdir(traceDir)).filter((n) => n.endsWith('.jsonl'))).toEqual([]);
   }, 30_000);
 });

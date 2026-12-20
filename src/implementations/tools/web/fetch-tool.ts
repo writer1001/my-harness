@@ -20,7 +20,7 @@ import { truncateText } from '../../../utils/truncate.js';
 import { parseToolArgs } from '../support/tool-args.js';
 import { CallBudget } from '../support/call-budget.js';
 import { proxyHint } from '../../../utils/net-error.js';
-import { FetchPolicyError, deadlineSignal, safeFetch } from '../support/safe-fetch.js';
+import { FetchPolicyError, deadlineSignal, safeFetch, type SafeFetchOptions } from '../support/safe-fetch.js';
 import { SiteSession } from '../support/site-session.js';
 import { MAX_ERROR_DETAIL, MAX_TEXT_BODY, discardBody, readCappedText } from '../support/safe-body.js';
 import { AGENT_UA, DEFAULT_ROBOTS_FETCH_MS, RobotsCache } from '../support/robots.js';
@@ -67,10 +67,10 @@ export interface FetchToolOptions {
   readonly fetchImpl?: typeof fetch; // 测试可注入 mock
   readonly maxRetries?: number;      // 最大重试次数，默认 1
   readonly retryDelayMs?: number;    // 初始退避间隔，默认 1000
-  readonly robotsDefault?: RobotsPolicyMode; // 礼貌策略（装配层由 config crawl.robots 注入），默认 respect
+  readonly robotsDefault: RobotsPolicyMode; // 礼貌策略（装配层由 config crawl.robots 注入）
   readonly allowPrivate?: boolean;   // 仅供测试本地服务器；对外装配不开放
-  readonly viaProxy?: boolean;       // 已知走代理：SSRF 只按字面量判，不被污染的 DNS 误杀（见 private-ip）
-  readonly session?: SiteSession;    // 站点浏览态（cookie jar / Referer 链 / 访客预热）；缺省自建且启用
+  readonly viaProxy: boolean;        // 装配层注入：已知走代理，SSRF 只按字面量判，不被污染的 DNS 误杀（见 private-ip）
+  readonly session: SiteSession;     // 站点浏览态（cookie jar / Referer 链 / 访客预热）；装配层按 crawl.session 注入
   readonly cache?: ResponseCache;    // 文本响应磁盘缓存（装配层注入；未开启则不传）
   readonly maxBodyBytes?: number;    // 响应体体积闸门，默认 MAX_TEXT_BODY；测试用小值验证拒读路径
   /**
@@ -79,15 +79,19 @@ export interface FetchToolOptions {
    */
   readonly router?: SearchRouter;
   /**
-   * 单题内的真实抓取次数上限（缺省 6；0=不限）。
+   * 真实抓取次数上限（0=不限）；由装配层按运行作用域注入（bench 题内配额，日常为 0）。
    * 只计真正发起网络请求的抓取；本地缓存命中不烧额度，不计数。
    * 探查型调用（预热、robots.txt）也不计——它们不是模型为满足题目而做的决策。
    */
-  readonly maxCalls?: number;
+  readonly maxCalls: number;
 }
 
-/** 单题真实抓取的默认配额：足以交叉核对 3~4 个来源，又不至于把 180 s 预算耗在反复翻同一批页上。 */
-const DEFAULT_MAX_CALLS = 6;
+/** 单次 HTTP 请求的缺省超时（毫秒）：重试链里的一跳。 */
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+/** 缺省重试次数：429/503 这类瞬态失败退避一次。 */
+const DEFAULT_MAX_RETRIES = 1;
+/** 缺省初始退避间隔（毫秒）：随尝试次数线性增长。 */
+const DEFAULT_RETRY_DELAY_MS = 1_000;
 
 /** 站点 Crawl-delay 的等待上限：等不起就如实拒绝——睡穿挂钟顶会让自声明说谎，跳过等待是偷越礼貌。 */
 const MAX_CRAWL_DELAY_WAIT_MS = 20_000;
@@ -163,8 +167,7 @@ export function binaryNotice(kind: string, byteSize: number | undefined): string
       + '需要正文：先用 file-download 下载到本地，再用 document-read 读取；只需要某个事实：改找载有该事实的网页或检索摘要。';
   }
   if (kind.startsWith('image/')) {
-    return `该响应是图片二进制（${kind}${size}）。web-fetch 只返回文本，读不了图；当前模型也没有视觉输入。`
-      + '需要图中信息：文字类图片可借 OCR 服务识别，或改用已载有该信息的网页文本来源。';
+    return `该响应是图片二进制（${kind}${size}）。先用 file-download 下载到本地，再用 image-view 让模型直接看图；不支持视觉的后端请用已载有该信息的网页文本来源。`;
   }
   return `该响应是二进制内容（${kind}${size}），不是可读文本；不要重试或猜测其内容，请改用文本来源。`;
 }
@@ -181,12 +184,11 @@ export class FetchTool implements Tool {
 
   readonly timeoutMs: number;          // 单次 execute 挂钟截止（Tool 契约）：覆盖重试链总长
   readonly requestTimeoutMs: number;   // 单 HTTP 请求超时（装配项 timeoutMs）：重试链里的一跳
-  private readonly doFetch: typeof fetch;
   private readonly maxRetries: number;
   private readonly retryDelayMs: number;
   private readonly robotsDefault: RobotsPolicyMode;
-  private readonly allowPrivate: boolean;
-  private readonly viaProxy: boolean;
+  /** 每次 safeFetch 的共用参数（网络实现、私址/代理口径、站点浏览态）：成组传向同一目标，只持这一份。 */
+  private readonly fetchOptions: SafeFetchOptions;
   private readonly session: SiteSession;
   private readonly robots: RobotsCache;
   private readonly cache: ResponseCache | undefined;
@@ -198,11 +200,13 @@ export class FetchTool implements Tool {
   /** url → 连续失败登记（熔断依据；实例常驻登记簿，跨调用生效，同 nextAllowedAt 一档）。 */
   private readonly recentFailures = new Map<string, { count: number; lastError: string; at: number }>();
 
-  constructor(options: FetchToolOptions = {}) {
-    this.requestTimeoutMs = options.timeoutMs ?? 30_000;
-    this.doFetch = options.fetchImpl ?? fetch;
-    this.maxRetries = options.maxRetries ?? 1;
-    this.retryDelayMs = options.retryDelayMs ?? 1_000;
+  constructor(options: FetchToolOptions) {
+    this.requestTimeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    const doFetch = options.fetchImpl ?? fetch;
+    const allowPrivate = options.allowPrivate ?? false;
+    this.fetchOptions = { fetchImpl: doFetch, allowPrivate, viaProxy: options.viaProxy, session: options.session };
+    this.maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+    this.retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
     // 整链截止必须覆盖**实际最坏链**，否则编排层的 race 会在链子中途把工具误杀。
     // 请求跳数 = maxRetries + 3：预热那一跳不占重试额度；且触发预热的初请本身也可能是
     // 慢站答到接近超时才回墙（快慢无法预知，按满时长计）；预热后原请求仍要把 maxRetries 跑完。
@@ -210,16 +214,14 @@ export class FetchTool implements Tool {
     this.timeoutMs = this.requestTimeoutMs * (this.maxRetries + 3)
       + this.retryDelayMs * (this.maxRetries * (this.maxRetries + 1) / 2)
       + DEFAULT_ROBOTS_FETCH_MS + MAX_CRAWL_DELAY_WAIT_MS * (1 + this.maxRetries) + CHAIN_MARGIN_MS;
-    this.robotsDefault = options.robotsDefault ?? 'respect';
-    this.allowPrivate = options.allowPrivate ?? false;
-    this.viaProxy = options.viaProxy ?? false;
-    this.session = options.session ?? new SiteSession();
-    this.robots = new RobotsCache({ fetchImpl: this.doFetch, allowPrivate: this.allowPrivate, viaProxy: this.viaProxy });
+    this.robotsDefault = options.robotsDefault;
+    this.session = options.session;
+    this.robots = new RobotsCache({ fetchImpl: doFetch, allowPrivate, viaProxy: options.viaProxy });
     this.cache = options.cache;
     this.maxBodyBytes = options.maxBodyBytes ?? MAX_TEXT_BODY;
     this.router = options.router;
     this.budget = new CallBudget({
-      limit: options.maxCalls ?? DEFAULT_MAX_CALLS,
+      limit: options.maxCalls,
       action: '网页抓取',
       advice: '基于已取得的证据作答，或改走检索找另一个来源',
     });
@@ -303,9 +305,7 @@ export class FetchTool implements Tool {
           method,
           headers: { 'User-Agent': AGENT_UA, ...headers, ...conditional },
           signal,
-        }, {
-          fetchImpl: this.doFetch, allowPrivate: this.allowPrivate, viaProxy: this.viaProxy, session: this.session,
-        });
+        }, this.fetchOptions);
 
         // 访客墙（432/401/403/跳登录）：先取入口页建立游客态再重试。markWarmed 确保每个主机只预热一次。
         if (method === 'GET' && !response.ok
@@ -469,9 +469,7 @@ export class FetchTool implements Tool {
         method: 'GET',
         headers: { 'User-Agent': AGENT_UA, Accept: 'text/html' },
         signal: deadlineSignal(this.requestTimeoutMs, signal),
-      }, {
-        fetchImpl: this.doFetch, allowPrivate: this.allowPrivate, viaProxy: this.viaProxy, session: this.session,
-      });
+      }, this.fetchOptions);
       await discardBody(response);   // 要的是 jar 里的 cookie，不是正文；丢弃走唯一出口
     } catch {/* 预热失败不阻断：重试原请求后会走正常错误分支 */}
   }
