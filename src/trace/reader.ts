@@ -3,7 +3,7 @@ import { basename, resolve } from 'node:path';
 import { z } from 'zod';
 import type { Message } from '../types/index.js';
 import type { TodoItem } from '../implementations/tools/agent/todo-write-tool.js';
-import type { TraceCompactRecord, TraceMetaRecord, TraceRecord, TraceRunRecord } from './recorder.js';
+import type { TraceRecord } from './recorder.js';
 import { COMPACT_EVENT } from './recorder.js';
 import { diag } from '../utils/logger.js';
 import { createSummaryMessage } from '../implementations/session/index.js';
@@ -240,7 +240,7 @@ export async function readTodos(outputDir: string, sessionId: string): Promise<r
 
 /**
  * 单行 → 解析结果：`ok` 带记录，`malformed` 指 JSON 都读不出来，`invalid` 指能读但不是合法记录。
- * 后两者都跳过——宁缺勿错，坏行不该污染整份历史（旧版本回填逻辑已移除，不向后兼容）。
+ * 后两者都跳过——宁缺勿错，坏行不该污染整份历史；格式即契约，不回填不兼容。
  * 区分两类是为了让体检表说清"写坏了"与"版本不兼容"：处置手段完全不同。
  */
 type LineParse

@@ -60,7 +60,9 @@ src/observability/              offline context review: metrics over trace recor
 src/main.ts                     thin entry: parse, load config, dispatch
 plugins/                        external plugins (opt-in via `pluginDirs`); each subdirectory is one
                                 plugin, and it may import only from `src/plugin/sdk.js`
-test/                           vitest files, committed, covered by typecheck:all
+test/                           vitest files, committed, covered by typecheck:all; grouped by
+                                topic into subdirectories (core/ llm/ tools/ config/ trace/
+                                governance/ panel/ bench/ regression/ misc/), imports use ../../src/
 ```
 
 `tools/index.ts` exports tool classes and their argument types. Cross-cutting guards are reached
@@ -134,7 +136,7 @@ could bypass it.
 - Switch a closed union on its discriminant and end with a default or an assertion.
 - Files end with exactly one trailing newline.
 - Layering direction, the single output gate, the resolved-path whitelist and the sanitising rule
-  are asserted by `test/architecture.test.ts`. Relax a rule there only together with this file.
+  are asserted by `test/misc/architecture.test.ts`. Relax a rule there only together with this file.
 
 ## Code organization
 
@@ -218,8 +220,8 @@ may still default in the component, as named constants at the top of the file.
 - A fetched response is either consumed or discarded, never abandoned. The body is a connection held
   out of the pool, so an unread, uncancelled response leaks a socket per skipped page — invisible on
   one fetch, fatal across a crawl. `discardBody` is the single discard point and the failure branches
-  of every fetching tool must reach it; `test/response-body.test.ts` asserts the behaviour and
-  `test/architecture.test.ts` guards the shape (no ad-hoc `.body?.cancel()`, and any module that calls
+  of every fetching tool must reach it; `test/tools/response-body.test.ts` asserts the behaviour and
+  `test/misc/architecture.test.ts` guards the shape (no ad-hoc `.body?.cancel()`, and any module that calls
   `safeFetch` also imports a way to finish the body).
 - A tool whose work is synchronous CPU (binary document parsing, large scans) must cap its input at
   the entry point, because no deadline or abort can interrupt it once it starts — the event loop is

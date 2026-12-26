@@ -1,8 +1,10 @@
 import http from 'node:http';
+import { readFileSync } from 'node:fs';
 import { connect, isIP } from 'node:net';
 import { checkServerIdentity, connect as connectTls } from 'node:tls';
 import { aborted } from '../utils/abort.js';
 import { diag } from '../utils/logger.js';
+import { createProxyFetch, isTlsFailure } from '../implementations/llm/index.js';
 
 const PROXY_KEYS = ['https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY'] as const;
 const PROBE_MS = 2_000;
@@ -36,9 +38,31 @@ export type BenchEgress = 'proxy' | 'direct' | 'none' | 'blocked';
 export type BenchEgressSource = 'env' | 'config' | 'none';
 
 export interface BenchEgressChoice {
+  /** 工具与全局 fetch 的出口代理；省略表示工具直连。 */
   readonly proxy?: string;
   readonly egress: BenchEgress;
   readonly source: BenchEgressSource;
+  /** 模型专用出口代理：Runner 注入代理时与工具出口分开，保证模型核验通路不被工具流量干扰。 */
+  readonly llmProxy?: string;
+  /** Runner 临时 CA 证书包 PEM：供模型专用代理 fetch 信任代理签发的证书。 */
+  readonly llmCa?: string;
+  /** Runner 注入的原始代理环境：模型专用代理 TLS 校验失败时退回该路径重试。 */
+  readonly llmFallbackEnv?: Readonly<Record<string, string>>;
+}
+
+/** 模型专用 fetch 的兜底选项：专用代理 TLS 失败时改用默认 CA，再退回 Runner 环境代理。 */
+export interface ResilientModelFetchOptions {
+  readonly proxy: string;
+  readonly ca?: string;
+  readonly fallbackEnv?: Readonly<Record<string, string>>;
+  /** 退回 Runner 环境代理后恢复工具出口的回调。 */
+  readonly restore?: () => void;
+  /** 测试注入：替换专用代理路径的 fetch。 */
+  readonly primaryFetch?: typeof fetch;
+  /** 测试注入：替换默认 CA 重试路径的 fetch。 */
+  readonly defaultCaFetch?: typeof fetch;
+  /** 测试注入：替换 Runner 环境代理路径的 fetch。 */
+  readonly fallbackFetch?: typeof fetch;
 }
 
 /** 只看"会选中哪台代理、来自哪"的结果，无副作用。 */
@@ -75,6 +99,72 @@ export function selectProxySource(configured: string | undefined): ProxySourceCh
   };
 }
 
+/** 把全局 fetch 出口安装为工具代理（undefined 表示直连）。 */
+export function installToolProxy(proxy: string | undefined): void {
+  const install = http.setGlobalProxyFromEnv;
+  if (install === undefined) {return;}
+  if (proxy !== undefined) {
+    for (const key of PROXY_KEYS) {process.env[key] = proxy;}
+    process.env.NO_PROXY = 'localhost,127.0.0.1,::1';
+    process.env.no_proxy = process.env.NO_PROXY;
+    process.env.NODE_USE_ENV_PROXY = '1';
+    install(process.env);
+    return;
+  }
+  const unused = 'http://127.0.0.1:9';
+  install({ HTTP_PROXY: unused, HTTPS_PROXY: unused, NO_PROXY: '*' });
+  for (const key of PROXY_KEYS) {delete process.env[key];}
+  delete process.env.NODE_USE_ENV_PROXY;
+}
+
+/** 读取 Runner 注入的临时 CA 证书包 PEM；路径缺失或不可读时省略，交由系统默认根证书处理。 */
+function readCaBundle(): string | undefined {
+  const file = process.env.NODE_EXTRA_CA_CERTS ?? process.env.SSL_CERT_FILE;
+  if (file === undefined || file.trim() === '') {return undefined;}
+  try {return readFileSync(file, 'utf8');} catch {return undefined;}
+}
+
+/** 取错误链上最具体的 TLS 原因文案，用于诊断；不含凭据。 */
+function tlsReason(error: unknown): string {
+  let current: unknown = error;
+  let reason = 'TLS 校验失败';
+  for (let depth = 0; depth < 5 && current !== undefined && current !== null; depth += 1) {
+    const detail = current as { readonly code?: unknown; readonly message?: unknown; readonly cause?: unknown };
+    if (typeof detail.code === 'string' && detail.code !== '') {reason = detail.code;}
+    else if (typeof detail.message === 'string' && detail.message !== '') {reason = detail.message.slice(0, 120);}
+    current = detail.cause;
+  }
+  return reason;
+}
+
+/**
+ * 模型专用 fetch 的兜底包装：所有路径都只经显式指向 Runner 代理的 ProxyAgent。
+ * 证书信任校验失败时，在显式 CA 与默认 CA 两个专用代理之间退避重试；传输层断连由外层
+ * 常规重试处理。绝不退回全局 fetch，以免因 NODE_USE_ENV_PROXY 或 NO_PROXY 把请求送往
+ * 工具代理或直连——平台只认 Runner 临时代理，一次直连就可能判整题链路失败。
+ */
+export function createResilientModelFetch(options: ResilientModelFetchOptions): typeof fetch {
+  const primary = options.primaryFetch ?? createProxyFetch({
+    proxy: options.proxy, ...(options.ca !== undefined ? { ca: options.ca } : {}),
+  });
+  const defaultCa = options.defaultCaFetch ?? createProxyFetch({ proxy: options.proxy });
+  return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    let lastTlsError: unknown;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const fetcher = attempt === 0 ? primary : defaultCa;
+      try {
+        return await fetcher(input, init);
+      } catch (error: unknown) {
+        if (!isTlsFailure(error)) {throw error;}
+        lastTlsError = error;
+        diag('bench', `模型专用代理证书校验失败，经同一 Runner 代理换 CA 重试（第 ${attempt + 1} 次，${tlsReason(error)}）`);
+        await new Promise((resolve) => {setTimeout(resolve, 300 * (attempt + 1));});
+      }
+    }
+    throw lastTlsError;
+  };
+}
+
 /** 检查当前 Node 能否装配运行时代理。 */
 export function runtimeProxySupported(): boolean {
   return typeof http.setGlobalProxyFromEnv === 'function';
@@ -106,9 +196,10 @@ export function proxyLabel(raw: string): string {
  * 本机配置的代理在评测机上通常不存在，故环境代理优先；评测机上只有本机配置代理时才按其策略降级。
  *
  * 因而两种来源的待遇不同：
- * - **env**：继承即不改动——不预检、不绕开、不重写 NO_PROXY（平台自己设过）、不删任何键。
- *   探活没有决策价值（绕开代理本身就是违约），只会消耗本就有限的题预算；
- *   代理真坏了，模型调用会当场失败，那才是准确的事实。
+ * - **env**：Runner 注入的代理专供模型调用——平台核验的是模型流量。工具抓取与浏览器走本机配置的
+ *   代理（`configured`，未配置则直连），不共用 Runner 代理：核验代理只保证模型端点可达，把网页
+ *   抓取也压上去会让工具拿到 502 或超时。模型侧经返回的 `llmProxy` 显式走 Runner 代理，因此同样
+ *   不预检、不绕开平台核验。全局 dispatcher 安装为工具代理，供所有用默认 fetch 的工具使用。
  * - **config**（只有我本机会走到）：仍按 policy 分流，预检失败可降级直连——
  *   代价是我自己的出口 IP 暴露，不涉及平台核验。bypass 名单也只放自有端点，
  *   **平台主机永不列入**（那等于亲手把该走代理的调用改成直连）。
@@ -123,10 +214,23 @@ export async function selectBenchProxy(
 
   if (source === 'env') {
     if (install === undefined) {throw new ProxyUnavailableError('当前 Node 不支持运行时代理配置，请升级 Node（平台的预检要求模型调用经过它的代理）');}
-    install(process.env);   // 原样继承环境里的 HTTP_PROXY/HTTPS_PROXY/NO_PROXY 与临时 CA 配置
-    process.env.NODE_USE_ENV_PROXY = '1';
-    diag('bench', `出口=继承 Runner 注入的代理 ${proxyLabel(selected)}（不预检、不绕开；模型调用将经该代理，这是平台能核验的唯一通路）`);
-    return { proxy: selected, egress: 'proxy', source };
+    const toolProxy = configured;
+    const fallbackEnv: Record<string, string> = {
+      HTTP_PROXY: selected, HTTPS_PROXY: selected, http_proxy: selected, https_proxy: selected,
+      ...(process.env.NO_PROXY !== undefined ? { NO_PROXY: process.env.NO_PROXY } : {}),
+      ...(process.env.no_proxy !== undefined ? { no_proxy: process.env.no_proxy } : {}),
+      ...(process.env.NODE_EXTRA_CA_CERTS !== undefined ? { NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS } : {}),
+      ...(process.env.SSL_CERT_FILE !== undefined ? { SSL_CERT_FILE: process.env.SSL_CERT_FILE } : {}),
+    };
+    installToolProxy(toolProxy);
+    const llmCa = readCaBundle();
+    diag('bench', `出口分离：模型经 Runner 注入代理 ${proxyLabel(selected)}（平台核验通路，不预检不绕开），`
+      + `工具与浏览器经${toolProxy !== undefined ? `本地配置代理 ${proxyLabel(toolProxy)}` : '直连'}`);
+    return {
+      ...(toolProxy !== undefined ? { proxy: toolProxy } : {}),
+      egress: toolProxy !== undefined ? 'proxy' : 'direct', source,
+      llmProxy: selected, ...(llmCa !== undefined ? { llmCa } : {}), llmFallbackEnv: fallbackEnv,
+    };
   }
 
   // API 缺失本身也是一种"预检不可用"：放进 try 才有机会走 policy='direct' 的兜底。

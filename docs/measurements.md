@@ -187,7 +187,7 @@ B站首页与用户空间 200 并下发设备指纹类 cookie；知乎问题页 
 
 ## bench 整机自测（mock 网关，零真实凭据）
 
-来源：`test/bench-e2e.test.ts`（真起 `./dsh` 子进程 + node:http 扮演的平台网关，
+来源：`test/bench/bench-e2e.test.ts`（真起 `./dsh` 子进程 + node:http 扮演的平台网关，
 内网 127.0.0.1，每题临时目录）。验证的是契约形状而非采集能力：
 
 | 量 | 实测 |

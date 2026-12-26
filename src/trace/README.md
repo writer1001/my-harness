@@ -23,7 +23,7 @@
 重放时据此定位保留段并复用摘要身份，逐字段重建当时的窗口，锚点指向前一条摘要时同样可靠。
 它的判别值由本模块
 `recorder.ts` 导出为 `COMPACT_EVENT`，重放、体检表、面板时间线都用它，不再各写一遍字面量；取值与
-会话层那条摘要标记（`kind: summary`）并置声明在契约层，同形性由 `test/replay-history.test.ts` 钉住。
+会话层那条摘要标记（`kind: summary`）并置声明在契约层，同形性由 `test/core/replay-history.test.ts` 钉住。
 
 **一次上下文注入。** `context` 保存用户补充的文本和来源，写成功后才并入窗口，不调用模型。
 

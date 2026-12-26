@@ -10,7 +10,7 @@
  *
  * 本文件只负责呈现与闸门：哪些东西算超期/残留/未入账，判定住在 governance/audit.ts，
  * 删除动作住在 governance/apply.ts——面板治理页用的是同一份。删除范围规则写两遍迟早
- * 漂移（历史上真漂移过一次，代价是误删在用会话的清单），所以这里不保留第二份实现。
+ * 漂移会让清理范围与呈现口径分叉、误删在用会话的清单，所以这里不保留第二份实现。
  */
 import { resolve } from 'node:path';
 import { auditArtifacts, auditTraces, DEFAULT_KEEP_DAYS } from '../governance/audit.js';

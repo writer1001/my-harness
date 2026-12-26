@@ -22,10 +22,9 @@ import { z } from 'zod';
 import type { JSONSchema, RobotsPolicyMode, Tool, ToolContext, ToolResult } from '../../../types/index.js';
 import { isPrivateTarget } from '../support/private-ip.js';
 import {
-  BLOCKED_FOR_SHOT, BLOCKED_FOR_TEXT, browserContextOptions, browserLaunchOptions, decideRoute, proxyHasCredentials,
+  BLOCKED_FOR_SHOT, BLOCKED_FOR_TEXT, applyStealthPatches, browserContextOptions, browserLaunchOptions, decideRoute, proxyHasCredentials,
 } from '../support/browser-launch.js';
 import { diag } from '../../../utils/logger.js';
-import { DESKTOP_CHROME_UA } from '../../fetcher/fetcher.js';
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { parseNetscapeCookies } from '../../../utils/cookies.js';
 import { projectRoot } from '../../../utils/project-root.js';
@@ -33,8 +32,8 @@ import { extractReadableText } from './fetch-tool.js';
 import { resolveWithin, safeRelativeFilename, withinRoot } from '../support/path-safety.js';
 import { parseToolArgs } from '../support/tool-args.js';
 import { truncateText } from '../../../utils/truncate.js';
-import { AGENT_UA, RobotsCache } from '../support/robots.js';
-import { planOutputPath, sanitizeJob } from '../support/output-layout.js';
+import { RobotsCache } from '../support/robots.js';
+import { isInsideOutputRoot, OUTPUT_ROOT, planOutputPath, sanitizeJob } from '../support/output-layout.js';
 import { appendManifest } from '../support/manifest.js';
 
 export const renderParameters = z.object({
@@ -156,6 +155,10 @@ export class RenderTool implements Tool {
       const rel = filename ?? planOutputPath({
         filename: defaultShotName(url), contentType: 'image/png', ...(job !== undefined ? { job } : {}),
       });
+      // 显式路径不得绕开布局：截图同样只进 output/。
+      if (filename !== undefined && !isInsideOutputRoot(rel)) {
+        return { ok: false, error: `Invalid arguments: filename 必须落在 ${OUTPUT_ROOT}/ 下（如 output/shots/x.png）；省略 filename 会按类型自动归位` };
+      }
       const loc = withinRoot(this.root, rel);
       if (!loc.ok) {return loc;}
       shotPath = loc.target;
@@ -179,6 +182,8 @@ export class RenderTool implements Tool {
       browser = await chromium.launch(browserLaunchOptions(this.proxy));
       const browserCtx = await browser.newContext(browserContextOptions());
       browserCtx.setDefaultTimeout(timeout_ms);
+      // 反自动化指纹补丁：在页面脚本前生效，降低被站点判定为无头爬虫而降级的概率。
+      await applyStealthPatches(browserCtx);
 
       if (cookieText !== undefined) {
         const parsedCookies = parseNetscapeCookies(cookieText);
@@ -212,10 +217,24 @@ export class RenderTool implements Tool {
       await page.waitForLoadState('networkidle', { timeout: Math.min(8_000, remaining()) }).catch(() => {});
 
       let selectorNote = '';
+      let selectorContent: string | undefined;  // html 模式：从命中的目标元素起的内容片段（见下）
       if (wait_selector !== undefined) {
         const found = await page.waitForSelector(wait_selector, { timeout: remaining() }).catch(() => null);
         if (found === null) {
           selectorNote = `\n（等待选择器 "${wait_selector}" 超时，以下为当前已渲染内容）`;
+        } else {
+          // 命中后，取该元素及其后续兄弟的 outerHTML：SPA 的页面外壳（masthead/侧边栏）
+          // 常占数万字符，正文从 head/body 起点截断仍会被挤出窗口；而从模型指定的内容锚点
+          // 起展示，才能让"我等这个元素出现"的目的——看它附近的内容——真正达成。
+          selectorContent = await found.evaluate((el) => {
+            let out = '';
+            let node: Element | null = el as Element;
+            while (node !== null) {
+              out += node.outerHTML;
+              node = node.nextElementSibling as Element | null;
+            }
+            return out;
+          }).catch(() => undefined);
         }
       }
       if (extra_wait_ms > 0) {await page.waitForTimeout(extra_wait_ms);}
@@ -238,6 +257,12 @@ export class RenderTool implements Tool {
       const status = response?.status() ?? '?';
       const finalUrl = page.url();
       const header = `[web-render/${mode}] HTTP ${status} · ${finalUrl}`;
+      // 渲染被拒（403/429/5xx）多半是站点拒绝无头浏览器，而非页面不存在：
+      // 无头浏览器带的不全是真实浏览器指纹，很多站直接回 403。此时改用轻量 HTTP 通道
+      // （web-fetch）或本地爬取（site-crawl）往往能拿到内容，别让模型在同一个墙前反复开浏览器。
+      const statusNote = /^[45]\d\d$/.test(String(status))
+        ? '\n（该站拒绝无头浏览器访问；请改用 web-fetch 或 site-crawl 取同一页，它们走轻量 HTTP 通道）'
+        : '';
 
       if (mode === 'screenshot' && shotPath !== undefined) {
         await mkdir(dirname(shotPath), { recursive: true });
@@ -260,7 +285,20 @@ export class RenderTool implements Tool {
         ? '\n（可读性正文很短：列表可能由脚本生成而被洗掉，请改用 mode=html 看 DOM，或 mode=screenshot 截图后用 image-view 看图）'
         : '';
       const truncated = truncateText(body, max_chars);
-      return { ok: true, data: `${header}${selectorNote}${shortText}\n---\n${truncated}` };
+      // html 模式超长时，截断窗口优先对准"模型关心的内容"而非页面外壳：
+      // 1) wait_selector 命中时，从该目标元素起展示（selectorContent）；
+      // 2) 否则从 <body> 起展示（truncateHtmlFromBody）——<head> 内联脚本常占数万字符；
+      // 两者都定位不到才回落从头截断。图片清单从完整 html 抽，不受本段截断影响。
+      const htmlTruncated = mode === 'html' && body.length > max_chars
+        ? (selectorContent !== undefined
+          ? { text: truncateText(selectorContent, max_chars), headChars: html.length - selectorContent.length, fromSelector: true }
+          : truncateHtmlFromBody(body, max_chars))
+        : undefined;
+      const effective = htmlTruncated?.text ?? truncated;
+      const headNote = htmlTruncated === undefined ? ''
+        : `\n[已省略 ${htmlTruncated.headChars} 字符页面外壳${htmlTruncated.fromSelector === true ? '（从 wait_selector 命中元素起展示）' : '（正文从 <body> 起展示）'}]`;
+      const images = mode === 'html' ? imageResources(html, finalUrl) : '';
+      return { ok: true, data: `${header}${statusNote}${selectorNote}${shortText}\n---\n${effective}${headNote}${images}` };
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : String(error);
       if (reason.includes("Executable doesn't exist")) {
@@ -289,4 +327,48 @@ function defaultShotName(url: string): string {
     host = new URL(url).hostname.replace(/[^A-Za-z0-9._-]/g, '_');
   } catch {/* 前面已校验过 URL，兜底保持默认名 */}
   return `${host}-${Date.now()}.png`;
+}
+
+/**
+ * 从完整 html 里抽可下载的图片地址：og:image / twitter:image 元数据 + `<img src>`。
+ * 相对地址按页面终态 URL 解析成绝对地址，模型拿到就能直接 file-download 再 image-view。
+ * 上限 12 条并去重——清单是“去哪找图”的索引，不是资源盘点。
+ */
+function imageResources(html: string, baseUrl: string): string {
+  const found: { url: string; alt: string }[] = [];
+  const seen = new Set<string>();
+  const push = (raw: string | undefined, alt: string | undefined): void => {
+    if (raw === undefined || raw === '' || found.length >= 12) {return;}
+    let abs: string;
+    try {abs = new URL(raw, baseUrl).href;} catch {return;}
+    if (!/^https?:/i.test(abs) || seen.has(abs)) {return;}
+    seen.add(abs);
+    // alt 常是“这张图在讲什么”的最短描述（视频封面标题、新闻配图说明、商品名）；
+    // 按可见文本抽取时它往往不可见，但对理解页面很有用。压成一行并截到 100 字。
+    const note = (alt ?? '').replace(/\s+/g, ' ').trim().slice(0, 100);
+    found.push({ url: abs, alt: note });
+  };
+  for (const match of html.matchAll(/<meta\s+[^>]*(?:property|name)\s*=\s*["'](?:og:image|og:image:secure_url|twitter:image)["'][^>]*>/gi)) {
+    push(/content\s*=\s*["']([^"']+)["']/i.exec(match[0])?.[1], undefined);
+  }
+  for (const match of html.matchAll(/<img\s+[^>]*>/gi)) {
+    push(/\bsrc\s*=\s*["']([^"']+)["']/i.exec(match[0])?.[1], /\balt\s*=\s*["']([^"']*)["']/i.exec(match[0])?.[1]);
+  }
+  if (found.length === 0) {return '';}
+  const lines = found.map((f) => (f.alt !== '' ? `${f.url}\n  └ ${f.alt}` : f.url));
+  return `\n\n[本页图片资源 ${found.length} 个，截断不影响本清单；带 alt 描述]\n${lines.join('\n')}\n（图中读数/榜单：先 file-download 再 image-view）`;
+}
+
+/**
+ * html 模式超长时改从 <body> 起始处截断：SPA 的 <head> 里内联脚本（ytcfg、Polymer 引导等）
+ * 常达数万字符，从头截断会把正文 DOM 全挤出窗口，模型只见脚本误判"页面上没有内容"。
+ * 本函数定位 <body> 起点，截断窗口对准正文；<head> 长度作为附注返回。
+ * 定位不到 <body> 时返回 undefined，调用方回落原 truncateText 行为。
+ */
+function truncateHtmlFromBody(html: string, maxChars: number): { text: string; headChars: number; fromSelector?: boolean } | undefined {
+  const bodyMatch = /<body[^>]*>/i.exec(html);
+  if (bodyMatch === null || bodyMatch.index === undefined) {return undefined;}
+  const headChars = bodyMatch.index;
+  const bodyStart = bodyMatch.index + bodyMatch[0].length;
+  return { text: html.slice(bodyStart, bodyStart + maxChars) + `\n[正文截断，超出 ${html.length - bodyStart - maxChars} 字符]`, headChars };
 }

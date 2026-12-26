@@ -5,7 +5,7 @@
  * preset、registry、llm、session、recorder 组装成可运行的 AgentLoop，
  * 并把"压缩 → 执行 → 落 trace → 同步 todo"这条固定序列收在一处。
  */
-import { createSilentViewer, createTurnViewer, type TurnViewer } from '../cli/turn-view.js';
+import { createSilentViewer, type TurnViewer } from '../cli/turn-view.js';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -66,6 +66,8 @@ export interface BuildRuntimeOptions {
   readonly toolTimeoutCapMs?: number;
   readonly remainingWorkMs?: () => number;
   readonly toolResultReserveMs?: number;
+  /** 非收束模型请求的最小寿命（毫秒）：不足时提前收束而不掐断；缺省 0 表示不额外限制。 */
+  readonly minModelCutoffMs?: number;
   /** 复用父运行时的后端实例（子装配用）。*/
   readonly reuseRouters?: UsageRouters;
   /** 子运行时装配标记。 */
@@ -233,6 +235,7 @@ export async function buildRuntime(config: ResolvedConfig, options: BuildRuntime
       maxParallelTools: config.defaults.maxParallelTools,
       ...(options.remainingWorkMs !== undefined ? { remainingWorkMs: options.remainingWorkMs } : {}),
       toolResultReserveMs: options.toolResultReserveMs ?? 0,
+      ...(options.minModelCutoffMs !== undefined ? { minModelCutoffMs: options.minModelCutoffMs } : {}),
       toolTimeoutCapMs: options.toolTimeoutCapMs ?? 0,
       modelDefaults: {
         temperature: preset.temperature ?? config.defaults.temperature,

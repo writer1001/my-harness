@@ -42,6 +42,15 @@ export function browserLaunchOptions(proxy?: string): LaunchOptions {
     headless: true,
     channel: 'chromium',
     chromiumSandbox: process.getuid?.() !== 0,
+    // 反自动化检测：无头 Chromium 默认带 CDP/自动化特征，部分站（如抖音）据此对未登录访客
+    // 只下发空壳页。AutomationControlled 去掉 navigator.webdriver 的自动化标记；
+    // 其余两项压制无头环境下常见的字体/共享内存指纹异常。仅降低"一眼是机器人"的误判，
+    // 不伪装登录身份（那是 cookies 注入的职责）。
+    args: [
+      '--disable-blink-features=AutomationControlled',
+      '--disable-dev-shm-usage',
+      '--no-first-run',
+    ],
     ...(proxy !== undefined && !credentialed ? { proxy: { server: proxy } } : {}),
     ...(credentialed
       ? { env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !PROXY_ENV_KEYS.includes(key))) }
@@ -51,7 +60,33 @@ export function browserLaunchOptions(proxy?: string): LaunchOptions {
 
 /** 上下文参数：桌面视口与真实 UA（默认 UA 含 HeadlessChrome，会被部分站点降级）。 */
 export function browserContextOptions(): BrowserContextOptions {
-  return { userAgent: DESKTOP_CHROME_UA, viewport: { width: 1_280, height: 800 } };
+  return { userAgent: DESKTOP_CHROME_UA, viewport: { width: 1_280, height: 800 }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' };
+}
+
+/**
+ * 在页面脚本执行前注入的反自动化指纹补丁：把无头环境暴露的几处自动化特征抹平。
+ * 只改“一眼能看出是脚本”的字段（webdriver / 插件 / 语言 / WebGL 厂商），不碰任何
+ * 站点自有状态；它不冒充登录身份，登录态仍由 cookies 注入。
+ */
+export async function applyStealthPatches(context: import('playwright').BrowserContext): Promise<void> {
+  await context.addInitScript(() => {
+    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+    Object.defineProperty(navigator, 'languages', { get: () => ['zh-CN', 'zh', 'en'] });
+    Object.defineProperty(navigator, 'plugins', { get: () => [
+      { name: 'PDF Viewer' }, { name: 'Chrome PDF Viewer' }, { name: 'Chromium PDF Viewer' },
+    ] });
+    Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 8 });
+    // window.chrome 在真实 Chrome 中存在；无头环境缺失也是常见检测点。
+    const w = window as unknown as { chrome?: unknown };
+    if (w.chrome === undefined) {w.chrome = { runtime: {} };}
+    // WebGL 厂商/渲染器字符串：软件渲染（SwiftShader）会暴露无头，改成常见硬件值。
+    const gl = WebGLRenderingContext.prototype.getParameter;
+    WebGLRenderingContext.prototype.getParameter = function (p: number) {
+      if (p === 37445) {return 'Intel Inc.';}
+      if (p === 37446) {return 'Intel Iris OpenGL Engine';}
+      return gl.call(this, p);
+    };
+  });
 }
 
 export interface RoutePolicy {

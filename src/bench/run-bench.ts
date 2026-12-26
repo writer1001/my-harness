@@ -30,9 +30,9 @@ import { collectOutputs, snapshotFiles, writtenPaths } from './outputs.js';
 import { redact, secretValues } from './redact.js';
 import { RESULT_OPEN, RESULT_CLOSE, TRACE_FILE_NAME, MAX_TRACE_BYTES, CAP_LEVELS, SUBMIT_CAPS, MIRROR_CAPS, type TraceCaps } from './contract.js';
 import { mirrorRun } from './mirror.js';
-import { PREFERRED_BENCH_MODEL, preferPlatformModel } from './model.js';
+import { isBenchFlashModel, PREFERRED_BENCH_MODEL, preferPlatformModel } from './model.js';
 import { attachmentMask } from './attachments.js';
-import { ProxyUnavailableError, selectBenchProxy, type BenchEgress, type BenchEgressSource } from './proxy.js';
+import { ProxyUnavailableError, createResilientModelFetch, selectBenchProxy, type BenchEgress, type BenchEgressSource } from './proxy.js';
 
 /** parse-args 的 bench 分支交下来的任务书。 */
 export interface BenchRequest {
@@ -79,6 +79,15 @@ interface MirrorArgs {
   readonly trace: string;
   readonly block: string;
   readonly runDeadline: number;
+}
+
+/** 模型名解析的入参：模型专用 fetch 必须指向 Runner 代理，不能用工具的全局 fetch。 */
+interface ModelResolveInput {
+  readonly cfg: ResolvedConfig;
+  readonly request: BenchRequest;
+  readonly signal: AbortSignal;
+  readonly clean: (text: string) => string;
+  readonly fetchImpl?: typeof fetch;
 }
 
 /**
@@ -162,10 +171,11 @@ export async function runBench(request: BenchRequest): Promise<void> {
     const proxyStarted = performance.now();
     let egress: BenchEgress = 'none';
     let egressSource: BenchEgressSource = 'none';
+    let llmFetch: typeof fetch | undefined;
     try {
-      // 出口选择见 proxy.ts：Runner 注入的环境代理优先，且继承即不改动、不绕开。
-      // bypass 名单里**不含平台主机**——它是唯一必须走代理的那次调用，列进去等于亲手关掉平台的核验路径。
-      const { proxy, egress: mode, source } = await selectBenchProxy(cfg.networkProxy, cfg.proxyOnUnavailable ?? 'direct',
+      // 出口选择见 proxy.ts：Runner 注入的环境代理承担模型核验（经 llmFetch 显式使用），
+      // 工具全局出口与浏览器改用本地配置代理（bypass 名单只在 config 来源分支生效）。
+      const { proxy, egress: mode, source, llmProxy, llmCa } = await selectBenchProxy(cfg.networkProxy, cfg.proxyOnUnavailable ?? 'direct',
         cfg.llmProviders.flatMap((p) => {
           if (!URL.canParse(p.baseUrl)) {return [];}
           const localHost = new URL(p.baseUrl).hostname;
@@ -173,6 +183,12 @@ export async function runBench(request: BenchRequest): Promise<void> {
         }), controller.signal);
       egress = mode;
       egressSource = source;
+      llmFetch = llmProxy !== undefined
+        ? createResilientModelFetch({
+            proxy: llmProxy,
+            ...(llmCa !== undefined ? { ca: llmCa } : {}),
+          })
+        : undefined;
       const { networkProxy: _oldProxy, ...rest } = cfg;
       cfg = { ...rest, ...(proxy !== undefined ? { networkProxy: proxy } : {}) };
     } catch (error: unknown) {
@@ -208,12 +224,17 @@ export async function runBench(request: BenchRequest): Promise<void> {
       process.exit(0);
     }
     const proxyPreflightMs = Math.round(performance.now() - proxyStarted);
-    const model = await resolveModel(cfg, request, controller.signal, clean);
+    // Runner 代理时模型调用单独绑定 Runner 代理（含其 CA 与认证）；无 Runner 代理时沿用全局工具出口。
+    const model = await resolveModel({
+      cfg, request, signal: controller.signal, clean,
+      ...(llmFetch !== undefined ? { fetchImpl: llmFetch } : {}),
+    });
     const before = await snapshotFiles(workdir);
     // 平台固定 OpenAI Chat 方言与地址/凭据；能力声明（视觉/工具）从继承项取，可被 bench 覆盖。
     const baseConfig: LLMProviderConfig = {
       ...template, type: 'openai-chat', baseUrl: request.baseUrl, model, apiKey: request.key,
       supportsTools: bench.supportsTools ?? template.supportsTools,
+      ...(llmFetch !== undefined ? { fetchImpl: llmFetch } : {}),
     };
 
     const attempt = async (vision: boolean, retried: boolean): Promise<Attempt> => {
@@ -225,8 +246,10 @@ export async function runBench(request: BenchRequest): Promise<void> {
         toolTimeoutCapMs: bench.toolCapMs,
         remainingWorkMs,
         toolResultReserveMs: bench.toolResultReserveMs,
+        // 剩余寿命不足 12 秒的采集模型请求会被掐断并触发平台代理判链路异常，改提前走收束轮。
+        minModelCutoffMs: 60_000,
       });
-      const result = await runAndRecord(runtime, request.text, createSilentViewer(), undefined, controller.signal, content);
+      const result = await runAndRecord(runtime, request.text, createSilentViewer(), () => {}, controller.signal, content);
       return { runtime, result, usedImages: typeof content !== 'string', prompt: request.text, attempt: retried ? 'text-after-image-rejection' : 'first' };
     };
 
@@ -339,18 +362,20 @@ const MODEL_PROBE_MS = 4_000;
  * 还表现为"跑通了但成绩莫名偏低"。宁可明确报错，也不交一份口径不明的成绩。
  * 每级都留一行 stderr 依据：成绩出现分歧时，先要能回答"那次跑的到底是哪个模型"。
  */
-async function resolveModel(
-  cfg: ResolvedConfig, request: BenchRequest, signal: AbortSignal, clean: (text: string) => string,
-): Promise<string> {
+async function resolveModel(input: ModelResolveInput): Promise<string> {
+  const { cfg, request, signal, clean, fetchImpl } = input;
   if (cfg.bench.model !== undefined) {
     diag('bench', `模型名取自 bench.model：${clean(cfg.bench.model)}`);
     return cfg.bench.model;
   }
   if (aborted(signal)) {throw new Error('模型清单探测前已被取消');}
-  const probe = await probeModels({ baseUrl: request.baseUrl, apiKey: request.key, signal, timeoutMs: MODEL_PROBE_MS });
+  const probe = await probeModels({
+    baseUrl: request.baseUrl, apiKey: request.key, signal, timeoutMs: MODEL_PROBE_MS,
+    ...(fetchImpl !== undefined ? { fetchImpl } : {}),
+  });
   const picked = preferPlatformModel(probe.names ?? []);
   if (picked !== undefined) {
-    const reason = picked.toLowerCase() === PREFERRED_BENCH_MODEL ? '匹配目标 Flash' : '清单未列目标 Flash，取第一项';
+    const reason = isBenchFlashModel(picked) ? '匹配目标 Flash 系列' : `清单未列 ${PREFERRED_BENCH_MODEL}*，取第一项`;
     diag('bench', `模型名取自 /models：${clean(picked)}（${reason}）`);
     return picked;
   }
@@ -367,7 +392,7 @@ async function resolveModel(
  * 两者都无才交失败说明，使未产出答案的一轮仍可审计。
  */
 export function pickAnswer(result: AgentRunResult, history: readonly Message[]): string {
-  if (result.finishReason === 'stop' && result.text !== '') {return result.text;}
+  if (result.text.trim() !== '' && (result.finishReason === 'stop' || result.finalized === true)) {return result.text;}
   let intentFallback = '';
   for (const message of [...history].reverse()) {
     if (message.role !== 'assistant') {continue;}

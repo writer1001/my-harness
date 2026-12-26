@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { RETENTION } from '../core/agent-loop/fold.js';
 import { probeModels, type ModelProbeResult } from '../implementations/llm/index.js';
 import { probeProxyEndpoint, runtimeProxySupported, selectProxySource } from '../bench/proxy.js';
-import { PREFERRED_BENCH_MODEL, preferPlatformModel } from '../bench/model.js';
+import { isBenchFlashModel, preferPlatformModel } from '../bench/model.js';
 import { ResponseCache } from '../implementations/cache/index.js';
 import { auditArtifacts } from '../governance/audit.js';
 import { DEFAULT_TRACE_DIR, listTraces } from '../trace/reader.js';
@@ -174,7 +174,9 @@ export async function collectDoctorChecks(configPath?: string, deps: DoctorDeps 
       const names = r.names ?? [];
       const listed = names.includes(p.model);
       // 名字不符有两种后果，处置完全不同：评测形态现场按 /models 取信，日常对话用拿配置名。
-      const preferred = preferPlatformModel(names) === PREFERRED_BENCH_MODEL ? PREFERRED_BENCH_MODEL : undefined;
+      // 评测形态挑中的是目标 Flash 系列（平台会随版本换具体名字）才算“评测不受影响”。
+      const picked = preferPlatformModel(names);
+      const preferred = picked !== undefined && isBenchFlashModel(picked) ? picked : undefined;
       // 名字不符时必须把清单里有什么说出来。
       const preview = names.slice(0, 5).join(', ') + (names.length > 5 ? '…' : '');
       add({

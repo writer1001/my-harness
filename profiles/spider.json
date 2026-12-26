@@ -16,6 +16,7 @@
     "file-write",
     "file-download",
     "media-download",
+    "image-view",
     "file-info",
     "document-read",
     "bulk-fetch",

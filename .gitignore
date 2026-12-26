@@ -18,6 +18,8 @@ output/
 input/
 traces/
 /bench-runs/
+# 模型显式 filename 曾误落此目录（work/ 现已被 isInsideOutputRoot 拒绝，此处仍忽略以作纵深防御）
+work/
 
 # 个人笔记（原由 .gitignore 的 .* 通配覆盖；通配已删，改为显式）
 docs/.my_view.txt

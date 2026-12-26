@@ -34,20 +34,22 @@ pnpm exec playwright install chromium   # 动态页渲染需要；root 下另需
     }
   ],
 
-  // 可省略。按用途分流（下标指 llmProviders）：命名/压缩小调用可指定便宜后端
-  // "routing": { "title": [0], "summarize": [0] },
+  // 可省略。按用途分流（下标指 llmProviders）：主对话、命名/压缩小调用可各指定便宜后端
+  // "routing": { "task": [0, 1], "title": [0], "summarize": [0] },
 
-  // 模型默认参数，角色文件可以覆盖；toolTimeoutMs 可省略（缺省 600000）：单次工具调用挂钟截止，
-  // 工具自声明优先，0=不限（不推荐）
+  // 模型默认参数，角色文件可以覆盖；省略的字段在 src/config/schema.ts 里有唯一缺省：
+  // toolFreshTurns=1（发送期只保最近一轮工具全文）、toolTimeoutMs=600000、maxParallelTools=8
   "defaults": { "maxTurns": 10, "temperature": 0.7, "topP": 1, "maxTokens": 4096 },
 
-  // 检索凭据
-  "search": { "apiKey": "tvly-你的Key" },
+  // 可省略：检索后端按 order 依次兜底，缺凭据的自动跳过，末位 duckduckgo 免 Key
+  "search": { "keys": { "serper": "你的SerperKey", "tavily": "你的TavilyKey" },
+              "order": ["serper", "tavily", "duckduckgo"] },
 
   // 可省略：出站代理。Node 只在进程启动前读代理环境变量，所以下游的 fetch 靠 ./dsh（或 pnpm dsh）
   // 启动时由启动器导出；无头浏览器与 yt-dlp 不吃这套环境，装配层按同一配置项显式传参。
   // 代理软件需开“允许局域网连接”才能在 WSL 里访问（NAT 模式下地址是网关 IP，不是 WLAN IP）。
-  // 模型端点始终直连：启动器把 llmProviders 的地址列入 NO_PROXY，代理挂了不影响对话只影响采集。
+  // 日常形态把模型端点列入 NO_PROXY，代理挂了不影响对话只影响采集；评测形态把模型与工具出口
+  // 分开，模型走 Runner 注入的代理，工具走这里的配置。
   // "network": { "proxy": "http://127.0.0.1:7897" },
 
   // 可省略。robots 是否遵守站点声明；cookiesPath 是 Netscape 格式的登录态文件；
@@ -68,8 +70,9 @@ pnpm exec playwright install chromium   # 动态页渲染需要；root 下另需
   // 可省略。首轮结束后是否让框架发一次小调用给会话起标题
   "trace": { "autoTitle": true },
 
-  // 可省略。有效期、条目上限、体积上限、存放目录
+  // 可省略：有效期、条目上限、体积上限、存放目录，以及 AGENTS.md 通用工程德性注入开关
   "cache": { "enabled": true, "ttlHours": 6, "maxEntries": 500, "maxMb": 64, "dir": ".cache/web" },
+  "agentsMd": { "enabled": true, "maxChars": 4000 },
 
   "profile": "spider",
   "traceDir": "traces"
@@ -106,11 +109,11 @@ pnpm dsh --help                    # 帮助
 
 ### 如何用于评测（Harness Bench）
 
-把本项目作为被测 Agent 提交给平台：`harness-bench run --data-id websearch-bench@v1 -- ./dsh`。
+把本项目作为被测 Agent 提交给平台：`harness-bench run --data-id final2024-bench@v1 -- ./dsh`。
 Runner 会在每题的独立临时目录里执行 `dsh --baseurl … --key … prompt "<题目>"`；本仓的
 `src/bench/` 就是为这条命令准备的第三个外壳：无人值守跑完一题，先落盘 `hb-trace.jsonl` 与
 产物，再在 stdout 打印 `<hb_result>` 包裹的结果 JSON。要点与旋钮（预算、模型名、角色）见
-`src/bench/README.md`；提交前先跑 `pnpm test test/bench-e2e.test.ts`（内建 mock 网关，
+`src/bench/README.md`；提交前先跑 `pnpm test test/bench/bench-e2e.test.ts`（内建 mock 网关，
 零真实凭据）验证契约形状与"工作目录之外零污染"。
 
 ## 3. 一次任务经过哪些模块
@@ -130,7 +133,7 @@ Runner 会在每题的独立临时目录里执行 `dsh --baseurl … --key … p
 
 ```
 main.ts                         瘦入口：解析 → 配置 → 派发
- ├─ app/runtime/               装配 + 一轮任务的记账
+ ├─ app/runtime.ts             装配 + 一轮任务的记账
  │    ├─► cli/                 解析 / 帮助 / 欢迎框 / 交互 / 子命令 / 过程播报
  │    ├─► config/              形状定义 + 加载
  │    ├─► preset/              注册表 + 插件 + 角色装载
@@ -144,7 +147,7 @@ main.ts                         瘦入口：解析 → 配置 → 派发
 ```
 
 工具按能力域分子目录，横切护栏集中在 `support`。产物落点由一处布局规则决定，写文件的工具都走它。
-更细的方向约束由 `test/architecture.test.ts` 守住。
+更细的方向约束由 `test/misc/architecture.test.ts` 守住。
 
 ## 5. 目录与文件
 
@@ -189,5 +192,5 @@ pnpm typecheck:all # src 与 test 同受严格类型门禁
 pnpm test          # 跑全部测试
 
 # bench 出口真验（真转发代理 + 真子进程，依赖回环网络，主套件默认跳过）：
-HB_EGRESS=1 pnpm vitest run test/bench-egress.test.ts
+HB_EGRESS=1 pnpm vitest run test/bench/bench-egress.test.ts
 ```

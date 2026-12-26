@@ -13,6 +13,7 @@
 | `tool-text-protocol.ts` | 文本工具协议装饰器：给不支持原生调用的端点补上工具能力 |
 | `factory.ts` | 按配置 type 选方言、按需套装饰器；方言清单的唯一维护处 |
 | `models.ts` | `probeModels` 探测模型清单，可被调用方的运行信号取消 |
+| `proxy-fetch.ts` | 把模型请求绑定到指定代理的 fetch（显式 dispatcher、代理认证与临时 CA）；评测里模型专用出口，不牵动工具的全局出口 |
 | `router.ts` | 多后端故障转移 |
 | `scripted-provider.ts` | 不联网的假后端，供离线测试 |
 | `index.ts` | 出口 |

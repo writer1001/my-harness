@@ -1,14 +1,15 @@
 /**
  * output-layout.ts —— 产出目录的布局规则（纯路径计算，不做 I/O）
  *
- * 解决的问题：下载/截图/生成的文件此前平铺在 output/ 下，几十个工作产物就混成一堆，
+ * 解决的问题：下载/截图/生成的文件平铺在 output/ 下时，几十个工作产物会混成一堆，
  * 既难找也无法按类清理。规则由用户约定：**按类型分类；批量任务再单独成目录**——
  *   零散产物  output/<kind>/<file>
  *   批量任务  output/jobs/<job>/<kind>/<file>
  * kind 由扩展名（优先）或 MIME 类型推导，是"文件是什么"而非"来自哪个站"，
  * 因为使用者按类型找东西（图、音频、表格），不按来源找。
  */
-import { basename, extname } from 'node:path';
+import { extname } from 'node:path';
+import { normalize } from 'node:path/posix';
 
 /** 产出类别目录名（同时也是 manifest 里的 kind 字段取值）。 */
 export type OutputKind =
@@ -98,4 +99,21 @@ export function planOutputPath(input: PlanOutputInput): string {
 /** 供 yt-dlp 用的目录模板（扩展名由它决定，故只到目录层）。 */
 export function planMediaDir(kind: 'audio' | 'video', job?: string): string {
   return kindDir(kind, job !== undefined ? sanitizeJob(job) : undefined);
+}
+
+/**
+ * 显式路径必须落在产物目录内：`output/` 或其子目录。
+ *
+ * 模型可以给 `filename`，但不该因此绕开布局规则——否则今天写 `work/`、明天写 `scratch/`，
+ * 这些目录既不在面板文件白名单里，也不被治理扫描，却会躺在项目根被 `git add -A` 提交。
+ * 拒绝而不是自动改写：模型看得见拒绝理由才能改正，静默重定向会让它以为自己写对了。
+ */
+export const OUTPUT_ROOT = 'output';
+
+export function isInsideOutputRoot(relPath: string): boolean {
+  // 先做词法归一（解析 . 与 ..，不访问文件系统），再判前缀：output/../work/x 归一后是
+  // work/x，不再以 output/ 开头，穿越被函数自身拦下，不依赖调用方先过 safeRelativeFilename。
+  // 前导 .. 超出根的（如 output/../../etc/x → ../etc/x）同样不以 output/ 开头，一并拒绝。
+  const normalized = normalize(relPath.replaceAll('\\', '/').replace(/^\.\//, ''));
+  return normalized === OUTPUT_ROOT || normalized.startsWith(`${OUTPUT_ROOT}/`);
 }

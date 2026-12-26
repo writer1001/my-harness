@@ -28,6 +28,10 @@ import { sleep } from '../../../utils/sleep.js';
 import { aborted } from '../../../utils/abort.js';
 import type { SearchRouter } from './search/search-router.js';
 import { isCacheableContentType, ResponseCache } from '../../cache/response-cache.js';
+import { readFile } from 'node:fs/promises';
+import { resolveWithin, safeRelativeFilename } from '../support/path-safety.js';
+import { parseNetscapeCookies } from '../../../utils/cookies.js';
+import { projectRoot } from '../../../utils/project-root.js';
 
 /** 参数 schema：url 必填，其余可选带默认。 */
 export const fetchParameters = z.object({
@@ -57,6 +61,12 @@ export const fetchParameters = z.object({
     .describe('可重试的状态码列表（默认对 429/503 退避一次，空数组不重试），常见值 [429,502,503,504]'),
   /** 是否允许命中本地缓存（默认 true）；要拿最新内容传 false。 */
   use_cache: z.boolean().default(true).optional(),
+  /**
+   * 登录态文件（Netscape cookies.txt 相对路径）：访问需登录的页面或 JSON 接口时带上。
+   * 缺省取 config crawl.cookiesPath。cookie 值只进请求头，不回喂模型窗口。
+   */
+  cookies: safeRelativeFilename('Netscape 格式 cookies.txt 的相对路径（登录态注入，如 "input/cookies.txt"）')
+    .optional(),
 });
 
 export type FetchToolArgs = z.infer<typeof fetchParameters>;
@@ -84,6 +94,10 @@ export interface FetchToolOptions {
    * 探查型调用（预热、robots.txt）也不计——它们不是模型为满足题目而做的决策。
    */
   readonly maxCalls: number;
+  /** config crawl.cookiesPath：cookies 参数缺省时的登录态文件（相对 root）；cookie 值只进请求头。 */
+  readonly defaultCookiesFile?: string;
+  /** cookies 文件的解析根，默认项目根；装配层可按配置注入。 */
+  readonly root?: string;
 }
 
 /** 单次 HTTP 请求的缺省超时（毫秒）：重试链里的一跳。 */
@@ -195,6 +209,9 @@ export class FetchTool implements Tool {
   private readonly maxBodyBytes: number;
   private readonly router: SearchRouter | undefined;
   private readonly budget: CallBudget;
+  /** 登录态文件缺省路径（相对 root）与解析根：cookies 参数未传时用。 */
+  private readonly defaultCookiesFile: string | undefined;
+  private readonly root: string;
   /** origin → 下次允许请求的时刻（Crawl-delay 节流；实例常驻登记簿，跨调用生效）。 */
   private readonly nextAllowedAt = new Map<string, number>();
   /** url → 连续失败登记（熔断依据；实例常驻登记簿，跨调用生效，同 nextAllowedAt 一档）。 */
@@ -225,6 +242,8 @@ export class FetchTool implements Tool {
       action: '网页抓取',
       advice: '基于已取得的证据作答，或改走检索找另一个来源',
     });
+    this.defaultCookiesFile = options.defaultCookiesFile;
+    this.root = options.root ?? projectRoot();
   }
 
   async execute(args: unknown, context: ToolContext): Promise<ToolResult> {
@@ -232,9 +251,39 @@ export class FetchTool implements Tool {
     const parsed = parseToolArgs(fetchParameters, args);
     if (!parsed.ok) {return parsed;}
 
-    const { url, method = 'GET', headers, max_chars = 8_000, offset = 0, find, focus, retry_on, use_cache = true } = parsed.data;
+    const { url, method = 'GET', headers, max_chars = 8_000, offset = 0, find, focus, retry_on, use_cache = true, cookies } = parsed.data;
     // 全空白的 find 会被编成"处处命中"的正则，把开头当成命中位置——宁可拒了让模型改写。
     if (find !== undefined && find.trim() === '') {return { ok: false, error: 'Invalid arguments: find 不能只含空白', errorKind: 'invalid-args' };}
+
+    // 登录态：显式 cookies 参数 > config 默认；文件读不到时显式参数报错、默认静默匿名。
+    // cookie 值只合成进请求头，绝不回喂模型窗口（凭据不外泄）。
+    // 按目标主机过滤 cookie 域：文件里可能混着多个站的 cookie，全部发出去就是跨站泄露。
+    let cookieHeader: string | undefined;
+    let cookieIdentity = '';  // 进入缓存键的身份标记（匿名为空串）；hash 后落盘，明文不落盘
+    const cookieFile = cookies ?? this.defaultCookiesFile;
+    if (cookieFile !== undefined) {
+      const cookiePath = resolveWithin(this.root, cookieFile);
+      if (cookiePath === undefined) {
+        return { ok: false, error: `Invalid arguments: cookies 路径 "${cookieFile}" 越出了项目根目录` };
+      }
+      try {
+        const parsedCookies = parseNetscapeCookies(await readFile(cookiePath, 'utf8'));
+        const host = hostOf(url);
+        const forHost = host === undefined
+          ? parsedCookies
+          : parsedCookies.filter((c) => cookieDomainMatches(c.domain, host));
+        if (forHost.length > 0) {
+          cookieHeader = forHost.map((c) => `${c.name}=${c.value}`).join('; ');
+          cookieIdentity = cookieHeader;
+        }
+      } catch (error: unknown) {
+        if (cookies !== undefined) {
+          const reason = error instanceof Error ? error.message : String(error);
+          return { ok: false, error: `Cookies 文件不可读：${cookieFile}（${reason}）` };
+        }
+        cookieHeader = undefined; // 默认文件不存在：匿名访问即可
+      }
+    }
 
     // URL 校验（绝对性/协议/公网/重定向逐跳）集中在 safeFetch，不在此重复。
     // robots 检查先于一切网络动作（含缓存再验证）：礼貌开关由用户配置决定，模型不可翻转；
@@ -267,8 +316,11 @@ export class FetchTool implements Tool {
     // 仅 GET 参与（HEAD 结果与 GET 不同形）。缓存键刻意只用模型传入的头——会话头（Cookie/Referer）
     // 随浏览轨迹变化，进了键就等于每请求一条新缓存，命中率归零。
     const cache = this.cache;
+    // 缓存键形状必须与 site-crawl 写的一致（[url, 头归一]）：登录态只在非空时追加第三段，
+    // 匿名请求保持两段，跨工具缓存互操作不被破坏；登录态单独一个命名空间。
+    const keyParts = cookieIdentity !== '' ? [url, stableHeaders(headers), cookieIdentity] : [url, stableHeaders(headers)];
     const cacheKey = cache !== undefined && use_cache && method === 'GET'
-      ? ResponseCache.key('web-fetch', [url, stableHeaders(headers)])
+      ? ResponseCache.key('web-fetch', keyParts)
       : undefined;
     const stale = cache !== undefined && cacheKey !== undefined ? await cache.entry(cacheKey) : undefined;
     if (stale !== undefined && stale.fresh) {
@@ -303,7 +355,7 @@ export class FetchTool implements Tool {
         const signal = deadlineSignal(this.requestTimeoutMs, context.signal);
         const response = await safeFetch(url, {
           method,
-          headers: { 'User-Agent': AGENT_UA, ...headers, ...conditional },
+          headers: { 'User-Agent': AGENT_UA, ...headers, ...(cookieHeader !== undefined ? { Cookie: cookieHeader } : {}), ...conditional },
           signal,
         }, this.fetchOptions);
 
@@ -488,6 +540,24 @@ async function excerptBody(response: Response): Promise<string> {
   if (!read.ok) {return '';}
   const oneLine = read.text.replace(/\s+/g, ' ').trim();
   return oneLine === '' ? '' : oneLine.slice(0, 200);
+}
+
+/** 请求 URL 的主机名（小写）；坏 URL 返回 undefined。 */
+function hostOf(raw: string): string | undefined {
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return host === '' ? undefined : host;
+  } catch {return undefined;}
+}
+
+/**
+ * cookie 域能否发给主机：Netscape 域前导点表示可配子域（.zhihu.com 配 www.zhihu.com），
+ * 无点则主机全等。少了点边界检查会把 notzhihu.com 当 zhihu.com。
+ */
+function cookieDomainMatches(cookieDomain: string, host: string): boolean {
+  const domain = cookieDomain.toLowerCase().replace(/^\./, '');
+  const target = host.toLowerCase();
+  return target === domain || target.endsWith(`.${domain}`);
 }
 
 /** 请求头进缓存键前归一：同义头顺不同写法不该拆成多条缓存。 */

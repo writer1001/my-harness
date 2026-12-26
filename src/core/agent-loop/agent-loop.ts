@@ -15,12 +15,13 @@
  * 取消与超时的善后是同一条规则：助手调用一旦进窗口，对应 tool 消息必须补上才能收场。
  * 超时/取消文案只含工具名与配置常量，确定性重放的纪律见 agent-loop/README；本文件只实现，不复述。
  */
-import { createHash } from 'node:crypto';
 import type {
   ChatOptions, ChatResponse, LLMProvider, Message, MessageContent, Tool, ToolCall, ToolCallArguments, TokenUsage,
 } from '../../types/index.js';
 import type { Session } from '../../implementations/session/index.js';
 import { createAssistantMessage, createToolImageMessage, createToolMessage, createUserMessage, extractText } from './messages.js';
+import { ToolBreaker } from './breaker.js';
+import { LENGTH_RETRY_DIRECTIVE, MAX_LENGTH_RETRIES, SALVAGE_DIRECTIVE, partialAssistantMessage, withFinalizeDirective } from './finalize.js';
 import { projectForModel, type ToolProjectionOptions } from './fold.js';
 import { aborted } from '../../utils/abort.js';
 import { parseToolArguments } from '../../utils/arguments.js';
@@ -31,6 +32,12 @@ export interface ModelDefaults {
   readonly topP?: number;
   readonly maxTokens?: number;
 }
+
+/**
+ * 非收束模型请求的最小允许寿命（毫秒）：剩余预算扣除工具预留后不足此值时直接进入收束轮。
+ * 否则循环会发出一个几秒内必被掐断的流式请求，客户端强行中断流式响应可能导致上游连接异常关闭。
+ */
+export const DEFAULT_MIN_MODEL_CUTOFF_MS = 0;
 
 /**
  * 运行过程事件（判别联合，供呈现层判别渲染）：
@@ -66,6 +73,8 @@ export interface AgentLoopOptions {
   readonly remainingWorkMs?: () => number;
   /** 模型收束窗口大小；窗口内拒绝工具调用，保留调用与结果配对。0 = 不设窗。 */
   readonly toolResultReserveMs: number;
+  /** 非收束模型请求的最小允许寿命（毫秒）：扣除工具预留后不足此值直接进收束轮；0 = 不限制。 */
+  readonly minModelCutoffMs?: number;
 }
 
 export type AgentFinishReason = 'stop' | 'max_turns' | 'error' | 'cancelled' | 'budget' | 'unknown' | 'finalized_failed';
@@ -94,78 +103,6 @@ export interface AgentRunResult {
    * 前者表示工作未完成就被迫收口，与自然结束的含义不同，须在结果里可区分。
    */
   readonly finalized?: boolean;
-}
-
-/** 同一调用连续得到相同结果的次数上限；达到后短路，避免模型在原地打转。 */
-const REPEAT_LIMIT = 3;
-/** 重复登记的时效；超时后重新计数，长会话里不会永久拦住同一调用。 */
-const REPEAT_TTL_MS = 60_000;
-/**
- * TTL 量的是**空闲间隔**而非调用总时长：从上次结果回来，到本次发起之间的等待。
- * 工具自身跑得久不应把计数清零——那正是慢工具永远不熔断的根因。
- */
-const REPEAT_IDLE_MS = REPEAT_TTL_MS;
-/** 重复登记簿条目上限，超出逐出最旧的条目。 */
-const REPEAT_MEMO_CAP = 200;
-
-/** 同类无效抓取熔断：连续这么多次无效的取回通道结果后，短路下一次同类别调用。 */
-const INVALID_FETCH_LIMIT = 3;
-/** 参与同类无效熔断的取回类工具；纯本地工具不在此列。 */
-const INVALID_FETCH_TOOLS = new Set(['web-fetch', 'web-render', 'site-crawl', 'platform-extract']);
-
-/** 硬失败中"换什么工具都是同一堵墙"的错误信号：与内容类失败分开计。 */
-const WALL_FAILURE_RE = /\b403\b|\b404\b|\b429\b|\b50[023]\b|登录墙|风控|验证码|连接重置|CONNECTION_RESET|Bad Gateway|策略拒绝|不可达|unreachable/i;
-
-/** 从工具调用参数里取目标 host；取不到返回 undefined（本地工具不参与按墙计数）。 */
-function argumentHost(args: ToolCallArguments): string | undefined {
-  const raw = args['url'] ?? args['target'];
-  if (typeof raw !== 'string') {return undefined;}
-  try {return new URL(raw).hostname.toLowerCase();} catch {return undefined;}
-}
-
-/**
- * 识别"抓到了但没用"的结果。判据看结果里的换通道信号与极短正文，
- * 不看具体 URL——分页参数不同、页脚每次略有差异的重复抓取因此也能被连续计数。
- * 硬失败也在这里判：只认"墙"类错误（403/502/登录墙/风控/连接重置/策略拒绝），
- * 超时与其他网络抖动不算——那些换通道可能就好了，快放弃会误伤流程性失败。
- */
-function isInvalidFetch(name: string, result: { readonly ok: boolean; readonly data?: string; readonly error?: string }): boolean {
-  if (!INVALID_FETCH_TOOLS.has(name)) {return false;}
-  if (!result.ok) {return WALL_FAILURE_RE.test(result.error ?? '');}
-  const data = result.data ?? '';
-  return /登录墙|风控\/验证码|请登录|登录后查看|无法核对具体条目/.test(data)
-    || /等待选择器 "[^"]+" 超时/.test(data)
-    || /可读性正文很短/.test(data)
-    || data.length < 200;
-}
-
-const INVALID_FETCH_ADVICE = '这堵墙已连续挡住多次取回，本次不再消耗抓取配额。'
-  + '请立即换源（其他站点/搜索快照）或如实报不可核实；不要再用同一域名试别的工具，'
-  + '也不要用频道定位、账号简介或常识猜测具体条目。已核实的部分事实照实写进答案，缺口如实标注。';
-
-/**
- * 收束调用附带的指令。措辞只讲"现在该做什么"，不复述题目——题目就在窗口里。
- * 与 finalizing 那轮的指令同源，但这里出现在循环已结束后，不占用 maxTurns 额度。
- */
-const SALVAGE_DIRECTIVE = '工具阶段已结束。现在直接用已核实的信息回答原题：给出你最有把握的答案并简述依据；'
-  + '确实无法确定时，再交代已找到的证据和未解决之处。不要再请求工具。';
-
-/** 调用签名（工具名 + 参数），作为重复登记簿的键。 */
-function callKey(name: string, args: ToolCallArguments): string {
-  return `${name}|${JSON.stringify(args)}`;
-}
-
-/** 结果指纹的输入：只取判别结果所需的字段（失败分支无 data，成功分支无 error）。 */
-interface ResultFingerprintInput {
-  readonly ok: boolean;
-  readonly data?: string;
-  readonly error?: string;
-}
-
-/** 结果指纹，用于区分"同一调用有新进展"与"原地打转"。 */
-function resultFingerprint(result: ResultFingerprintInput): string {
-  const text = result.ok ? result.data ?? '' : result.error ?? '';
-  return createHash('sha256').update(`${result.ok ? 'ok' : 'err'}|${text}`).digest('hex').slice(0, 16);
 }
 
 /** 单次工具调用冲刺的四档结局：正常返回 / 抛异常（视为 bug 但仍回喂）/ 挂钟截止 / 外部取消。后三档文案是常量拼名，确定性同 stub。 */
@@ -208,6 +145,25 @@ type GoGate = { readonly kind: 'go'; readonly finalizing: boolean; readonly mode
 /** 轮首闸门：继续本轮，还是取消/工作窗耗尽即收场。 */
 type TurnGate = { readonly kind: 'out'; readonly budget?: boolean } | GoGate;
 
+/** 一轮助手消息落窗后的判读输入；两个运行入口共用同一份字段。 */
+interface AssistantTurnInput {
+  readonly text: string;
+  readonly finishReason: string | undefined;
+  readonly toolCalls: readonly ToolCall[];
+  readonly turn: number;
+  readonly maxTurns: number;
+  readonly ledger: LoopLedger;
+  readonly gate: GoGate;
+  readonly signal: AbortSignal | undefined;
+  readonly lengthStreak: number;
+}
+
+/** 助手消息判读结论：进入工具回合、续写下一轮（length 空正文重试），或按结果收场。 */
+type AssistantDecision =
+  | { readonly kind: 'tools' }
+  | { readonly kind: 'retry-turn'; readonly lengthStreak: number }
+  | { readonly kind: 'done'; readonly result: AgentRunResult };
+
 export class AgentLoop {
   private readonly llm: LLMProvider;
   private readonly session: Session;
@@ -222,11 +178,10 @@ export class AgentLoop {
   private readonly toolTimeoutCapMs: number;
   private readonly toolResultReserveMs: number;
   private readonly remainingWorkMs: (() => number) | undefined;
+  private readonly minModelCutoffMs: number;
   private readonly finalAnswerCall: boolean;
-  /** 重复调用登记簿：调用签名 → 上次结果指纹、连续相同次数、上次结果回来时刻与上次发起时刻。 */
-  private readonly repeats = new Map<string, { fingerprint: string; count: number; finishedAt: number; startedAt: number }>();
-  /** 同类无效抓取登记簿：host → 连续次数与上次回来时刻；同一域名跨工具累计（无 host 时退化为工具名）。 */
-  private readonly invalidStreak = new Map<string, { count: number; finishedAt: number }>();
+  /** 三道工具熔断的登记簿；状态只活在本轮，时间参数由循环传入。 */
+  private readonly breaker = new ToolBreaker();
 
   constructor(options: AgentLoopOptions) {
     this.llm = options.llm;
@@ -241,6 +196,7 @@ export class AgentLoop {
     this.toolTimeoutCapMs = options.toolTimeoutCapMs;
     this.remainingWorkMs = options.remainingWorkMs;
     this.toolResultReserveMs = options.toolResultReserveMs;
+    this.minModelCutoffMs = Math.max(DEFAULT_MIN_MODEL_CUTOFF_MS, options.minModelCutoffMs ?? DEFAULT_MIN_MODEL_CUTOFF_MS);
     this.finalAnswerCall = options.finalAnswerCall ?? true;
   }
 
@@ -248,7 +204,7 @@ export class AgentLoop {
    * 非流式一轮到底。与 runStream 的差别只剩"怎么取回这轮的助手消息"：
    * 轮首闸门、失败分流、答案判定、工具回合收场、结果拼装全部走同一批私有方法。
    *
-   * 为什么必须共用：这两段此前各自 ~90 行、逐条复刻同一套收场判定。取消语义、收束窗判据、
+   * 为什么必须共用：取消语义、收束窗判据、
    * 用量累加任何一条改在一处而漏另一处，就会得到"流式与非流式跑分不同形"——那正是最贵的一类
    * 差异（本地测的是一条路，交卷走的是另一条）。
    */
@@ -261,6 +217,7 @@ export class AgentLoop {
     this.session.append(createUserMessage(userInput));
     const ledger: LoopLedger = { toolCalls: 0, folded: [] };
     let text = '';
+    let lengthStreak = 0;
 
     for (let turn = 1; turn <= maxTurns; turn += 1) {
       const gate = this.beginTurn(signal, turn, maxTurns);
@@ -290,8 +247,12 @@ export class AgentLoop {
         toolCallCount: toolCalls.length,
       });
 
-      const answered = this.answered(text, response.finishReason, toolCalls, turn, ledger, gate.finalizing);
-      if (answered !== undefined) {return answered;}
+      const decision = await this.resolveAssistant({
+        text, finishReason: response.finishReason, toolCalls, turn, maxTurns, ledger, gate, signal, lengthStreak,
+      });
+      if (decision.kind === 'done') {return decision.result;}
+      if (decision.kind === 'retry-turn') {lengthStreak = decision.lengthStreak; continue;}
+      lengthStreak = 0;
       const closed = await this.toolRound(toolCalls, turn, gate, signal, ledger, onEvent);
       if (closed !== undefined) {return closed;}
     }
@@ -308,6 +269,7 @@ export class AgentLoop {
     this.session.append(createUserMessage(userInput));
     const ledger: LoopLedger = { toolCalls: 0, folded: [] };
     let lastText = '';
+    let lengthStreak = 0;
 
     for (let turn = 1; turn <= maxTurns; turn += 1) {
       const gate = this.beginTurn(signal, turn, maxTurns);
@@ -350,7 +312,14 @@ export class AgentLoop {
         }
       } catch (error: unknown) {
         const failed = this.modelFailure(error, gate, turn, maxTurns, signal, ledger, emitted);
-        if (failed.kind === 'result') {return failed.result;}
+        if (failed.kind === 'result') {
+          // 流式正文已产出大半却被取消/掐断时保留这段正文：不挂半截工具调用，只落纯文本助手消息。
+          if (text.trim() !== '' && pending.size === 0) {
+            this.session.append(partialAssistantMessage(text));
+            return { ...failed.result, text, ...(gate.finalizing ? { finalized: true } : {}) };
+          }
+          return failed.result;
+        }
         continue;
       }
 
@@ -369,8 +338,12 @@ export class AgentLoop {
         toolCallCount: toolCalls.length,
       });
 
-      const answered = this.answered(text, finishReason, toolCalls, turn, ledger, gate.finalizing);
-      if (answered !== undefined) {return answered;}
+      const decision = await this.resolveAssistant({
+        text, finishReason, toolCalls, turn, maxTurns, ledger, gate, signal, lengthStreak,
+      });
+      if (decision.kind === 'done') {return decision.result;}
+      if (decision.kind === 'retry-turn') {lengthStreak = decision.lengthStreak; continue;}
+      lengthStreak = 0;
       const closed = await this.toolRound(toolCalls, turn, gate, signal, ledger, onEvent);
       if (closed !== undefined) {return closed;}
     }
@@ -385,8 +358,9 @@ export class AgentLoop {
   private beginTurn(signal: AbortSignal | undefined, turn: number, maxTurns: number): TurnGate {
     if (aborted(signal)) {return { kind: 'out' };}
     if ((this.remainingWorkMs?.() ?? Infinity) <= 0) {return { kind: 'out', budget: true };}
+    const remaining = this.remainingWorkMs?.() ?? Infinity;
     const finalizing = this.toolResultReserveMs > 0
-      && (turn === maxTurns || (this.remainingWorkMs?.() ?? Infinity) <= this.toolResultReserveMs);
+      && (turn === maxTurns || remaining <= this.toolResultReserveMs);
     const modelSignal = this.modelSignal(signal, finalizing);
     return { kind: 'go', finalizing, ...(modelSignal !== undefined ? { modelSignal } : {}) };
   }
@@ -407,19 +381,37 @@ export class AgentLoop {
     return { kind: 'result', result: this.result('error', '', turn, ledger, reason) };
   }
 
-  /** 无工具调用即视为答案；空正文配 length 是截断不是收束，按 bug 抛出（与抽取前一致）。 */
-  private answered(
-    text: string, finishReason: string | undefined, toolCalls: readonly ToolCall[],
-    turn: number, ledger: LoopLedger, finalizing: boolean,
-  ): AgentRunResult | undefined {
-    if (toolCalls.length > 0) {return undefined;}
-    if (finishReason === 'length' && text.length === 0) {
-      throw new Error('Model output truncated by length limit');
+  /**
+   * 无工具调用的一轮助手消息判读。
+   *
+   * length 截断不等于整轮失败：空正文多发生在思考型模型把输出预算耗在内部推演上，先给一次压缩推理
+   * 的续写机会（工具仍可用），仍为空再交收束调用讨回结论；半截正文同样优先讨回完整结论，讨不回
+   * 则保留半截正文并如实标非 stop。绝不把整段运行抛出外层的 turns=0 异常兜底。
+   */
+  private async resolveAssistant(input: AssistantTurnInput): Promise<AssistantDecision> {
+    const { text, finishReason, toolCalls, turn, maxTurns, ledger, gate, signal, lengthStreak } = input;
+    if (toolCalls.length > 0) {return { kind: 'tools' };}
+    if (finishReason === 'length') {
+      if (text.trim() === '') {
+        const remaining = this.remainingWorkMs?.() ?? Infinity;
+        if (!gate.finalizing && turn < maxTurns && lengthStreak < MAX_LENGTH_RETRIES
+          && !aborted(gate.modelSignal) && remaining > this.toolResultReserveMs + 10_000) {
+          this.session.append(createUserMessage(LENGTH_RETRY_DIRECTIVE));
+          return { kind: 'retry-turn', lengthStreak: lengthStreak + 1 };
+        }
+        const salvaged = await this.salvageAnswer(turn, ledger, signal);
+        return salvaged !== undefined
+          ? { kind: 'done', result: this.result('stop', salvaged, turn, ledger, undefined, true) }
+          : { kind: 'done', result: this.result('error', '', turn, ledger, '模型输出达到长度上限且收束调用未取回正文') };
+      }
+      const completed = await this.salvageAnswer(turn, ledger, signal);
+      return completed !== undefined
+        ? { kind: 'done', result: this.result('stop', completed, turn, ledger, undefined, true) }
+        : { kind: 'done', result: this.result('error', text, turn, ledger, '模型正文在长度上限处截断，收束调用未取回完整答案') };
     }
     // 结束原因缺席是"不知道"，不是"正常结束"：与 cachedTokens 缺席不填零同一条认识论。
-    // 正文照交（模型确实说完了），但收场原因如实记 unknown，审计不把它算成成功收束。
     const reason: AgentFinishReason = finishReason === undefined ? 'unknown' : 'stop';
-    return { ...this.result(reason, text, turn, ledger), ...(finalizing ? { finalized: true } : {}) };
+    return { kind: 'done', result: { ...this.result(reason, text, turn, ledger), ...(gate.finalizing ? { finalized: true } : {}) } };
   }
 
   /** 本轮工具的回合：执行、入账，返回 undefined 表示继续下一轮，返回值即收场结论。 */
@@ -520,14 +512,14 @@ export class AgentLoop {
   private modelSignal(signal: AbortSignal | undefined, finalizing: boolean): AbortSignal | undefined {
     const remaining = this.remainingWorkMs?.() ?? Infinity;
     if (finalizing || this.toolResultReserveMs <= 0 || !Number.isFinite(remaining)) {return signal;}
-    const cutoff = AbortSignal.timeout(Math.max(0, Math.ceil(remaining - this.toolResultReserveMs)));
+    const cutoffMs = remaining - this.toolResultReserveMs;
+    if (this.minModelCutoffMs > 0 && cutoffMs < this.minModelCutoffMs) {return signal;}
+    const cutoff = AbortSignal.timeout(Math.max(0, Math.ceil(cutoffMs)));
     return signal === undefined ? cutoff : AbortSignal.any([signal, cutoff]);
   }
 
   private modelInput(messages: readonly Message[], finalizing: boolean): readonly Message[] {
-    return finalizing
-      ? [...messages, createUserMessage('工具阶段已结束。现在直接用已核实的信息回答原题：给出你最有把握的答案并简述依据；确实无法确定时，再交代已找到的证据和未解决之处。不要再请求工具。')]
-      : messages;
+    return withFinalizeDirective(messages, finalizing);
   }
 
   private chatOptions(signal?: AbortSignal, finalizing = false): ChatOptions {
@@ -552,7 +544,8 @@ export class AgentLoop {
     call: ToolCall, turn: number, signal?: AbortSignal,
   ): Promise<CallResult> {
     const start = Date.now();
-    const events: AgentEvent[] = [{ type: 'tool-start', turn, name: call.name, args: call.arguments }];
+
+    const events: AgentEvent[] = [{ type: 'tool-start', turn: turn, name: call.name, args: call.arguments }];
     // chars 是字符数（UTF-16 码元），不是字节：度量名如实反映量的本体。
     const resultEvent = (ok: boolean, chars: number, error?: string): void => {
       events.push({ type: 'tool-result', turn, name: call.name, ms: Date.now() - start, ok, chars, ...(error !== undefined ? { error } : {}) });
@@ -571,26 +564,11 @@ export class AgentLoop {
       return { message: createToolMessage(call.id, note, true), cancelled: false, events };
     }
 
-    // 重复调用熔断：同一调用连续得到相同结果达上限即短路，不再消耗模型与后端额度。
-    // 判据同时看调用签名与结果指纹，所以轮询一个正在变化的目标不算重复。
-    const key = callKey(call.name, call.arguments);
-    const memo = this.repeats.get(key);
     const now = Date.now();
-    // 同类无效抓取熔断：按 host 跨工具计数，挡住"web-fetch 失败→web-render→platform-extract
-    // 撞同一堵墙"的配额浪费；流程性失败（可继续翻页）不计入，因此不会被误杀。
-    if (INVALID_FETCH_TOOLS.has(call.name)) {
-      const wallKey = argumentHost(call.arguments) ?? call.name;
-      const streak = this.invalidStreak.get(wallKey);
-      if (streak !== undefined && streak.count >= INVALID_FETCH_LIMIT && now - streak.finishedAt <= REPEAT_IDLE_MS) {
-        const note = `该域名（${wallKey}）${INVALID_FETCH_ADVICE}`;
-        resultEvent(false, note.length, '同一域名反复不可达');
-        return { message: createToolMessage(call.id, note, true), cancelled: false, events };
-      }
-    }
-    if (memo !== undefined && now - memo.finishedAt <= REPEAT_IDLE_MS && memo.count >= REPEAT_LIMIT) {
-      const note = `Tool "${call.name}" 已连续返回相同结果，本次不再执行。请换用不同的参数或方法，或直接用已核实的信息作答。`;
-      resultEvent(false, note.length, '重复调用');
-      return { message: createToolMessage(call.id, note, true), cancelled: false, events };
+    const blocked = this.breaker.block(call, now);
+    if (blocked !== undefined) {
+      resultEvent(false, blocked.note.length, blocked.reason);
+      return { message: createToolMessage(call.id, blocked.note, true), cancelled: false, events };
     }
 
     const declared = tool.timeoutMs ?? this.toolTimeoutMs;
@@ -651,8 +629,7 @@ export class AgentLoop {
     // 谎称"未产出结果"会破坏取消文案的如实性，也会让重放与审计失真）；预算撞线由
     // 下一轮轮首的 remainingWorkMs 拦住，既不破配对也不冒充史实。
     const result = outcome.result;
-    this.recordRepeat(key, resultFingerprint(result), now, Date.now());
-    this.recordInvalidFetch(call.name, call.arguments, result);
+    this.breaker.record(call, result, now, Date.now());
     if (result.ok) {
       resultEvent(true, result.data.length);
       const images = result.images;
@@ -672,36 +649,6 @@ export class AgentLoop {
         result.errorKind !== undefined ? { errorKind: result.errorKind } : undefined),
       cancelled: false, events,
     };
-  }
-
-  /**
-   * 登记同类无效抓取：有效结果清账，墙类失败/无效内容按 host 连续累加（跨工具）。
-   * 优先用工具自报的 `unreachable.host`（比参数解析更准），退而求其次才解析参数。
-   */
-  private recordInvalidFetch(name: string, args: ToolCallArguments, result: Awaited<ReturnType<Tool['execute']>>): void {
-    if (!INVALID_FETCH_TOOLS.has(name)) {return;}
-    const wallKey = (!result.ok && result.unreachable?.host) || argumentHost(args) || name;
-    if (!isInvalidFetch(name, result)) {this.invalidStreak.delete(wallKey); return;}
-    const prev = this.invalidStreak.get(wallKey);
-    this.invalidStreak.set(wallKey, { count: (prev?.count ?? 0) + 1, finishedAt: Date.now() });
-  }
-
-  /** 登记一次结果：相同指纹累加计数，不同指纹重新计数；过期条目重置。 */
-  private recordRepeat(key: string, fingerprint: string, startedAt: number, finishedAt: number): void {
-    const memo = this.repeats.get(key);
-    // 空闲间隔超过 TTL 才重置：工具自身耗时（finishedAt - startedAt）不参与判断，
-    // 否则一个跑十分钟的慢工具永远累计不到阈值。
-    const idle = memo === undefined ? Infinity : startedAt - memo.finishedAt;
-    const count = memo !== undefined && idle <= REPEAT_IDLE_MS && memo.fingerprint === fingerprint
-      ? memo.count + 1
-      : 1;
-    this.repeats.delete(key);
-    this.repeats.set(key, { fingerprint, count, finishedAt, startedAt });
-    while (this.repeats.size > REPEAT_MEMO_CAP) {
-      const oldest = this.repeats.keys().next();
-      if (oldest.done === true) {break;}
-      this.repeats.delete(oldest.value);
-    }
   }
 
   private finishToolWindow(call: ToolCall, turn: number): CallResult {

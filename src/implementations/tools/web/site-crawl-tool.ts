@@ -20,7 +20,7 @@ import { truncateText } from '../../../utils/truncate.js';
 import { parseToolArgs } from '../support/tool-args.js';
 import { MAX_TEXT_BODY, discardBody, readCappedText } from '../support/safe-body.js';
 import { extractReadableText } from './fetch-tool.js';
-import { FetchPolicyError, deadlineSignal, safeFetch, type SafeFetchOptions } from '../support/safe-fetch.js';
+import { deadlineSignal, safeFetch, type SafeFetchOptions } from '../support/safe-fetch.js';
 import { SiteSession } from '../support/site-session.js';
 import { AGENT_UA, RobotsCache } from '../support/robots.js';
 import { isCacheableContentType, ResponseCache } from '../../cache/index.js';
@@ -75,6 +75,10 @@ const DEFAULT_BUDGET_MS = 120_000;
 const MAX_CRAWL_INJECT = 30_000;
 /** 有 match 时每页最多显示几行：再多就把"筛选"变回"倾倒"。 */
 const MAX_MATCH_LINES = 20;
+/** 命中行超过此长度就拆成窗口片段：列表/详情页常把整段正文挤成一行，整行回吐既长又难读。 */
+const MATCH_WINDOW_LINE = 500;
+/** 拆窗口时命中点前后各留多少字：够看"这条讲什么"，又不至于变成整段倾泄。 */
+const MATCH_WINDOW_PAD = 100;
 /** 每页显示下限：低于此值整页只剩半句话，不如让模型收页数。 */
 const MIN_PAGE_INJECT = 300;
 /** 跟踪参数前缀：与页面内容无关，剥掉让同一页收敛为一个键。 */
@@ -273,7 +277,7 @@ export class SiteCrawlTool implements Tool {
       const body = extractReadableText(html);
       pages.push({ url: finalUrl, depth: item.depth, body });
       // 顺手入缓存（键与 web-fetch 无自定义头时完全一致）：本页结果日后被窗口折叠，
-      // 模型用 web-fetch 重取同一 URL 即本地命中——爬取产物不再是"阅后即焚"。
+      // 模型用 web-fetch 重取同一 URL 即本地命中，爬取产物可供后续复用。
       if (this.cache !== undefined && isCacheableContentType(contentType)) {
         await this.cache.set(ResponseCache.key('web-fetch', [finalUrl, '']), finalUrl, body);
       }
@@ -314,8 +318,12 @@ export class SiteCrawlTool implements Tool {
       const hits = page.body.split('\n').filter((line) => line.trim() !== '' && matcher.test(line));
       if (hits.length === 0) {lines.push('（本页无命中行）'); continue;}
       matchedPages += 1;
-      lines.push(...hits.slice(0, MAX_MATCH_LINES));
-      if (hits.length > MAX_MATCH_LINES) {lines.push(`（本页另有 ${hits.length - MAX_MATCH_LINES} 条命中未显示）`);}
+      // 命中行常是单行连续文本（列表/详情页把整段正文挤成一行）：整行回吐既超长又难读，
+      // 而按行过滤会让模型以为"没命中"。此处把过长命中行拆成"命中点前后各留一个窗口"的片段，
+      // 让单行大页面也能给出有上下文的命中，而不是整行倾泄或误报无命中。
+      const windows = hits.flatMap((line) => (line.length > MATCH_WINDOW_LINE ? matchWindows(line, matcher) : [line]));
+      lines.push(...windows.slice(0, MAX_MATCH_LINES));
+      if (windows.length > MAX_MATCH_LINES) {lines.push(`（本页另有 ${windows.length - MAX_MATCH_LINES} 条命中未显示）`);}
     }
     const timedOut = Date.now() >= deadline && frontier.length > 0;
     lines.push('', `—— 摘要：去重/重复 ${skipped}，robots 禁入 ${refused}，失败 ${failed}，`
@@ -325,6 +333,27 @@ export class SiteCrawlTool implements Tool {
       + (frontier.length > 0 && !timedOut && !pacingStop ? '已达页数上限。' : ''));
     return { ok: true, data: lines.join('\n') };
   }
+}
+
+/**
+ * 把一条过长命中行拆成“命中点前后各留一段”的片段：
+ * 列表/详情页常把整段正文挤成一行，整行回吐既超长又难读。
+ * 无命中时回落整行（调用方已确保该行命中过正则）。
+ */
+function matchWindows(line: string, matcher: RegExp): string[] {
+  const flags = matcher.flags.includes('g') ? matcher.flags : `${matcher.flags}g`;
+  const global = new RegExp(matcher.source, flags);
+  const out: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = global.exec(line)) !== null) {
+    const start = Math.max(0, m.index - MATCH_WINDOW_PAD);
+    const end = Math.min(line.length, m.index + m[0].length + MATCH_WINDOW_PAD);
+    const snippet = `${start > 0 ? '…' : ''}${line.slice(start, end)}${end < line.length ? '…' : ''}`;
+    if (out[out.length - 1] !== snippet) {out.push(snippet);}
+    if (out.length >= MAX_MATCH_LINES) {break;}
+    if (m[0].length === 0) {global.lastIndex += 1;} // 空匹配防死循环
+  }
+  return out.length > 0 ? out : [line.slice(0, MATCH_WINDOW_LINE + 2 * MATCH_WINDOW_PAD)];
 }
 
 /** 取页面内全部 <a href> 的绝对化 URL（跳过非 http 协议与下载类扩展）。 */

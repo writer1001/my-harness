@@ -81,6 +81,8 @@ const webPlugin: ToolPlugin<MountContext> = {
           session: sessionFor(config),
           router: routerFor(),
           maxCalls: config.webFetchQuota,
+          root: config.root,
+          ...(config.crawlCookiesPath !== undefined ? { defaultCookiesFile: config.crawlCookiesPath } : {}),
           ...(cache !== undefined ? { cache } : {}),
         });
       }),

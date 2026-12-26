@@ -16,7 +16,7 @@ import type { JSONSchema, RobotsPolicyMode, Tool, ToolContext, ToolResult } from
 import { zodSchemaToToolParameters } from '../../../utils/zod-to-schema.js';
 import { projectRoot } from '../../../utils/project-root.js';
 import { findExistingDownload, appendManifest } from '../support/manifest.js';
-import { classifyKind, planOutputPath, sanitizeJob } from '../support/output-layout.js';
+import { classifyKind, isInsideOutputRoot, OUTPUT_ROOT, planOutputPath, sanitizeJob } from '../support/output-layout.js';
 import { safeRelativeFilename, withinRoot } from '../support/path-safety.js';
 import { FetchPolicyError, deadlineSignal, safeFetch } from '../support/safe-fetch.js';
 import { discardBody } from '../support/safe-body.js';
@@ -155,6 +155,10 @@ export class FileDownloadTool implements Tool {
     }
 
     const relPath = filename ?? planOutputPath({ filename: baseFromUrl(url), contentType, ...(job !== undefined ? { job } : {}) });
+    // 显式路径不得绕开布局：产物只进 output/，否则会落在面板与治理都看不见的目录里。
+    if (filename !== undefined && !isInsideOutputRoot(relPath)) {
+      return { ok: false, error: `Invalid arguments: filename 必须落在 ${OUTPUT_ROOT}/ 下（如 output/images/x.png）；省略 filename 会按类型自动归位` };
+    }
     const loc = withinRoot(this.root, relPath);
     if (!loc.ok) {return loc;}
     const target = loc.target;

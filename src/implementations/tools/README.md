@@ -19,14 +19,14 @@ index.ts   出口，只导出工具类与它们的参数类型；护栏必须按
 
 | 文件 | 工具 | 说明 |
 |---|---|---|
-| `web/fetch-tool.ts` | web-fetch | 取单个页面或接口，提正文；默认回 8000 字、单次上界 3 万字（写在参数 schema 里），find 定位命中窗口、focus 按关键词只回相关句、offset 翻页，结果全量进缓存；真实网络抓取有单题配额，用尽回 `[budget]` |
-| `web/render-tool.ts` | web-render | 无头浏览器渲染，取动态页正文、截图或钻进子框架；可注入登录态 |
-| `web/site-crawl-tool.ts` | site-crawl | 自建爬取循环，同域节流与三重限幅，逐页写缓存；match 只回命中行，单次注入总量有上限；url_template + page_range 按推算页码批量取回脚本生成的分页 |
+| `web/fetch-tool.ts` | web-fetch | 取单个页面或接口，提正文；默认回 8000 字、单次上界 3 万字（写在参数 schema 里），find 定位命中窗口、focus 按关键词只回相关句、offset 翻页，结果全量进缓存；cookies 参数可注入登录态（如抓需登录的 JSON API）；真实网络抓取有单题配额，用尽回 `[budget]` |
+| `web/render-tool.ts` | web-render | 无头浏览器渲染，取动态页正文、截图或钻进子框架；可注入登录态；html 模式附图片资源清单（截断不丢 og:image / img，并附 alt 文案），且正文窗口优先对准 wait_selector 命中元素或 <body> 起点（SPA 页面外壳的脚本/导航不再把正文挤出窗口）；渲染被拒（403/429/5xx）时提示改用 web-fetch / site-crawl |
+| `web/site-crawl-tool.ts` | site-crawl | 自建爬取循环，同域节流与三重限幅，逐页写缓存；match 只回命中行，单次注入总量有上限；单行连续正文（详情页常把整段挤成一行）命中时拆成命中点前后窗口片段，不整行倾泄；url_template + page_range 按推算页码批量取回脚本生成的分页 |
 | `web/crawl-tool.ts` | web-crawl | 供应商侧整站遍历与正文提取，规则在云端执行 |
 | `web/search/` | web-search | 检索，契约、实现、消费三段分离；多家按优先级兜底（serper/tavily/duckduckgo），URL 归一化去重；自适应路由按下游抓取命中率重排并给故障后端冷却；单题真实检索有配额，用尽回 `[budget]` |
 | `web/relevant-excerpt.ts` | — | focus 摘录：按关键词给句子打分，按原文顺序拼回，不带任何题面词汇 |
 | `web/html-cleaner.ts` | — | 正文提取失败时的回退清洗 |
-| `download/file-download-tool.ts` | file-download | 直链流式下载，带体积上限与逐跳校验，同址已下过即复用 |
+| `download/file-download-tool.ts` | file-download | 直链流式下载，带体积上限与逐跳校验，同址已下过即复用；显式 filename 必须落在 output/ 下 |
 | `download/media-download-tool.ts` | media-download | 媒体平台下载，依赖外部下载器；登录态、字幕与元数据回喂 |
 | `download/bulk-fetch-tool.ts` | bulk-fetch | 读一份地址清单逐条走单文件下载的护栏，可续跑 |
 | `fs/file-read-tool.ts` | file-read | 读项目内文本文件，先查体积再整读 |
@@ -214,6 +214,19 @@ lost，那等于告诉模型丢了别再想；也不要归成 cached，重发并
 算出的绝对时刻。能交回部分结果的长循环工具（site-crawl、bulk-fetch）应在此之前自行收轮并如实说明截停
 原因——被 race 放弃不等于工作作废，但**不主动收尾就等于把已抓到的东西扔掉**。不读它的工具行为不变。
 
+## 子目录职责
+
+```
+web/        页面取回与检索：web-fetch、web-render、web-crawl、site-crawl、web-search、正文清洗
+web/search/ 检索供应商契约、实现、兜底链与命中率路由
+download/   资源文件：file-download、media-download、bulk-fetch
+fs/         本地文件：读、写、列、按名搜、文档与图片体检
+agent/      命令执行与任务清单；shell/ 放本地执行器与进程收尾
+support/    横切护栏与设施：安全取回、站点规则与浏览态、路径、内网判定、输出布局、账本、参数、体积闸门
+sites/      站点专用适配器
+memory/     长期记忆写入
+```
+
 ## 其它约定
 
 动态页的分工是"先普通抓取，拿回空壳再上浏览器"。浏览器实例每次调用现起现关，不跨调用留状态，
@@ -223,6 +236,8 @@ lost，那等于告诉模型丢了别再想；也不要归成 cached，重发并
 
 检索兜底链有一条出口止损：**连续两家超时/连接失败**即判定出站通路坏了，不再换第三家——
 这些后端共用同一条出口，换一家只是把同一个超时再等一遍；额度用尽/限流这一类错误仍照常换家。
+TLS 握手瞬断（代理节点偶发重置、socket hang up）是个例外：先在同一后端短延迟重试一次，
+仍失败才计为一次出口故障并换家，避免一次瞬断直接耗尽整次检索机会。
 判定为出口故障时，错误文案会带上代理提示（复用连接层同一份判据），模型据此去查代理或改直连，
 而不是继续重试。
 

@@ -23,6 +23,9 @@ export { endpointUrl } from './endpoint.js';
 export { probeModels } from './models.js';
 export type { ModelProbeOptions, ModelProbeResult } from './models.js';
 
+export { createProxyFetch, isTlsFailure } from './proxy-fetch.js';
+export type { ProxyFetchOptions } from './proxy-fetch.js';
+
 export { LLMProviderRouter } from './router.js';
 export type { LLMProviderRouterOptions } from './router.js';
 export { buildAssistantMessage, buildToolCall, ScriptedLLMProvider } from './scripted-provider.js';

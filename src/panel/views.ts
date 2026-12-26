@@ -214,7 +214,7 @@ form.runform button{align-self:flex-end;white-space:nowrap}
 .toolbar{display:flex;gap:8px;align-items:center;margin:14px 0 20px;flex-wrap:wrap}
 .toolbar h1{margin-right:6px}
 
-/* 会话时间线：圆点轨道占布局位；run-head 从一行灰字改成有层次的摘要条。 */
+/* 会话时间线：圆点轨道占布局位，run-head 以分层摘要条展示一轮统计。 */
 .tl{display:grid;grid-template-columns:minmax(0,1fr) 18px;gap:14px;align-items:start}
 .rail{position:sticky;top:16px;align-self:start;display:flex;flex-direction:column;gap:10px;z-index:5}
 .rail a{position:relative;width:9px;height:9px;border-radius:50%;background:var(--line);display:block;flex:none;transition:background .15s}

@@ -169,6 +169,26 @@ export class OpenAICompatibleProvider implements LLMProvider {
       throw new Error(`${this.name}.chatStream: 响应体为空`);
     }
 
+    // 部分兼容网关会忽略 stream:true 而返回普通 JSON；识别非 SSE 响应并按阻塞结果回放增量，
+    // 避免 SSE 解析器找不到 data: 行而静默交出空正文、finishReason 缺失的 unknown 收场。
+    const contentType = response.headers.get('content-type') ?? '';
+    if (contentType.includes('application/json')) {
+      const parsed = completionsResponseSchema.safeParse(await response.json());
+      if (!parsed.success) {throw new Error(`${this.name}.chatStream: 非流式响应形状不符`);}
+      const choice = parsed.data.choices[0];
+      if (choice !== undefined) {
+        if (choice.message.content !== undefined && choice.message.content !== null && choice.message.content !== '') {
+          yield { type: 'text-delta', delta: choice.message.content };
+        }
+        for (const [index, call] of (choice.message.tool_calls ?? []).entries()) {
+          yield { type: 'tool-call-delta', index, id: call.id, name: call.function.name, argumentsDelta: call.function.arguments };
+        }
+      }
+      if (parsed.data.usage !== undefined) {yield { type: 'usage', usage: toUsage(parsed.data.usage) };}
+      yield { type: 'end', finishReason: choice?.finish_reason ?? 'stop' };
+      return;
+    }
+
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = ''; // 存上一块里没收到行尾的残段

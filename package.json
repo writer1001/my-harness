@@ -41,6 +41,7 @@
     "marked": "^18",
     "marked-terminal": "^8",
     "playwright": "^1.65.2",
+    "undici": "^7.30.2",
     "unpdf": "^2.2.3",
     "zod": "^4.6.7"
   }

@@ -1,7 +1,7 @@
 /**
  * fallback-provider.ts —— 按优先级依次尝试多家检索后端
  *
- * 要解决的问题很具体：限时评测里"检索挂了一次"不等于"这道题做不完"。此前 web-search 只有一个
+ * 要解决的问题很具体：限时评测里"检索挂了一次"不等于"这道题做不完"。web-search 若只有一个
  * 后端，Tavily 额度用尽、被限流或返回 0 条时，工具直接把错误交回模型，模型通常再重试一次——
  * 两轮就没了。多家轮询把"单点故障"降级成"换一家继续"。
  *
@@ -17,6 +17,7 @@
  */
 import { aborted } from '../../../../utils/abort.js';
 import { proxyHint } from '../../../../utils/net-error.js';
+import { sleep } from '../../../../utils/sleep.js';
 import type { SearchRouter } from './search-router.js';
 import type {
   SearchProvider,
@@ -38,6 +39,16 @@ function isEgressFailure(error: unknown): boolean {
 
 /** 连续出口故障达到阈值即判定通路不可用，不再轮换后端。 */
 const EGRESS_STREAK_LIMIT = 2;
+/** TLS 握手瞬断的同后端重试延迟与次数：代理节点偶发重置时，一次短重试能救回整次检索。 */
+const TLS_RETRY_DELAY_MS = 300;
+const TLS_RETRY_LIMIT = 1;
+const TLS_TRANSIENT = /SSL_ERROR_SYSCALL|ECONNRESET|socket hang up|EPIPE|TLS|SSL|certificate|secure TLS connection/i;
+
+function isTlsHandshakeFailure(error: unknown): boolean {
+  if (!(error instanceof Error)) {return false;}
+  const cause = (error as Error & { cause?: { code?: string; message?: string } }).cause;
+  return TLS_TRANSIENT.test(`${error.name} ${error.message} ${cause?.code ?? ''} ${cause?.message ?? ''}`);
+}
 
 /** 链上的一节：后端实例 + 这一家能给的时间上限。 */
 export interface SearchBackend {
@@ -112,26 +123,48 @@ export class FallbackSearchProvider implements SearchProvider {
       }
       if (aborted(options.signal)) {throw new Error('检索已取消');}
       const started = Date.now();
-      try {
-        const result = await backend.provider.search(query, this.attemptOptions(options, budget));
-        // 记账用实际返回的 URL（归一化在 router 内做），含空结果：空结果也是这家的一次表现。
-        this.router?.recordSearch({
-          provider: backend.provider.name,
-          sources: result.results.map((item) => item.url),
-          latencyMs: Date.now() - started,
-        });
-        if (result.results.length > 0 || (result.answer !== undefined && result.answer.trim() !== '')) {
-          if (index > 0) {this.onFallback?.(`检索降级到 ${backend.provider.name}（前面 ${index} 家未成）`);}
-          return { ...result, source: backend.provider.name };
+      let finalError: unknown;
+      for (let attempt = 0; attempt <= TLS_RETRY_LIMIT; attempt += 1) {
+        const attemptBudget = attempt === 0
+          ? budget
+          : this.attemptBudget(options.deadlineAtMs, backend.timeoutMs ?? this.perBackendMs);
+        try {
+          const result = await backend.provider.search(query, this.attemptOptions(options, attemptBudget));
+          // 记账用实际返回的 URL（归一化在 router 内做），含空结果：空结果也是这家的一次表现。
+          this.router?.recordSearch({
+            provider: backend.provider.name,
+            sources: result.results.map((item) => item.url),
+            latencyMs: Date.now() - started,
+          });
+          if (result.results.length > 0 || (result.answer !== undefined && result.answer.trim() !== '')) {
+            if (index > 0) {this.onFallback?.(`检索降级到 ${backend.provider.name}（前面 ${index} 家未成）`);}
+            return { ...result, source: backend.provider.name };
+          }
+          failures.push(`${backend.provider.name}：0 条结果`);
+          finalError = undefined;
+          break;
+        } catch (error: unknown) {
+          if (aborted(options.signal)) {throw error;} // 外层取消：不换家，原样交回
+          const canRetry = attempt < TLS_RETRY_LIMIT && isTlsHandshakeFailure(error)
+            && (attemptBudget === undefined || attemptBudget >= MIN_ATTEMPT_MS);
+          if (canRetry) {
+            this.onFallback?.(`${backend.provider.name} TLS 瞬断，重试一次`);
+            await sleep(TLS_RETRY_DELAY_MS, options.signal);
+            if (aborted(options.signal)) {throw error;}
+            const nextBudget = this.attemptBudget(options.deadlineAtMs, backend.timeoutMs ?? this.perBackendMs);
+            if (nextBudget !== undefined && nextBudget < MIN_ATTEMPT_MS) {finalError = error; break;}
+            continue;
+          }
+          finalError = error;
+          break;
         }
-        failures.push(`${backend.provider.name}：0 条结果`);
-      } catch (error: unknown) {
-        if (aborted(options.signal)) {throw error;} // 外层取消：不换家，原样交回
+      }
+      if (finalError !== undefined) {
         this.router?.recordSearch({
-          provider: backend.provider.name, sources: [], latencyMs: Date.now() - started, error,
+          provider: backend.provider.name, sources: [], latencyMs: Date.now() - started, error: finalError,
         });
-        failures.push(`${backend.provider.name}：${error instanceof Error ? error.message : String(error)}`);
-        egressStreak = isEgressFailure(error) ? egressStreak + 1 : 0;
+        failures.push(`${backend.provider.name}：${finalError instanceof Error ? finalError.message : String(finalError)}`);
+        egressStreak = isEgressFailure(finalError) ? egressStreak + 1 : 0;
       }
     }
     const egressDown = egressStreak >= EGRESS_STREAK_LIMIT;
